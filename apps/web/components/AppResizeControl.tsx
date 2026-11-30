@@ -241,10 +241,13 @@ function ResizeConfirmDialog({
         <h3>{action === 'scale_up' ? '다경기 모드로 올릴까요?' : '평소 모드로 돌릴까요?'}</h3>
         <div className="confirm-dialog-message">
           <p className="app-resize-warning">콘솔·FLA·쇼룸·앱 결과가 1~2분 끊깁니다.</p>
-          <p>
-            {action === 'scale_up' ? '4코어로 올립니다. 축구 여러 경기를 동시에 중계할 때만 쓰세요.' : '2코어로 돌립니다. 경기가 모두 끝났을 때 누르세요.'}
-            {target ? <span className="muted" title={`${info.instance_type || '-'} → ${target}`}> (자세히)</span> : null}
-          </p>
+          <p>{action === 'scale_up' ? '4코어로 올립니다. 축구 여러 경기를 동시에 중계할 때만 쓰세요.' : '2코어로 돌립니다. 경기가 모두 끝났을 때 누르세요.'}</p>
+          {target ? (
+            <details className="app-resize-detail">
+              <summary>자세히</summary>
+              <span className="muted">서버 사양 {info.instance_type || '-'} → {target}</span>
+            </details>
+          ) : null}
         </div>
         {blocked.length ? (
           <div className="app-resize-blockers">

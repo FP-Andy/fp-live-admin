@@ -824,3 +824,4 @@ html[data-console-theme="light"] .app-resize-overlay-steps span.done { backgroun
 html[data-console-theme="light"] .app-shell .app-resize-banner { background: #fff5db; color: #7a3d00; border-color: #f3d39a; }
 html[data-console-theme="light"] .app-shell .app-resize-banner strong,
 html[data-console-theme="light"] .app-shell .app-resize-banner-link { color: #9a4b00; }
+.app-shell .app-resize-detail summary { cursor: pointer; color: var(--muted); font-size: .88rem; }
