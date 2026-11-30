@@ -1,0 +1,46 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "DescribeInstancesHasNoResourceScope",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:DescribeInstances"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ResizeOnlyTheAppServer",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:StopInstances",
+        "ec2:StartInstances",
+        "ec2:ModifyInstanceAttribute"
+      ],
+      "Resource": "arn:aws:ec2:us-east-1:161150463642:instance/REPLACE_APP_INSTANCE_ID"
+    },
+    {
+      "Sid": "WriteOnlyResizeProgressTags",
+      "Effect": "Allow",
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Resource": "arn:aws:ec2:us-east-1:161150463642:instance/REPLACE_APP_INSTANCE_ID",
+      "Condition": {
+        "ForAllValues:StringLike": {
+          "aws:TagKeys": [
+            "fpc:resize-*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "InvokeSelfAsynchronously",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:InvokeFunction"
+      ],
+      "Resource": "arn:aws:lambda:us-east-1:161150463642:function:REPLACE_FUNCTION_NAME"
+    }
+  ]
+}
