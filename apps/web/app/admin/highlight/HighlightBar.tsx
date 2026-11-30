@@ -172,9 +172,11 @@ export default function HighlightBar({
             골
           </span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            {/* 테두리(border) 대신 안쪽 그림자로 링을 그린다 — 콘솔 공용 CSS(console-flat.css
+                `.fhl-flat span[style*="border"]`)가 span 테두리를 투명으로 덮어 링이 사라진다. */}
             <span style={{
-              width: 9, height: 9, borderRadius: '50%', border: '2px solid var(--muted, #999)',
-              boxSizing: 'border-box', display: 'inline-block',
+              width: 9, height: 9, borderRadius: '50%', boxShadow: 'inset 0 0 0 2px var(--muted, #999)',
+              display: 'inline-block',
             }} />
             골(점수만)
           </span>
