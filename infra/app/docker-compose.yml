@@ -54,6 +54,10 @@ services:
       HIGHLIGHT_WORKER_CONTROL_TOKEN: ${HIGHLIGHT_WORKER_CONTROL_TOKEN:-}
       HIGHLIGHT_WORKER_INSTANCE_ID: ${HIGHLIGHT_WORKER_INSTANCE_ID:-}
       HIGHLIGHT_WORKER_INSTANCE_NAME: ${HIGHLIGHT_WORKER_INSTANCE_NAME:-fhl-gpu-worker}
+      # 앱 서버 사양 바꾸기(평소 2코어 ↔ 다경기 4코어) Lambda — infra/aws/app-resize-lambda/README.md.
+      # 비워 두면 System 화면의 "앱 서버 사양" 카드가 "설정 안 됨"으로 보이고 버튼이 눌리지 않는다.
+      APP_RESIZE_CONTROL_URL: ${APP_RESIZE_CONTROL_URL:-}
+      APP_RESIZE_CONTROL_TOKEN: ${APP_RESIZE_CONTROL_TOKEN:-}
       # FinePlay 연동 (S3 원본/결과 왕복 + 내부 API). 값은 .env 에만 둔다.
       HIGHLIGHT_S3_BUCKET: ${HIGHLIGHT_S3_BUCKET:-}
       HIGHLIGHT_S3_REGION: ${HIGHLIGHT_S3_REGION:-}

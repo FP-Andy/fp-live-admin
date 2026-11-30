@@ -35,6 +35,7 @@ from PIL import Image
 from .lineup_pdf import parse_lineup_pdf
 from .highlight_render_queue import HighlightRenderTask
 from . import gpu_auto_stop
+from . import app_resize
 from .scene_motion_queue import SceneMotionTask, enqueue as enqueue_scene_motion, find_task as find_scene_motion_task
 from .manual_highlight_log import router as manual_highlight_log_router
 from .competition_queue import (
@@ -7864,6 +7865,106 @@ def stop_highlight_worker(confirm_live_action: bool = Query(default=False), db: 
         "highlight_worker": _highlight_worker_control_status(),
         "result": data,
     }
+
+
+def _app_resize_running_streams() -> list[str] | None:
+    try:
+        status = _gateway_status()
+    except HTTPException:
+        return None
+    if not status.get("ok"):
+        return None
+    return [str(item) for item in status.get("running_match_ids") or []]
+
+
+def _app_resize_notify(message: str) -> None:
+    send = gpu_auto_stop.slack_notifier(SYSTEM_MONITOR_SLACK_WEBHOOK_URL)
+    if not send:
+        return
+    try:
+        send(message)
+    except Exception:
+        logger.warning("app resize slack notify failed", exc_info=True)
+
+
+@app.get("/api/admin/app-resize")
+def get_app_resize(db: Session = Depends(get_db), _user: User = Depends(_require_superuser)):
+    status = app_resize.control_status()
+    # 다음에 누를 버튼 기준으로 미리 확인해 카드에 보여 준다(누를 때 다시 확인한다).
+    next_action = "scale_down" if status.get("mode") == "matchday" else "scale_up"
+    checks = app_resize.run_checks(db, datetime.utcnow(), status, next_action, _app_resize_running_streams())
+    return {
+        "ok": True,
+        "app_resize": status,
+        "next_action": next_action,
+        "checks": [item.as_dict() for item in checks],
+        "history": app_resize.recent_history(db),
+    }
+
+
+@app.post("/api/admin/app-resize")
+def request_app_resize(body: app_resize.AppResizeRequest, db: Session = Depends(get_db), user: User = Depends(_require_superuser)):
+    action = (body.action or "").strip().lower()
+    if action not in app_resize.ACTIONS:
+        raise HTTPException(status_code=400, detail="action 은 scale_up 또는 scale_down 이어야 합니다.")
+    status = app_resize.control_status()
+    checks = app_resize.run_checks(db, datetime.utcnow(), status, action, _app_resize_running_streams())
+    hard = [item for item in checks if item.blocked and not item.overridable]
+    soft = [item for item in checks if item.blocked and item.overridable]
+    payload_checks = [item.as_dict() for item in checks]
+    if hard:
+        return JSONResponse(status_code=409, content={
+            "detail": hard[0].detail, "checks": payload_checks, "can_force": False, "app_resize": status})
+    reason = (body.reason or "").strip()
+    if soft and not body.force:
+        return JSONResponse(status_code=409, content={
+            "detail": "지금은 바꾸면 안 되는 이유가 있습니다: " + ", ".join(item.label for item in soft),
+            "checks": payload_checks, "can_force": True, "app_resize": status})
+    if soft and len(reason) < 4:
+        raise HTTPException(status_code=400, detail="그래도 진행하려면 이유를 4자 이상 적어 주세요.")
+
+    try:
+        code, data = app_resize.control_request(action, requested_by=user.name or user.id)
+    except app_resize.ControlError as ex:
+        raise HTTPException(status_code=ex.status_code, detail=ex.detail) from ex
+    if code != 202:
+        return JSONResponse(status_code=409 if code == 409 else 502, content={
+            "detail": data.get("detail") or "사양 바꾸기 요청이 받아들여지지 않았습니다.",
+            "checks": payload_checks, "can_force": False, "app_resize": status})
+
+    target_type = ((data.get("resize") or {}).get("target_type")
+                   or (status.get("types") or {}).get(app_resize.ACTIONS[action]))
+    from_type = status.get("instance_type")
+    forced = bool(soft)
+    _audit(
+        db,
+        "APP_RESIZE_REQUEST",
+        "system",
+        actor=user,
+        target_id=status.get("instance_id") or "app-server",
+        severity="WARN",
+        details={
+            "action": action,
+            "from_type": from_type,
+            "target_type": target_type,
+            "forced": forced,
+            "reason": reason or None,
+            "blocked": [item.as_dict() for item in soft],
+            "accepted": True,
+            "request_id": (data.get("resize") or {}).get("request_id"),
+        },
+    )
+    db.commit()
+    label = "다경기 모드로 올림" if action == "scale_up" else "평소로 돌림"
+    message = f":gear: 앱 서버 {label} 요청 — {user.name or user.id} · {from_type or '-'} → {target_type or '-'} · 1~2분 끊김"
+    if forced:
+        message += f"\n그래도 진행: {', '.join(item.label for item in soft)} · 이유: {reason}"
+    _app_resize_notify(message)
+    return JSONResponse(status_code=202, content={
+        "ok": True, "accepted": True, "detail": data.get("detail") or "요청을 받았습니다.",
+        "app_resize": {**status, "resize": data.get("resize") or {}},
+        "checks": payload_checks,
+    })
 
 
 @app.get("/api/admin/gpu-auto-stop")
