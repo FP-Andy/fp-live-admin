@@ -2,6 +2,7 @@
 
 import BasketballRecording from '../../../components/basketball/BasketballRecording';
 import ConfirmDialog from '../../../components/ConfirmDialog';
+import { AppResizeBanner } from '../../../components/AppResizeControl';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { API_BASE, apiFetch, apiJson, type SessionUser } from '../../../lib/api';
@@ -1093,6 +1094,7 @@ export default function Dashboard() {
         />
       ) : null}
       <main className="page-stack console-dashboard">
+        <AppResizeBanner enabled={sessionUser?.role === 'SUPERADMIN'} />
         <section className="page-hero">
           <div className="hero-grid">
             <div className="card card-hero grid hero-card-compact">

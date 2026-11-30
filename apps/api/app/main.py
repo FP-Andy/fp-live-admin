@@ -7888,17 +7888,23 @@ def _app_resize_notify(message: str) -> None:
 
 
 @app.get("/api/admin/app-resize")
-def get_app_resize(db: Session = Depends(get_db), _user: User = Depends(_require_superuser)):
+def get_app_resize(
+    checks: bool = Query(default=True),
+    db: Session = Depends(get_db),
+    _user: User = Depends(_require_superuser),
+):
     status = app_resize.control_status()
     # 다음에 누를 버튼 기준으로 미리 확인해 카드에 보여 준다(누를 때 다시 확인한다).
+    # 대시보드 배너는 지금 모드만 필요해서 checks=false 로 확인을 건너뛴다.
     next_action = "scale_down" if status.get("mode") == "matchday" else "scale_up"
-    checks = app_resize.run_checks(db, datetime.utcnow(), status, next_action, _app_resize_running_streams())
+    results = (app_resize.run_checks(db, datetime.utcnow(), status, next_action, _app_resize_running_streams())
+               if checks else [])
     return {
         "ok": True,
         "app_resize": status,
         "next_action": next_action,
-        "checks": [item.as_dict() for item in checks],
-        "history": app_resize.recent_history(db),
+        "checks": [item.as_dict() for item in results],
+        "history": app_resize.recent_history(db) if checks else [],
     }
 
 

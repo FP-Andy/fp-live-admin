@@ -16,6 +16,11 @@ const nextConfig = {
         source: '/api/:path*',
         destination: `${apiProxy.replace(/\/$/, '')}/api/:path*`,
       },
+      // 운영은 nginx 가 /health 를 API 로 넘긴다. 로컬 미리보기에서도 같은 주소로 재연결을 확인한다.
+      {
+        source: '/health',
+        destination: `${apiProxy.replace(/\/$/, '')}/health`,
+      },
     ];
   },
   async headers() {

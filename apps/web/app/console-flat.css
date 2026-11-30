@@ -778,3 +778,49 @@ html[data-console-theme="dark"] .app-shell .courtside-topbar :is(.topbar-sidebar
 .app-shell .courtside-topbar :is(.topbar-sidebar-toggle,.console-theme-toggle):focus-visible { outline:2px solid #ed713b; outline-offset:2px; }
 html[data-console-theme="light"] .app-shell .courtside-topbar :is(.topbar-sidebar-toggle,.console-theme-toggle) { color:#657185; background:transparent; border:0; box-shadow:none; }
 html[data-console-theme="light"] .app-shell .courtside-topbar :is(.topbar-sidebar-toggle,.console-theme-toggle):hover { background:#eef1f5; color:#18223b; }
+
+/* 앱 서버 사양(평소 2코어 ↔ 다경기 4코어) — System 카드·확인 창·재연결 화면·대시보드 배너 */
+.app-shell .app-resize-now { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.app-shell .app-resize-now strong { margin-left: 8px; font-size: 1.05rem; }
+.app-shell .app-resize-actions { display: flex; gap: 12px; flex-wrap: wrap; }
+.app-shell .app-resize-note { padding: 8px 12px; border-radius: 8px; background: #1d2a3f; color: #b8cdfb; }
+.app-shell .app-resize-note.warn { background: #33291a; color: #ffc46b; }
+.app-shell .app-resize-note.danger { background: #3a1f23; color: #ff8a8a; }
+.app-shell .app-resize-precheck { font-size: .92rem; color: #ffc46b; }
+.app-shell .app-resize-history summary { cursor: pointer; color: var(--text-secondary); }
+.app-shell .app-resize-history ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.app-shell .app-resize-forced { color: #ffc46b; }
+.app-shell .app-resize-dialog { max-width: 520px; display: grid; gap: 14px; }
+.app-shell .app-resize-warning { font-weight: 700; color: var(--text); }
+.app-shell .app-resize-blockers { display: grid; gap: 8px; padding: 12px; border-radius: 8px; background: #33291a; color: #ffd79a; }
+.app-shell .app-resize-blockers ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.app-shell .app-resize-check-label { font-weight: 700; }
+.app-shell .app-resize-reason { display: grid; gap: 6px; color: var(--text); }
+.app-shell .app-resize-reason textarea { width: 100%; resize: vertical; font: inherit; padding: 8px; border-radius: 6px; border: 1px solid #3a4150; background: #161a21; color: var(--text); }
+.app-resize-overlay { position: fixed; inset: 0; z-index: 1000; display: grid; place-items: center; padding: 24px; background: rgba(8, 10, 14, .82); }
+.app-resize-overlay-card { width: min(440px, 100%); display: grid; gap: 12px; text-align: center; background: var(--surface-card-strong, #1d222b); }
+.app-resize-overlay-card h2 { margin: 0; }
+.app-resize-overlay-lead { margin: 0; font-size: 1.15rem; font-weight: 700; }
+.app-resize-overlay-card p { margin: 0; }
+.app-resize-overlay-steps { display: flex; justify-content: center; gap: 8px; }
+.app-resize-overlay-steps span { padding: 4px 12px; border-radius: 999px; background: #232833; color: var(--muted); font-size: .88rem; }
+.app-resize-overlay-steps span.active { background: #ff7400; color: #fff; }
+.app-resize-overlay-steps span.done { background: #1f3a2a; color: #7ee2a8; }
+.app-resize-overlay-time { font-variant-numeric: tabular-nums; }
+.app-shell .app-resize-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 16px; border-radius: 10px; background: #33291a; color: #ffd79a; border: 1px solid #5a4220; }
+.app-shell .app-resize-banner strong { color: #ffc46b; }
+.app-shell .app-resize-banner-link { margin-left: auto; color: #ffc46b; font-weight: 700; text-decoration: underline; }
+html[data-console-theme="light"] .app-shell .app-resize-note { background: #eaf0ff; color: #1d4ed8; }
+html[data-console-theme="light"] .app-shell .app-resize-note.warn { background: #fff1db; color: #9a4b00; }
+html[data-console-theme="light"] .app-shell .app-resize-note.danger { background: #fde4e4; color: #b42318; }
+html[data-console-theme="light"] .app-shell .app-resize-precheck,
+html[data-console-theme="light"] .app-shell .app-resize-forced { color: #9a4b00; }
+html[data-console-theme="light"] .app-shell .app-resize-blockers { background: #fff5db; color: #7a3d00; }
+html[data-console-theme="light"] .app-shell .app-resize-reason textarea { background: #fff; border-color: #d0d7de; }
+html[data-console-theme="light"] .app-resize-overlay { background: rgba(240, 242, 246, .88); }
+html[data-console-theme="light"] .app-resize-overlay-card { background: #fff; }
+html[data-console-theme="light"] .app-resize-overlay-steps span { background: #eef1f5; }
+html[data-console-theme="light"] .app-resize-overlay-steps span.done { background: #dcf5e6; color: #146c3a; }
+html[data-console-theme="light"] .app-shell .app-resize-banner { background: #fff5db; color: #7a3d00; border-color: #f3d39a; }
+html[data-console-theme="light"] .app-shell .app-resize-banner strong,
+html[data-console-theme="light"] .app-shell .app-resize-banner-link { color: #9a4b00; }
