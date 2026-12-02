@@ -35,6 +35,7 @@ from PIL import Image
 from .lineup_pdf import parse_lineup_pdf
 from .highlight_render_queue import HighlightRenderTask
 from . import gpu_auto_stop
+from . import gpu_notice, gpu_slack
 from .scene_motion_queue import SceneMotionTask, enqueue as enqueue_scene_motion, find_task as find_scene_motion_task
 from .manual_highlight_log import router as manual_highlight_log_router
 from .competition_queue import (
@@ -217,6 +218,8 @@ from . import futsal_substitution_redetection  # register private review evidenc
 from . import futsal_recovery_jobs  # persistent, bounded RF-DETR jobs
 app.include_router(analysis_snapshots_router)
 app.include_router(agent_fla_router)  # /api/agent/fla/** — 직원 에이전트 토큰 전용(이사68)
+app.include_router(gpu_notice.router)  # GPU 자동 끄기 화면 안내(로그인 사용자용 좁은 API)
+app.include_router(gpu_slack.router)  # GPU 끄기 예고 DM 의 [계속 사용] 버튼(슬랙 서명 필수)
 app.include_router(xfp_validation_router)  # xFP 검증 조회 — 콘솔 REST(관리자) + MCP(읽기 전용 토큰), T6
 
 origins = [v.strip() for v in os.getenv("CORS_ORIGINS", "*").split(",") if v.strip()]
@@ -270,6 +273,14 @@ SCHEDULE_SLACK_REMINDER_MINUTES = int(os.getenv("SCHEDULE_SLACK_REMINDER_MINUTES
 SCHEDULE_SLACK_CHECK_SECONDS = int(os.getenv("SCHEDULE_SLACK_CHECK_SECONDS", "1800"))
 SCHEDULE_SLACK_POST_EMPTY_DAILY = os.getenv("SCHEDULE_SLACK_POST_EMPTY_DAILY", "0").strip().lower() in {"1", "true", "yes", "on"}
 SCHEDULE_SLACK_MENTION_MAP_JSON = os.getenv("SCHEDULE_SLACK_MENTION_MAP_JSON", "").strip()
+# 일정 알림에 미디어 서버 상태를 붙일 리그. 경기 송출·녹화는 미디어 서버를 거치는데(중계 쪽이 미디어 서버로
+# 송출하고 녹화가 거기서 끌어온다) 켜고 끄기는 사람이 하므로, 켜는 걸 잊지 않게 한다.
+# 기본 "*" = 등록된 모든 일정. 특정 리그만 붙이려면 "KBL,K3" 처럼 쉼표로.
+SCHEDULE_MEDIA_SERVER_LEAGUES = {
+    item.strip().upper()
+    for item in os.getenv("SCHEDULE_MEDIA_SERVER_LEAGUES", "*").split(",")
+    if item.strip()
+}
 KST = timezone(timedelta(hours=9))
 FCM_RUNTIME_DIR = Path(os.getenv("FCM_RUNTIME_DIR", "/app/runtime/fcm")).resolve()
 FCM_TEMPLATE_RUNTIME_DIR = FCM_RUNTIME_DIR / "templates"
@@ -1078,32 +1089,68 @@ def _format_schedule_entry_line(row: ScheduleEntry) -> str:
     return f"- {row.kickoff_time} | {_schedule_entry_competition(row)} | {row.home_team} vs {row.away_team}{suffix}"
 
 
-def _build_schedule_daily_message(target_date: str, rows: list[ScheduleEntry], now_kst: datetime) -> str:
+def _schedule_entry_needs_media_server(row: ScheduleEntry) -> bool:
+    if "*" in SCHEDULE_MEDIA_SERVER_LEAGUES:
+        return True
+    return (row.league or "").strip().upper() in SCHEDULE_MEDIA_SERVER_LEAGUES
+
+
+def _schedule_media_server_line(media_status: dict | None) -> str:
+    state = str((media_status or {}).get("state") or "unknown").lower()
+    if state == "running":
+        return "미디어 서버: 켜짐"
+    if state == "pending":
+        return "미디어 서버: 켜는 중"
+    if state in {"stopped", "stopping"}:
+        return "미디어 서버: 꺼짐 ⚠️ 경기 전에 System Control에서 켜 주세요"
+    return "미디어 서버: 상태 확인 안 됨 ⚠️ System Control에서 켜져 있는지 확인해 주세요"
+
+
+async def _schedule_media_server_status() -> dict:
+    # 제어 Lambda 를 동기 httpx 로 부르므로 워커 이벤트 루프를 막지 않게 스레드에서 돈다.
+    return await asyncio.to_thread(_media_control_status)
+
+
+def _build_schedule_daily_message(
+    target_date: str,
+    rows: list[ScheduleEntry],
+    now_kst: datetime,
+    media_status: dict | None = None,
+) -> str:
     if not rows:
         return (
             f"경기 일정 알림 | {target_date} KST\n"
             "오늘 등록된 경기는 없습니다."
         )
     lines = [_format_schedule_entry_line(row) for row in rows]
+    media_lines = [_schedule_media_server_line(media_status)] if any(_schedule_entry_needs_media_server(row) for row in rows) else []
     return "\n".join(
         [
             f"경기 일정 알림 | {target_date} KST",
             f"오늘 등록된 경기는 총 {len(rows)}경기입니다.",
             *lines,
+            *media_lines,
             f"확인 시각: {now_kst:%Y-%m-%d %H:%M} KST",
         ]
     )
 
 
-def _build_schedule_reminder_message(row: ScheduleEntry, kickoff: datetime, now_kst: datetime) -> str:
+def _build_schedule_reminder_message(
+    row: ScheduleEntry,
+    kickoff: datetime,
+    now_kst: datetime,
+    media_status: dict | None = None,
+) -> str:
     staff = _schedule_entry_staff_text(row) or "-"
     mentions = " ".join(_schedule_entry_mentions(row))
     mention_line = f"\n담당자 멘션: {mentions}" if mentions else ""
+    media_line = f"\n- {_schedule_media_server_line(media_status)}" if _schedule_entry_needs_media_server(row) else ""
     return (
         f"경기 시작 {SCHEDULE_SLACK_REMINDER_MINUTES}분 전 알림 | {kickoff:%Y-%m-%d %H:%M} KST\n"
         f"- 대회: {_schedule_entry_competition(row)}\n"
         f"- 경기: {row.home_team} vs {row.away_team}\n"
         f"- 담당: {staff}"
+        f"{media_line}"
         f"{mention_line}\n"
         f"확인 시각: {now_kst:%Y-%m-%d %H:%M} KST"
     )
@@ -1167,7 +1214,8 @@ async def _send_schedule_daily_if_due(db: Session, now_kst: datetime, *, force: 
     rows = _schedule_entries_for_date(db, target_date)
     if not rows and not SCHEDULE_SLACK_POST_EMPTY_DAILY and not force:
         return False
-    message = _build_schedule_daily_message(target_date, rows, now_kst)
+    media_status = await _schedule_media_server_status() if any(_schedule_entry_needs_media_server(row) for row in rows) else None
+    message = _build_schedule_daily_message(target_date, rows, now_kst, media_status)
     sent = await _send_schedule_slack(message)
     if sent:
         _record_schedule_notification(
@@ -1194,6 +1242,7 @@ async def _send_schedule_reminders_if_due(db: Session, now_kst: datetime) -> int
         .all()
     )
     sent_count = 0
+    media_status: dict | None = None
     for row in rows:
         kickoff = _schedule_entry_kickoff_kst(row)
         if not kickoff:
@@ -1204,7 +1253,9 @@ async def _send_schedule_reminders_if_due(db: Session, now_kst: datetime) -> int
         dedupe_key = f"schedule-reminder:{row.id}:{row.match_date}:{row.kickoff_time}:{SCHEDULE_SLACK_REMINDER_MINUTES}"
         if _schedule_notification_sent(db, dedupe_key):
             continue
-        message = _build_schedule_reminder_message(row, kickoff, now_kst)
+        if media_status is None and _schedule_entry_needs_media_server(row):
+            media_status = await _schedule_media_server_status()
+        message = _build_schedule_reminder_message(row, kickoff, now_kst, media_status)
         sent = await _send_schedule_slack(message)
         if sent:
             _record_schedule_notification(
@@ -1747,8 +1798,9 @@ def _gpu_auto_stop_tick(settings: gpu_auto_stop.Settings) -> None:
             settings=settings,
             control=_highlight_worker_control_request,
             notify=gpu_auto_stop.slack_notifier(settings.slack_webhook_url),
+            direct=gpu_slack.make_direct_notifier(),
         )
-        if result.error or result.stopped:
+        if result.error or result.stopped or result.started:
             print(f"gpu auto-stop: {result.decision} {result.error or ''}".rstrip())
     finally:
         db.close()
@@ -1804,6 +1856,7 @@ async def startup() -> None:
     global worker_task, system_monitor_task, schedule_slack_task, broadcast_asset_task, competition_send_worker, gpu_auto_stop_task
     Base.metadata.create_all(bind=engine)
     _ensure_runtime_schema()
+    gpu_auto_stop.ensure_schema(engine)  # gpu_auto_stop_state 새 컬럼(모두 NULL 허용)
     ensure_highlight_runtime_dirs()
     db = SessionLocal()
     try:
@@ -6360,20 +6413,22 @@ async def import_schedule_entries_csv(
         raise HTTPException(status_code=400, detail="저장할 일정 행이 없습니다.")
 
     if replace_existing:
-        db.query(ScheduleEntry).delete()
-        existing_by_key: dict[tuple[str, str, str, str], ScheduleEntry] = {}
-    else:
-        existing_by_key = {
-            _schedule_key(
-                {
-                    "match_date": item.match_date,
-                    "kickoff_time": item.kickoff_time,
-                    "home_team": item.home_team,
-                    "away_team": item.away_team,
-                }
-            ): item
-            for item in db.query(ScheduleEntry).all()
-        }
+        # 축구(K3 등)와 농구(KBL)가 같은 일정표를 쓴다. 교체는 올린 CSV 에 있는 리그만 지운다 —
+        # KBL 일정표를 교체로 올렸다고 축구 일정이 통째로 사라지면 안 된다.
+        replaced_leagues = sorted({payload["league"] for payload in rows})
+        db.query(ScheduleEntry).filter(ScheduleEntry.league.in_(replaced_leagues)).delete(synchronize_session=False)
+        db.flush()
+    existing_by_key: dict[tuple[str, str, str, str], ScheduleEntry] = {
+        _schedule_key(
+            {
+                "match_date": item.match_date,
+                "kickoff_time": item.kickoff_time,
+                "home_team": item.home_team,
+                "away_team": item.away_team,
+            }
+        ): item
+        for item in db.query(ScheduleEntry).all()
+    }
 
     created = 0
     updated = 0
@@ -7837,10 +7892,12 @@ def stop_highlight_worker(confirm_live_action: bool = Query(default=False), db: 
         .filter(HighlightJob.status.in_(["queued", "processing"]))
         .count()
     )
-    if active_jobs and not confirm_live_action:
+    # 자동 종료와 같은 판정(FHL·방송 그래픽·FPA·코트사이드 T4 작업)으로 진행 중인 일을 찾는다.
+    blockers = gpu_auto_stop.manual_stop_blockers(db, datetime.utcnow(), gpu_auto_stop.Settings.from_env())
+    if (active_jobs or blockers) and not confirm_live_action:
         raise HTTPException(
             status_code=409,
-            detail=f"Highlight worker stop blocked while {active_jobs} queued or processing jobs exist. Retry with explicit confirmation.",
+            detail=f"GPU 작업이 진행 중입니다({', '.join(blockers) or f'FHL 작업 {active_jobs}건'}). 그래도 끄려면 확인 후 다시 요청하세요.",
         )
 
     data = _highlight_worker_control_request("stop", confirmed_live_action=confirm_live_action)
@@ -7856,6 +7913,7 @@ def stop_highlight_worker(confirm_live_action: bool = Query(default=False), db: 
             **data,
             "confirmed_live_action": confirm_live_action,
             "active_highlight_jobs": active_jobs,
+            "active_gpu_work": blockers,
         },
     )
     db.commit()
@@ -7888,6 +7946,50 @@ def set_gpu_auto_stop_skip_today(body: dict = Body(default={}), db: Session = De
         target_id=gpu_auto_stop.STATE_ID,
         severity="INFO",
         details={"skip": skip, "date_kst": state.skip_date or gpu_auto_stop.kst_date(now)},
+    )
+    db.commit()
+    return {"ok": True, "gpu_auto_stop": gpu_auto_stop.status_payload(db, now, gpu_auto_stop.Settings.from_env())}
+
+
+@app.post("/api/admin/gpu-auto-stop/hold")
+def set_gpu_auto_stop_hold(body: dict = Body(default={}), db: Session = Depends(get_db), user: User = Depends(_require_superuser)):
+    # "자동 종료 잠시 끄기" — 긴 GPU 작업이나 화면 검토가 이어질 때 정한 시간 동안 끄지 않는다.
+    # 시간이 지나면 저절로 풀린다(최대 12시간). minutes·untilMidnight 둘 다 없으면 바로 푼다.
+    minutes = body.get("minutes")
+    until_midnight = body.get("untilMidnight") is True
+    reason = body.get("reason") or ""
+    until_raw = body.get("until")
+    until_at = None
+    if until_raw is not None:
+        try:
+            parsed = datetime.fromisoformat(str(until_raw).replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="끝 시각 형식을 확인해 주세요.") from None
+        if parsed.tzinfo is None:
+            raise HTTPException(status_code=400, detail="끝 시각에 시간대를 넣어 보내 주세요.")
+        until_at = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    if minutes is not None and (isinstance(minutes, bool) or not isinstance(minutes, int) or minutes <= 0):
+        raise HTTPException(status_code=400, detail="minutes 는 양의 정수로 보내 주세요.")
+    if not isinstance(reason, str):
+        raise HTTPException(status_code=400, detail="사유는 글자로 보내 주세요.")
+    turning_on = bool(minutes) or until_midnight or until_at is not None
+    if turning_on and not reason.strip():
+        raise HTTPException(status_code=400, detail="어떤 작업 때문에 끄는지 사유를 적어 주세요.")
+    now = datetime.utcnow()
+    try:
+        state = gpu_auto_stop.set_hold(db, now, minutes=minutes, until_midnight=until_midnight, reason=reason,
+                                       actor=user.name or user.id, until=until_at)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="끝 시각은 지금부터 10분 뒤 이후로 골라 주세요.") from None
+    _audit(
+        db,
+        "GPU_AUTO_STOP_HOLD",
+        "system",
+        actor=user,
+        target_id=gpu_auto_stop.STATE_ID,
+        severity="INFO",
+        details={"on": turning_on, "until": state.hold_until.isoformat() + "Z" if state.hold_until else None,
+                 "reason": state.hold_reason},
     )
     db.commit()
     return {"ok": True, "gpu_auto_stop": gpu_auto_stop.status_payload(db, now, gpu_auto_stop.Settings.from_env())}

@@ -87,10 +87,22 @@ type ServerStatus = {
 
 type GpuAutoStop = {
   enabled: boolean;
+  auto_start?: boolean;
   idle_minutes: number;
+  grace_minutes?: number;
+  next_check_at?: string | null;
+  busy_reasons?: string | null;
+  warned_at?: string | null;
+  stop_in_seconds?: number | null;
+  start_pending_reason?: string | null;
+  last_start_requested_at?: string | null;
+  last_manual_stop_at?: string | null;
   slack_configured: boolean;
   skip_today: boolean;
   skip_by?: string | null;
+  hold_until?: string | null;
+  hold_reason?: string | null;
+  hold_by?: string | null;
   last_state?: string | null;
   last_checked_at?: string | null;
   last_activity_at?: string | null;
@@ -104,7 +116,17 @@ type GpuAutoStop = {
 const GPU_AUTO_STOP_DECISIONS: Record<string, string> = {
   busy: 'GPU 작업 진행 중',
   idle_waiting: '작업 없음 · 기다리는 중',
+  warned: '끄기 예고 보냄',
+  warning: '끄기 예고 중',
+  warn_cancelled: '예고 취소 · 다시 셈',
+  min_on_hold: '켠 직후라 유지',
+  started: '자동으로 켬',
+  start_pending: '켜기 요청 보냄',
+  start_failed: '켜기 요청 실패 · 다음 확인 때 다시 시도',
+  start_after_stop: '끄는 중 · 꺼지면 다시 켬',
+  manual_hold: '손으로 끈 직후 · 자동 켜기 잠시 멈춤',
   skipped_today: '오늘은 자동 종료 안 함',
+  held: '자동 종료 잠시 끔',
   not_running: 'GPU 꺼짐',
   stopped: '자동으로 끔',
   stop_pending: '종료 요청 보냄',
@@ -115,6 +137,35 @@ const GPU_AUTO_STOP_DECISIONS: Record<string, string> = {
 
 function formatKst(value?: string | null) {
   return value ? new Date(value).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }) : '-';
+}
+
+// 오늘이면 "오후 6:21", 다른 날이면 "12. 3. 오전 9:00" — 잠시 끄기 끝나는 시각 표시용.
+// 0시 정각은 "오전 12:00"이 낮 12시로 읽히므로 "오늘 밤 12시(자정)"처럼 앞날의 밤 12시로 쓴다.
+// "HH:MM"(한국 시각) → 그 시각의 UTC ISO. 이미 지난 시각이면 다음 날 같은 시각.
+function kstTimeToIso(value: string): string | null {
+  const match = /^(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return null;
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  let at = Date.UTC(get('year'), get('month') - 1, get('day'), Number(match[1]) - 9, Number(match[2]));
+  if (at <= Date.now()) at += 24 * 60 * 60 * 1000;
+  return new Date(at).toISOString();
+}
+
+function formatKstShort(value?: string | null) {
+  if (!value) return '-';
+  const date = new Date(value);
+  const day = (d: Date) => d.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' });
+  const hm = date.toLocaleTimeString('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit' });
+  if (hm === '00:00') {
+    const eve = new Date(date.getTime() - 60_000);
+    const label = day(eve) === day(new Date())
+      ? '오늘'
+      : eve.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric' });
+    return `${label} 밤 12시(자정)`;
+  }
+  const time = date.toLocaleTimeString('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit' });
+  return day(date) === day(new Date()) ? time : `${date.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric' })} ${time}`;
 }
 
 type ResourceCardProps = {
@@ -207,6 +258,16 @@ export default function SystemPage() {
   const [error, setError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const [submittingAction, setSubmittingAction] = useState('');
+  const [holdReason, setHoldReason] = useState('');
+  const [holdTime, setHoldTime] = useState('');
+  // GPU 카드 안에서만 보이는 결과·오류(페이지 전체 오류 화면으로 바꾸지 않는다).
+  const [gpuNotice, setGpuNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  useEffect(() => {
+    // 결과 문구는 잠깐만 — 시간이 지나 상태가 바뀐 뒤에도 옛 문구가 남지 않게.
+    if (!gpuNotice) return undefined;
+    const timer = window.setTimeout(() => setGpuNotice(null), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [gpuNotice]);
 
   const load = async () => {
     const [user, info] = await Promise.all([
@@ -298,6 +359,57 @@ export default function SystemPage() {
       setActionMessage(skip ? '오늘은 GPU를 자동으로 끄지 않습니다. 내일 0시(KST)에 다시 켜집니다.' : 'GPU 자동 종료를 다시 켰습니다.');
     } catch (actionError) {
       setError(errorMessage(actionError, '자동 종료 설정을 바꾸지 못했습니다.'));
+    } finally {
+      setSubmittingAction('');
+    }
+  };
+
+  // "자동 종료 잠시 끄기" — 정한 시간이 지나면 저절로 풀린다(끄고 잊어도 GPU 가 계속 켜져 있지 않게).
+  const setGpuHold = async (choice: string | null) => {
+    if (submittingAction) return;
+    const reason = holdReason.trim();
+    if (choice && !reason) {
+      setGpuNotice({ kind: 'error', text: '어떤 작업 때문에 끄는지 사유를 적어 주세요.' });
+      return;
+    }
+    setSubmittingAction('gpu-hold');
+    setGpuNotice(null);
+    try {
+      let body: Record<string, unknown> = {};
+      if (choice === 'midnight') body = { untilMidnight: true, reason };
+      else if (choice === 'time') {
+        const until = kstTimeToIso(holdTime);
+        if (!until) {
+          setGpuNotice({ kind: 'error', text: '끝낼 시각을 골라 주세요.' });
+          return;
+        }
+        body = { until, reason };
+      } else if (choice) body = { minutes: Number(choice), reason };
+      const response = await apiFetch('/admin/gpu-auto-stop/hold', { method: 'POST', body: JSON.stringify(body) });
+      if (!response.ok) {
+        throw await errorFromResponse(response, '자동 종료 설정을 바꾸지 못했습니다.');
+      }
+      await load();
+      if (choice) setHoldReason('');
+      setGpuNotice({ kind: 'ok', text: choice ? '정한 시간 동안 GPU를 자동으로 끄지 않습니다. 시간이 지나면 저절로 풀립니다.' : 'GPU 자동 종료를 다시 켰습니다.' });
+    } catch (actionError) {
+      setGpuNotice({ kind: 'error', text: errorMessage(actionError, '자동 종료 설정을 바꾸지 못했습니다.') });
+    } finally {
+      setSubmittingAction('');
+    }
+  };
+
+  const keepGpuOn = async () => {
+    if (submittingAction) return;
+    setSubmittingAction('gpu-keep');
+    setGpuNotice(null);
+    try {
+      const response = await apiFetch('/gpu-notice/keep-using', { method: 'POST', body: '{}' });
+      if (!response.ok) throw await errorFromResponse(response, '계속 사용 요청을 보내지 못했습니다.');
+      await load();
+      setGpuNotice({ kind: 'ok', text: '끄기 예고를 취소했습니다. 지금부터 다시 셉니다.' });
+    } catch (actionError) {
+      setGpuNotice({ kind: 'error', text: errorMessage(actionError, '계속 사용 요청을 보내지 못했습니다.') });
     } finally {
       setSubmittingAction('');
     }
@@ -541,9 +653,11 @@ export default function SystemPage() {
               return (
                 <div className="grid" style={{ gap: 6 }}>
                   <div>
-                    <strong>자동 종료</strong>{' '}
-                    {autoStop.enabled
-                      ? `켜짐 · GPU 작업이 ${autoStop.idle_minutes}분 동안 없으면 끕니다`
+                    <strong>자동 켜고 끄기</strong>{' '}
+                    {autoStop.enabled && autoStop.hold_until
+                      ? `지금은 잠시 꺼 둠 · ${formatKstShort(autoStop.hold_until)}까지 끄지 않습니다`
+                      : autoStop.enabled
+                      ? `켜짐 · ${autoStop.idle_minutes}분 동안 GPU 작업이 없으면 예고 후 ${autoStop.grace_minutes ?? 0}분 뒤 끕니다${autoStop.auto_start ? ' · 작업이 들어오거나 코트사이드 화면을 열면 켭니다' : ''}`
                       : '꺼짐 (서버 설정 GPU_AUTO_STOP_ENABLED)'}
                   </div>
                   {autoStop.enabled ? (
@@ -551,21 +665,74 @@ export default function SystemPage() {
                       <div className="muted">
                         상태: {GPU_AUTO_STOP_DECISIONS[autoStop.last_decision || ''] || autoStop.last_decision || '-'}
                         {autoStop.idle_for_minutes != null ? ` · 작업 없이 ${Math.floor(autoStop.idle_for_minutes)}분` : ''}
-                        {' '}· 마지막 확인 {formatKst(autoStop.last_checked_at)}
+                        {' '}· 마지막 확인 {formatKst(autoStop.last_checked_at)} · 다음 확인 {formatKst(autoStop.next_check_at)}
                       </div>
+                      {autoStop.busy_reasons ? <div className="muted">사용 중: {autoStop.busy_reasons}</div> : null}
+                      {autoStop.start_pending_reason ? <div className="muted">꺼지면 다시 켭니다 — 이유: {autoStop.start_pending_reason}</div> : null}
+                      {autoStop.warned_at ? (
+                        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <strong>끄기 예고 · {Math.ceil((autoStop.stop_in_seconds ?? 0) / 60)}분 안에 끕니다</strong>
+                          <button type="button" className="btn-primary" onClick={() => void keepGpuOn()} disabled={Boolean(submittingAction)}>
+                            {submittingAction === 'gpu-keep' ? '보내는 중…' : '계속 사용'}
+                          </button>
+                        </div>
+                      ) : null}
                       <div className="muted">
-                        마지막 GPU 작업 {formatKst(autoStop.last_activity_at)} · 마지막 자동 종료 {formatKst(autoStop.last_stop_requested_at)}
+                        마지막 사용 {formatKst(autoStop.last_activity_at)} · 마지막 자동 종료 {formatKst(autoStop.last_stop_requested_at)} · 마지막 켜기 {formatKst(autoStop.last_start_requested_at)}
                       </div>
                       {autoStop.last_error ? <div className="muted">확인 필요: {autoStop.last_error}</div> : null}
-                      <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                        <input
-                          type="checkbox"
-                          checked={autoStop.skip_today}
-                          disabled={Boolean(submittingAction)}
-                          onChange={(event) => void setGpuAutoStopSkip(event.target.checked)}
-                        />
-                        오늘 자동 종료 안 함{autoStop.skip_today && autoStop.skip_by ? ` (${autoStop.skip_by})` : ''}
-                      </label>
+                      {autoStop.hold_until ? (
+                        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <span className="muted">사유: {autoStop.hold_reason || '사유 없음'}{autoStop.hold_by ? ` · ${autoStop.hold_by}` : ''}</span>
+                          <button type="button" className="btn-secondary" onClick={() => void setGpuHold(null)} disabled={Boolean(submittingAction)}>
+                            {submittingAction === 'gpu-hold' ? '보내는 중…' : '지금 다시 켜기'}
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <span>자동 종료 잠시 끄기</span>
+                          <input
+                            type="text"
+                            value={holdReason}
+                            maxLength={200}
+                            placeholder="사유 (예: KBL 080 자세 일괄 작업)"
+                            onChange={(event) => setHoldReason(event.target.value)}
+                            style={{ minWidth: 240 }}
+                            aria-label="자동 종료를 끄는 사유"
+                          />
+                          {[['60', '1시간'], ['180', '3시간'], ['360', '6시간'], ['midnight', '오늘 밤 12시(자정)까지']].map(([value, label]) => (
+                            <button key={value} type="button" className="btn-secondary" onClick={() => void setGpuHold(value)} disabled={Boolean(submittingAction)}>
+                              {label}
+                            </button>
+                          ))}
+                          <span className="muted">또는</span>
+                          <input
+                            type="time"
+                            value={holdTime}
+                            onChange={(event) => setHoldTime(event.target.value)}
+                            aria-label="자동 종료를 끌 끝 시각(한국 시간)"
+                          />
+                          <button type="button" className="btn-secondary" onClick={() => void setGpuHold('time')} disabled={Boolean(submittingAction) || !holdTime}>
+                            이 시각까지
+                          </button>
+                        </div>
+                      )}
+                      {gpuNotice ? (
+                        <div role={gpuNotice.kind === 'error' ? 'alert' : 'status'} style={{ color: gpuNotice.kind === 'error' ? 'var(--danger, #e5484d)' : undefined }} className={gpuNotice.kind === 'ok' ? 'muted' : undefined}>
+                          {gpuNotice.text}
+                        </div>
+                      ) : null}
+                      {autoStop.skip_today ? (
+                        <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                          <input
+                            type="checkbox"
+                            checked
+                            disabled={Boolean(submittingAction)}
+                            onChange={() => void setGpuAutoStopSkip(false)}
+                          />
+                          오늘 자동 종료 안 함{autoStop.skip_by ? ` (${autoStop.skip_by})` : ''} — 풀려면 체크 해제
+                        </label>
+                      ) : null}
                     </>
                   ) : null}
                 </div>

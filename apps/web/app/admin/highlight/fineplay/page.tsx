@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import HighlightSubTabs from '../HighlightSubTabs';
+import HighlightBar from '../HighlightBar';
 import { ImportQueuePanel, ManifestRefreshDialog } from './ImportQueuePanel';
 import { API_BASE, apiJson } from '../../../../lib/api';
 import { errorDetail, errorFromBody, errorFromResponse, errorMessage, foldRaw, FpcError, jobErrorMessage, responseMessage, warnRaw } from '../../../../lib/error-messages';
@@ -1330,7 +1331,7 @@ export default function FineplayJobsPage() {
           <span style={{ fontSize: 12, color: 'var(--muted, #999)', width: 40 }}>영상{(tag.videoIdx ?? 0) + 1}</span>
         ) : null}
         <span title="이미 만든 클립 — 여기서는 바꿀 수 없습니다" style={{ fontSize: 12 }}>🔒</span>
-        <span style={{ ...badgeStyle, background: tag.team === 'home' ? 'var(--accent, #3b82f6)' : '#7c3aed' }}>
+        <span style={{ ...badgeStyle, background: tag.team === 'home' ? 'var(--accent, #3b82f6)' : '#2158E8' }}>
           {tag.team === 'home' ? '홈' : '어웨이'}
         </span>
         <span style={{ ...badgeStyle, border: '1px solid var(--border-ghost, #2c2c32)' }}>{tag.goal ? '골' : '장면'}</span>
@@ -2579,6 +2580,17 @@ export default function FineplayJobsPage() {
                 onTimeUpdate={(e) => {
                   const v = e.currentTarget;
                   setCurrent(v.currentTime);
+                  // '보고 있는 클립' 표시는 재생 머리가 그 구간을 ±0.25초 넘어 벗어나면 푼다
+                  // (끝에서 멈춘 뒤 다시 재생해 계속 흘러가는 경우). 스크럽은 onSeeking 이 푼다.
+                  if (previewTagId) {
+                    const seen = tags.find((t) => t.id === previewTagId);
+                    if (!seen || (seen.videoIdx ?? 0) !== activeVideoIdx) {
+                      if (!seen) setPreviewTagId(null);
+                    } else {
+                      const r = clipRangeOf(seen);
+                      if (v.currentTime < r.start - 0.25 || v.currentTime > r.end + 0.25) setPreviewTagId(null);
+                    }
+                  }
                   // 클립 미리보기 중이면 끝시간에서 멈춘다
                   const stop = stopAtRef.current;
                   if (stop !== null && v.currentTime >= stop) {
@@ -2607,7 +2619,34 @@ export default function FineplayJobsPage() {
                 onPlay={() => setPlaying(true)}
                 onPause={() => setPlaying(false)}
               />
-              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 10 }}>
+              {/* 하이라이트 바 — 수동 태깅·FHL 0.20.0 과 같은 모양(공용 컴포넌트).
+                  영상마다 타임라인이 0부터라 **지금 틀고 있는 영상의 태그만** 그린다.
+                  클립 추가 모드의 이미 만든 클립도 잠긴 태그(같은 영상 좌표)라 함께 보인다. */}
+              <HighlightBar
+                duration={duration}
+                current={current}
+                onSeek={(t) => seekTo(t)}
+                viewingId={previewTagId}
+                marks={tags
+                  .filter((tag) => (tag.videoIdx ?? 0) === activeVideoIdx)
+                  .map((tag) => {
+                    const r = clipRangeOf(tag);
+                    const side = tag.team === 'away' ? '원정' : '홈';
+                    return {
+                      id: tag.id,
+                      t: tag.t,
+                      color: tag.team === 'away' ? '#2158E8' : '#FF7400',
+                      label: tag.scoreOnly ? `${side} 골(점수만)` : tag.goal ? `${side} 골` : `${side} 장면`,
+                      goal: !!(tag.goal || tag.scoreOnly),
+                      clip: tag.scoreOnly ? null : [r.start, r.end] as [number, number],
+                    };
+                  })}
+                legend={[
+                  { color: '#FF7400', label: '홈' },
+                  { color: '#2158E8', label: '원정' },
+                ]}
+              />
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
                 <button style={btn} onClick={togglePlay}>{playing ? '⏸ 정지' : '▶ 재생'}</button>
                 <label style={{ fontSize: 12, color: 'var(--muted, #999)', display: 'flex', alignItems: 'center', gap: 6 }}>
                   배속
@@ -2624,32 +2663,32 @@ export default function FineplayJobsPage() {
                     신청 작업엔 팀 없는 장면이 없어 넣지 않는다. '점수만'은 버튼에서 빼고
                     (수동과 동일) 아래 태그 목록의 종류 토글(장면→골→골·점수만)로만 바꾼다. */}
                 <button
-                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#2F6FED' }}
+                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#FF7400' }}
                   title="홈 골 — Q (한글 ㅂ). 클립도 만들고 점수판도 올린다"
                   onClick={() => addTag('home', { goal: true })}
                 >
-                  <span style={{ color: '#2F6FED', fontWeight: 700 }}>Q</span> 홈 골
+                  <span style={{ color: '#FF7400', fontWeight: 700 }}>Q</span> 홈 골
                 </button>
                 <button
-                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#2F6FED' }}
+                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#FF7400' }}
                   title="홈 장면 — W (한글 ㅈ)"
                   onClick={() => addTag('home')}
                 >
-                  <span style={{ color: '#2F6FED', fontWeight: 700 }}>W</span> 홈 장면
+                  <span style={{ color: '#FF7400', fontWeight: 700 }}>W</span> 홈 장면
                 </button>
                 <button
-                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#E8452F' }}
+                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#2158E8' }}
                   title="원정 장면 — E (한글 ㄷ)"
                   onClick={() => addTag('away')}
                 >
-                  <span style={{ color: '#E8452F', fontWeight: 700 }}>E</span> 원정 장면
+                  <span style={{ color: '#2158E8', fontWeight: 700 }}>E</span> 원정 장면
                 </button>
                 <button
-                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#E8452F' }}
+                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#2158E8' }}
                   title="원정 골 — R (한글 ㄱ). 클립도 만들고 점수판도 올린다"
                   onClick={() => addTag('away', { goal: true })}
                 >
-                  <span style={{ color: '#E8452F', fontWeight: 700 }}>R</span> 원정 골
+                  <span style={{ color: '#2158E8', fontWeight: 700 }}>R</span> 원정 골
                 </button>
                 <span style={{ fontSize: 13, color: 'var(--muted, #999)' }}>
                   {fmt(current)} / {fmt(duration)}
@@ -2766,7 +2805,7 @@ export default function FineplayJobsPage() {
                       <button
                         style={{
                           ...smallBtn,
-                          background: tag.team === 'home' ? 'var(--accent, #3b82f6)' : '#7c3aed',
+                          background: tag.team === 'home' ? 'var(--accent, #3b82f6)' : '#2158E8',
                           borderColor: 'transparent',
                         }}
                         title="클릭하면 홈/어웨이 전환"
