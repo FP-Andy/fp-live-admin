@@ -453,6 +453,33 @@ export default function ClipResultsPage() {
   // 드래그 중인 액션의 seq. 구간 칸에 떨어뜨리면 그 칸의 start/end 가 액션에 들어간다.
   const [dragSeq, setDragSeq] = useState<number | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  // 클립 영상 전체 화면 — 크롬 기본 버튼이 경고음만 내고 안 커지는 일이 맥+외부 모니터+FPA dual 창에서
+  // 가끔 있다(12-02 제보). 원인을 확정할 수 있게 직접 요청하고, 실패하면 크롬이 거부한 이유를 화면에 남긴다.
+  const [fullscreenNote, setFullscreenNote] = useState('');
+  const toggleClipFullscreen = async () => {
+    const el = videoRef.current;
+    if (!el) return;
+    setFullscreenNote('');
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+        return;
+      }
+      await el.requestFullscreen();
+    } catch (err) {
+      const e = err as Error;
+      const state = {
+        focus: document.hasFocus(), visibility: document.visibilityState, enabled: document.fullscreenEnabled,
+        screen: `${window.screen.width}x${window.screen.height}@${window.devicePixelRatio}`,
+      };
+      console.warn('[clip-fullscreen] requestFullscreen 실패', e?.name, e?.message, state);
+      setFullscreenNote(
+        `전체 화면을 열지 못했습니다 — ${e?.name || '오류'}: ${e?.message || '이유 없음'} `
+        + `(창 포커스 ${state.focus ? '있음' : '없음'} · 전체 화면 허용 ${state.enabled ? '예' : '아니오'} · 화면 ${state.screen}). `
+        + '화면 빈 곳을 한 번 누른 뒤 다시 눌러 보세요. 계속되면 이 문구를 찍어 보내 주세요.',
+      );
+    }
+  };
   // 링크로 들어온 재생 시점 — 영상이 뜨면 한 번 옮기고 비운다. 안내 문구는 그 클립을 보는 동안 남긴다.
   const linkSeekRef = useRef<LinkSeek | null>(null);
   const [linkSeek, setLinkSeek] = useState<LinkSeek | null>(null);
@@ -1875,6 +1902,11 @@ export default function ClipResultsPage() {
             >
               🎯 FPA dual
             </button>
+            {detail.video_url ? (
+              <button style={btn} onClick={() => { void toggleClipFullscreen(); }} title="클립 영상을 전체 화면으로 봅니다(Esc로 나가기)">
+                ⛶ 전체 화면
+              </button>
+            ) : null}
           </div>
 
           {linkSeek && linkSeek.clipId === detail.id && detail.video_url ? (
@@ -1884,6 +1916,9 @@ export default function ClipResultsPage() {
                 ? `${linkSeek.t.toFixed(1)}초부터 재생 · ${SEEK_SOURCE_LABEL[linkSeek.ts] || SEEK_SOURCE_LABEL.unknown}${linkSeek.ts === 'inferred' ? ' (추정)' : ''}`
                 : '액션 시각을 몰라 클립 처음부터 재생합니다.'}
             </p>
+          ) : null}
+          {fullscreenNote ? (
+            <p role="alert" style={{ fontSize: 12, margin: '0 0 6px', color: '#e0b050' }}>{fullscreenNote}</p>
           ) : null}
           {detail.video_url ? (
             <video
