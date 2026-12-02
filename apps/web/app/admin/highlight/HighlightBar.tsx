@@ -27,6 +27,27 @@ export type HighlightBarBoundary = { at: number; title: string };
 
 export type HighlightBarLegendItem = { color: string; label: string };
 
+/** 골 표시용 공 아이콘. 축구공(흰 바탕·검은 오각형) / 농구공(주황·검은 선). 테두리는 팀 색. */
+function BallIcon({ sport, ring, size = 14, faded = false }: { sport: 'FOOTBALL' | 'BASKETBALL'; ring?: string; size?: number; faded?: boolean }) {
+  const stroke = ring ?? '#9aa0aa';
+  return (
+    <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" style={{ display: 'block', opacity: faded ? 0.5 : 1 }}>
+      {sport === 'BASKETBALL' ? (
+        <>
+          <circle cx="10" cy="10" r="8.6" fill="#E8772E" stroke={stroke} strokeWidth="2.2" />
+          <path d="M10 1.6v16.8M1.6 10h16.8M4.2 4.2c3 2.6 3 9 0 11.6M15.8 4.2c-3 2.6-3 9 0 11.6" fill="none" stroke="#1b1b1f" strokeWidth="1.1" />
+        </>
+      ) : (
+        <>
+          <circle cx="10" cy="10" r="8.6" fill="#ffffff" stroke={stroke} strokeWidth="2.2" />
+          <path d="M10 6.3l3.5 2.5-1.3 4.1H7.8L6.5 8.8z" fill="#1b1b1f" />
+          <path d="M10 6.3V2.4M13.5 8.8l3.6-1.2M12.2 12.9l2.2 3.1M7.8 12.9l-2.2 3.1M6.5 8.8L2.9 7.6" fill="none" stroke="#1b1b1f" strokeWidth="1.1" />
+        </>
+      )}
+    </svg>
+  );
+}
+
 function fmt(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
   const m = Math.floor(sec / 60);
@@ -42,6 +63,7 @@ export default function HighlightBar({
   viewingId,
   boundaries = [],
   legend,
+  sport = 'FOOTBALL',
 }: {
   duration: number;
   current: number;
@@ -53,6 +75,8 @@ export default function HighlightBar({
   boundaries?: HighlightBarBoundary[];
   /** 범례의 색 칸(홈·원정·구간 …). 골 두 가지는 뒤에 늘 붙는다. */
   legend: HighlightBarLegendItem[];
+  /** 골 아이콘 모양(축구공·농구공). */
+  sport?: 'FOOTBALL' | 'BASKETBALL';
 }) {
   const pct = (t: number) => `${(t / duration) * 100}%`;
   return (
@@ -134,24 +158,24 @@ export default function HighlightBar({
                       boxShadow: viewing ? '0 0 0 1.5px var(--text, #eee)' : undefined,
                     }}
                   />
-                  {/* 골은 **모양으로도** 가른다 — 막대가 26px 뿐이라 색·굵기만으로는 촘촘한
-                      구간에서 묻힌다. 점수만 올리는 골(장면 없음)은 속을 비워 둔다. */}
+                  {/* 골은 공 아이콘으로도 가른다 — 막대가 26px 뿐이라 색·굵기만으로는 촘촘한 구간에서 묻힌다.
+                      점수만 올리는 골(장면 없음)은 흐린 공. */}
                   {m.goal ? (
                     <div
                       title={`${m.label} ${fmt(m.t)}`}
                       style={{
                         position: 'absolute',
                         left: pct(m.t),
-                        top: -4,
-                        width: 9,
-                        height: 9,
-                        marginLeft: -4.5,
-                        borderRadius: '50%',
-                        background: m.clip ? m.color : 'var(--surface-card, #1b1b1f)',
-                        border: `2px solid ${m.color}`,
-                        boxSizing: 'border-box',
+                        top: -8,
+                        width: 14,
+                        height: 14,
+                        marginLeft: -7,
+                        pointerEvents: 'none',
                       }}
-                    />
+                    >
+                      {/* 점수만 올리는 골(장면 없음)은 흐리게. */}
+                      <BallIcon sport={sport} ring={m.color} faded={!m.clip} />
+                    </div>
                   ) : null}
                 </div>
               );
@@ -168,16 +192,11 @@ export default function HighlightBar({
             </span>
           ))}
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            <span style={{ width: 9, height: 9, borderRadius: '50%', background: 'var(--muted, #999)', display: 'inline-block' }} />
+            <BallIcon sport={sport} size={12} />
             골
           </span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-            {/* 테두리(border) 대신 안쪽 그림자로 링을 그린다 — 콘솔 공용 CSS(console-flat.css
-                `.fhl-flat span[style*="border"]`)가 span 테두리를 투명으로 덮어 링이 사라진다. */}
-            <span style={{
-              width: 9, height: 9, borderRadius: '50%', boxShadow: 'inset 0 0 0 2px var(--muted, #999)',
-              display: 'inline-block',
-            }} />
+            <BallIcon sport={sport} size={12} faded />
             골(점수만)
           </span>
           <span style={{ marginLeft: 'auto' }}>옅은 띠 = 잘릴 구간</span>
