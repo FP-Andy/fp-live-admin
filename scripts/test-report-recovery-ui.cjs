@@ -49,6 +49,8 @@ async function showNavigation(page) {
       return route.fulfill(snapshotFails ? { status: 503, json: { detail: 'Old A request failed' } } : { json: snapshot });
     }
     if (url.pathname === '/api/outbox') return route.fulfill({ json: [] });
+    // GPU 자동 끄기 안내(GpuNotice) 상태 확인·화면 신호 — 이 회귀와 무관, 꺼진 상태로 답한다.
+    if (url.pathname.startsWith('/api/gpu-notice/')) return route.fulfill({ json: url.pathname.endsWith('/status') ? { enabled: false } : { ok: true } });
     unexpected.push(url.pathname); return route.fulfill({ status: 404, json: { detail: 'Missing test fixture' } });
   });
   try {

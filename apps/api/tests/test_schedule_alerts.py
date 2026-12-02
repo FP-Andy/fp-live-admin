@@ -36,13 +36,25 @@ class MediaServerLine(unittest.TestCase):
         self.assertIn("확인 안 됨", main._schedule_media_server_line({"state": "unknown"}))
         self.assertIn("확인 안 됨", main._schedule_media_server_line(None))
 
+    def test_default_all_leagues(self):
+        for league in ("KBL", "K3", "WK", ""):
+            self.assertTrue(main._schedule_entry_needs_media_server(entry(league)))
+
+    def test_default_adds_line_to_football_reminder(self):
+        now = datetime(2026, 12, 3, 13, 10, tzinfo=KST)
+        kickoff = datetime(2026, 12, 3, 14, 0, tzinfo=KST)
+        message = main._build_schedule_reminder_message(entry("K3"), kickoff, now, {"state": "stopped"})
+        self.assertIn("- 미디어 서버: 꺼짐 ⚠️", message)
+
     def test_only_media_leagues(self):
-        self.assertTrue(main._schedule_entry_needs_media_server(entry("KBL")))
-        self.assertTrue(main._schedule_entry_needs_media_server(entry(" kbl ")))
-        self.assertFalse(main._schedule_entry_needs_media_server(entry("K3")))
-        self.assertFalse(main._schedule_entry_needs_media_server(entry("")))
+        with patch.object(main, "SCHEDULE_MEDIA_SERVER_LEAGUES", {"KBL"}):
+            self.assertTrue(main._schedule_entry_needs_media_server(entry("KBL")))
+            self.assertTrue(main._schedule_entry_needs_media_server(entry(" kbl ")))
+            self.assertFalse(main._schedule_entry_needs_media_server(entry("K3")))
+            self.assertFalse(main._schedule_entry_needs_media_server(entry("")))
 
     def test_reminder_message(self):
+        leagues = patch.object(main, "SCHEDULE_MEDIA_SERVER_LEAGUES", {"KBL"}); leagues.start(); self.addCleanup(leagues.stop)
         now = datetime(2026, 12, 3, 18, 10, tzinfo=KST)
         kickoff = datetime(2026, 12, 3, 19, 0, tzinfo=KST)
         kbl = main._build_schedule_reminder_message(entry("KBL"), kickoff, now, {"state": "stopped"})
@@ -51,6 +63,7 @@ class MediaServerLine(unittest.TestCase):
         self.assertNotIn("미디어 서버", football)
 
     def test_daily_message(self):
+        leagues = patch.object(main, "SCHEDULE_MEDIA_SERVER_LEAGUES", {"KBL"}); leagues.start(); self.addCleanup(leagues.stop)
         now = datetime(2026, 12, 3, 9, 0, tzinfo=KST)
         mixed = main._build_schedule_daily_message("2026-12-03", [entry("K3"), entry("KBL")], now, {"state": "running"})
         self.assertEqual(mixed.count("미디어 서버: 켜짐"), 1)
@@ -60,6 +73,9 @@ class MediaServerLine(unittest.TestCase):
 
 class SchedulerFlow(unittest.TestCase):
     def setUp(self):
+        leagues = patch.object(main, "SCHEDULE_MEDIA_SERVER_LEAGUES", {"KBL"})
+        leagues.start()
+        self.addCleanup(leagues.stop)
         Base.metadata.drop_all(engine)
         Base.metadata.create_all(engine)
         self.sent = []
