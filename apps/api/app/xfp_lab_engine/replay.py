@@ -6,7 +6,7 @@ from math import floor
 
 from .actions import (MODEL, PC_UNAVAILABLE_REASONS, choose_event_scores, derive_actions, event_key, event_links, measured_pc, positive,
                       score_action, score_front_supplement)
-from .axes import FLOOR, POSITIONS, calculate_radar
+from .axes import FIXED_TOTAL_WEIGHT, FLOOR, OBSERVED_WEIGHT, POSITIONS, calculate_radar
 from .catalog import catalog, definitions_for_draft, event_type_key, events_for_draft
 from .distributions import ReplayDistributions
 from .evidence import EvidenceCoverage
@@ -26,19 +26,20 @@ def _role_scores(axes, roles, position, lineup_position):
         if coverage == 0:
             continue
         tier = 2 if coverage >= .60 else 1 if coverage >= .40 else 0
-        # A direct axis score has already filled unobserved action weights with 50.
         filled = sum(weight * by_id[key]["direct_score"] / 100 for key, weight in weights.items())
-        observed = filled - FLOOR * (1 - coverage)
+        # Role selection continues to weigh the portion of each axis that was observed.
+        selection = sum(weight * by_id[key].get("fixed_total_direct_score", by_id[key]["direct_score"]) / 100
+                        for key, weight in weights.items()) - FLOOR * (1 - coverage)
         choices.append({"id": role["id"], "name": role["name"], "description": role.get("description", ""),
                         "coverage": coverage, "tier": tier,
-                        "selectionScore": round(observed, 8), "ovrScore": round(filled, 8)})
+                        "selectionScore": round(selection, 8), "ovrScore": round(filled, 8)})
     ovr = max(choices, key=lambda role: (role["tier"], role["ovrScore"]), default=None)
     representative = max((role for role in choices if not allowed or role["id"] in allowed),
                          key=lambda role: (role["tier"], role["selectionScore"]), default=None)
     return representative, ovr, choices
 
 
-def _missing_evidence(event, expected, observed, pc_preserved):
+def _missing_evidence(event, expected, observed, pc_preserved, nonpositive):
     relevant = expected.get(event["event_type"], set())
     present = {MODEL[effect["basis"]] for effect in observed}
     if pc_preserved:
@@ -52,6 +53,8 @@ def _missing_evidence(event, expected, observed, pc_preserved):
         reason = "MODEL_INPUT_UNAVAILABLE"
         if event.get("outcome") == "failure":
             reason = "OUTCOME_OR_MODEL_INPUT_INELIGIBLE"
+        elif model in nonpositive:
+            reason = "NO_POSITIVE_VALUE"
         elif model == "PC":
             tags = event.get("pc_min_tags")
             _, delta = measured_pc(event)
@@ -104,7 +107,37 @@ def _published_events(source):
     return {key: row for key, row in links.items() if key not in repeated}
 
 
-def _play(source, lookup, published_events, definitions, public, event_definitions, excluded, detail_limit):
+def _profile_effect(effect, event, extended_evidence, *, support_credit=None):
+    result = {**effect, "actor_id": event["actor_id"], "clip_id": event["clip_id"],
+              "pass_distance_m": event.get("pass_distance_m"), "support_credit": support_credit}
+    if extended_evidence and (context := event.get("candidate_axis_context")):
+        result["axis_context"] = sorted(set(result["axis_context"]).union(context))
+    return result
+
+
+def _append_attributed_press(source, excluded, profiles, lookup, config, detail_keys, supplemental):
+    """Attach verified player-specific press evidence solely to the candidate axis observations."""
+    if event_type_key("Press") in excluded:
+        return 0
+    count = 0
+    for event in source.get("candidate_axis_only_events", []):
+        profile = profiles.get((event["match_id"], event.get("actor_id")))
+        if profile is None or event["event_type"] != "Press" or not event.get("candidate_press_attribution"):
+            continue
+        effects = [_profile_effect(score_action(effect, config, {}), event, True)
+                   for effect in derive_actions(event, lookup)]
+        if profile[0]["position"] == "FW" and (front := score_front_supplement(event, config)) is not None:
+            effects.append(front)
+        if effects:
+            profile[1].extend(effects)
+            if event_key(event) in detail_keys:
+                supplemental[event_key(event)].extend(effects)
+            count += 1
+    return count
+
+
+def _play(source, lookup, published_events, definitions, public, event_definitions, excluded, detail_limit,
+          *, aggregation, extended_evidence):
     config, axes, roles = definitions
     raw_events = source["events"]
     active_events = ([event for event in raw_events if event_type_key(event["event_type"]) not in excluded]
@@ -113,7 +146,10 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     detailed_events = raw_events if detail_limit is None else raw_events[:detail_limit]
     event_detail_keys = {event_key(event) for event in detailed_events}
     distributions = ReplayDistributions()
-    effects = [score_action(effect, config, {}) for event in active_events for effect in derive_actions(event, active_lookup)]
+    nonpositive = defaultdict(set)
+    effects = [score_action(effect, config, {}) for event in active_events
+               for effect in derive_actions(event, active_lookup,
+                                            nonpositive_models=nonpositive[event_key(event)] if extended_evidence else None)]
     summaries = {event_key(row): row for row in choose_event_scores(effects, active_lookup)}
     expected = defaultdict(set)
     for action in public["actions"]:
@@ -133,9 +169,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
         event_effects[key].append(effect)
         profile = profiles.get((event["match_id"], event.get("actor_id")))
         if profile is not None:
-            profile[1].append({**effect, "actor_id": event["actor_id"], "clip_id": event["clip_id"],
-                               "pass_distance_m": event.get("pass_distance_m"),
-                               "support_credit": summaries[key]["linked_support_credit"].get(effect["code"])})
+            profile[1].append(_profile_effect(effect, event, extended_evidence,
+                                              support_credit=summaries[key]["linked_support_credit"].get(effect["code"])))
 
     supplemental = defaultdict(list)
     for event in active_events:
@@ -155,6 +190,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
             if key in event_detail_keys:
                 supplemental[key].append(effect)
 
+    attributed_press = (_append_attributed_press(source, excluded, profiles, active_lookup, config,
+                                                 event_detail_keys, supplemental) if extended_evidence else 0)
     displayed_profiles = []
     qualified_players = defaultdict(set)
     qualified_scores = defaultdict(set)
@@ -164,9 +201,10 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     for (match, actor), (profile, observed) in profiles.items():
         position = profile["position"]
         lineup = profile.get("lineup_position")
-        radar = calculate_radar(position, observed, axes, display_confidence=True)
+        radar = calculate_radar(position, observed, axes, display_confidence=True, aggregation=aggregation)
         if position == "FW":
-            radar[0] = replay_fw1(observed, events_by_match[match], actor, axes, config, use_ordered_shots=True)["after"]
+            radar[0] = replay_fw1(observed, events_by_match[match], actor, axes, config,
+                                  use_ordered_shots=True, aggregation=aggregation)["after"]
         include_details = detail_limit is None or len(displayed_profiles) < detail_limit
         display_axes = []
         player = _player_key(profile)
@@ -212,7 +250,7 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
         key = event_key(event)
         observed = event_effects.get(key, ())
         summary = summaries.get(key, {})
-        missing = _missing_evidence(event, expected, observed, summary.get("pc_preserved", False))
+        missing = _missing_evidence(event, expected, observed, summary.get("pc_preserved", False), nonpositive.get(key, ()))
         profile = profiles.get((event["match_id"], event.get("actor_id")))
         evidence.add_event(event["event_type"], profile[0]["position"] if profile else None, observed, summary, missing)
         if key in event_detail_keys:
@@ -243,6 +281,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     evidence_coverage = evidence.result(POSITIONS, profile_counts, score_distributions["axes"],
                                         excluded_count=len(raw_events) - len(active_events))
     return {"events": displayed_events, "profiles": displayed_profiles, "benchmark": benchmark,
+            "axisAggregation": aggregation, "axisEvidenceVersion": "event-local-v1" if extended_evidence else "legacy",
+            "axisOnlyPressObservationCount": attributed_press,
             "eventCount": len(raw_events), "scoredEventCount": len(summaries), "profileCount": len(profiles),
             "detailLimited": len(displayed_events) < len(raw_events) or len(displayed_profiles) < len(profiles),
             "eventDefinitions": deepcopy(event_definitions), "roleDefinitions": deepcopy(roles),
@@ -262,7 +302,8 @@ def _published_details(source, variant, detail_limit):
                                   if (row.get("match_id"), row.get("actor_id")) in detailed_profiles]})
 
 
-def compare(source, changes=None, *, detail_limit=None):
+def compare(source, changes=None, *, detail_limit=None, candidate_axis_aggregation=OBSERVED_WEIGHT,
+            candidate_axis_context=True):
     """Return baseline and draft scored against the same snapshot, without any writes."""
     if detail_limit is not None and (type(detail_limit) is not int or detail_limit < 0):
         raise ValueError("detail_limit must be a nonnegative integer")
@@ -274,9 +315,10 @@ def compare(source, changes=None, *, detail_limit=None):
     candidate_definitions = definitions_for_draft(draft)
     events, excluded = events_for_draft(public, draft)
     baseline = _play(source, lookup, published_events, defaults, public,
-                     public["events"], set(), detail_limit)
-    if candidate_definitions != defaults or excluded:
-        candidate = _play(source, lookup, published_events, candidate_definitions, public, events, excluded, detail_limit)
+                     public["events"], set(), detail_limit, aggregation=FIXED_TOTAL_WEIGHT, extended_evidence=False)
+    if candidate_definitions != defaults or excluded or candidate_axis_aggregation != FIXED_TOTAL_WEIGHT or candidate_axis_context:
+        candidate = _play(source, lookup, published_events, candidate_definitions, public, events, excluded, detail_limit,
+                          aggregation=candidate_axis_aggregation, extended_evidence=candidate_axis_context)
     else:
         candidate = deepcopy(baseline)
         candidate["eventDefinitions"] = deepcopy(events)

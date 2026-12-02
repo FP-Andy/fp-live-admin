@@ -4,6 +4,7 @@ from copy import deepcopy
 from unittest import TestCase
 
 from app.xfp_lab_engine import catalog, compare
+from app.xfp_lab_engine.axes import FIXED_TOTAL_WEIGHT, OBSERVED_WEIGHT, calculate_radar, load_catalog
 from app.xfp_lab_engine.distributions import _distribution
 from app.xfp_lab_engine.replay import _role_scores
 
@@ -98,19 +99,101 @@ class XfpLabEngineTest(TestCase):
         new["video"]["consoleUrl"] = "edited"
         self.assertEqual(source, original)
 
-    def test_one_weighted_event_gets_51_and_missing_effects_stay_unscored(self):
+    def test_observed_weight_uses_the_one_scored_action_and_retains_provisional_status(self):
         source = {"events": [event(epv_delta=.015), event("touch", "Touch")], "profiles": [profile()]}
         changes = {"axisWeights": {"FW2": {"P-PASS": 1, "G-PASS": 99}}}
         result = compare(source, changes)["candidate"]
+        fixed = compare(source, changes, candidate_axis_aggregation=FIXED_TOTAL_WEIGHT)["candidate"]["profiles"][0]["axes"][1]
         axis = result["profiles"][0]["axes"][1]
+        pass_score = result["events"][0]["effects"][0]["score"]
+        self.assertEqual(result["axisAggregation"], OBSERVED_WEIGHT)
         self.assertEqual(axis["evidenceCount"], 1)
         self.assertAlmostEqual(axis["coverage"], .01)
-        self.assertEqual(axis["displayScore"], 51)
+        self.assertEqual(axis["directScore"], round(pass_score, 2))
+        self.assertEqual(axis["displayScore"], round(pass_score))
+        self.assertEqual(fixed["displayScore"], 51)
         self.assertTrue(axis["provisional"])
         self.assertFalse(axis["benchmarkEligible"])
         self.assertIsNone(result["profiles"][0]["axes"][0]["displayScore"])
         self.assertIsNone(result["events"][1]["score"])
         self.assertIn({"modelId": "PC", "reason": "INSUFFICIENT_PC_TAGS"}, result["events"][0]["missingEvidence"])
+
+    def test_observed_weight_keeps_per_action_means_original_coverage_and_one_winner_per_event(self):
+        def effect(name, code, score):
+            return {"event_id": name, "actor_id": "forward", "match_id": "m", "clip_id": "clip",
+                    "code": code, "effect_score": score}
+
+        rows = [effect("a", "P-PASS", 70), effect("b", "P-PASS", 90),
+                effect("c", "P-PASS", 98), effect("c", "G-PASS", 83)]
+        catalog_axes = load_catalog()
+        previous = calculate_radar("FW", rows, catalog_axes, display_confidence=True)[1]
+        candidate = calculate_radar("FW", rows, catalog_axes, display_confidence=True, aggregation=OBSERVED_WEIGHT)[1]
+        self.assertEqual((previous["direct_score"], candidate["direct_score"]), (66.05, 82.1))
+        self.assertEqual((previous["display_score"], candidate["display_score"]), (66, 82))
+        for axis in (previous, candidate):
+            self.assertEqual((axis["direct_evidence"], axis["direct_coverage"]), (3, .5))
+            self.assertEqual(axis["status"], "NEEDS_EVIDENCE")
+            self.assertEqual(axis["display_confidence_multiplier"], 1.0)
+
+    def test_weighting_and_new_source_evidence_have_independent_ab_modes(self):
+        movement = event("sweep", "Tackle", actor="keeper", opponent_epv_at_stop=.18,
+                         candidate_axis_context=["gk_sweep"])
+        source = {"events": [movement], "profiles": [profile("keeper", position="GK")]}
+        original = deepcopy(source)
+        comparison = compare(source)
+        legacy = comparison["baseline"]
+        evidence_only = compare(source, candidate_axis_aggregation=FIXED_TOTAL_WEIGHT)["candidate"]
+        aggregation_only = compare(source, candidate_axis_context=False)["candidate"]
+        combined = comparison["candidate"]
+        self.assertEqual((legacy["axisAggregation"], legacy["axisEvidenceVersion"]), (FIXED_TOTAL_WEIGHT, "legacy"))
+        self.assertEqual((combined["axisAggregation"], combined["axisEvidenceVersion"]), (OBSERVED_WEIGHT, "event-local-v1"))
+        def sweep(variant):
+            return variant["profiles"][0]["axes"][2]
+        self.assertIsNone(sweep(legacy)["displayScore"])
+        self.assertIsNone(sweep(aggregation_only)["displayScore"])
+        self.assertEqual((sweep(evidence_only)["evidenceCount"], sweep(combined)["evidenceCount"]), (1, 1))
+        self.assertEqual(sweep(evidence_only)["coverage"], sweep(combined)["coverage"])
+        self.assertGreater(sweep(combined)["displayScore"], sweep(evidence_only)["displayScore"])
+        self.assertFalse(sweep(combined)["benchmarkEligible"])
+        self.assertEqual(legacy["events"], combined["events"])
+        self.assertEqual(source, original)
+
+    def test_attributed_team_press_is_candidate_axis_evidence_only(self):
+        team_press = event("team-press", "Press", actor=None, pc_min_tags=4, pc_state="independent_frames",
+                           pc_event_aligned=True, press_pc_region_verified=True, press_pc_delta=.12,
+                           pc_same_point=False)
+        attributed = {**team_press, "actor_id": "midfielder", "candidate_press_attribution": "verified_geometry",
+                      "candidate_axis_context": ["verified_individual_press"]}
+        source = {"events": [team_press], "candidate_axis_only_events": [attributed],
+                  "profiles": [profile("midfielder", position="MF")]}
+        comparison = compare(source)
+        previous, candidate = (comparison[side] for side in ("baseline", "candidate"))
+        self.assertIsNone(previous["profiles"][0]["axes"][5]["displayScore"])
+        axis = candidate["profiles"][0]["axes"][5]
+        self.assertEqual((axis["evidenceCount"], axis["coverage"], axis["provisional"]), (1, .32, True))
+        self.assertEqual(candidate["axisOnlyPressObservationCount"], 1)
+        self.assertEqual(candidate["distributions"]["actions"], previous["distributions"]["actions"])
+        self.assertEqual(candidate["events"][0]["primary"], previous["events"][0]["primary"])
+        self.assertEqual(candidate["events"][0]["axisOnlyEffects"][0]["actionId"], "S-PRESS")
+        self.assertEqual(previous["events"][0]["axisOnlyEffects"], [])
+        excluded = compare(source, {"eventDefinitions": {"19": None}})["candidate"]
+        self.assertEqual(excluded["axisOnlyPressObservationCount"], 0)
+        self.assertIsNone(excluded["profiles"][0]["axes"][5]["displayScore"])
+
+    def test_missing_measurements_are_separated_from_eligible_nonpositive_values(self):
+        zero = event("zero", epv_delta=0, pc_before=.1, pc_after=.1, pc_min_tags=3, chance_tag=True, reception_xg=0)
+        missing = event("empty", chance_tag=True, pc_min_tags=3)
+        neutral_press = event("neutral", "Press", pc_min_tags=4, pc_event_aligned=True,
+                              pc_state="independent_frames", press_pc_region_verified=True, press_pc_delta=-.1)
+        variants = compare({"events": [zero, missing, neutral_press], "profiles": [profile()]})
+        first, absent, press = variants["candidate"]["events"]
+        self.assertIsNone(first["score"])
+        self.assertEqual({row["reason"] for row in first["missingEvidence"]}, {"NO_POSITIVE_VALUE"})
+        self.assertTrue(all(row["reason"] != "NO_POSITIVE_VALUE" for row in absent["missingEvidence"]))
+        self.assertIn({"modelId": "PC", "reason": "NO_POSITIVE_VALUE"}, press["missingEvidence"])
+        self.assertTrue(all(row["reason"] != "NO_POSITIVE_VALUE"
+                            for row in variants["baseline"]["events"][0]["missingEvidence"]
+                            if row["modelId"] != "PC"))
 
     def test_distributions_score_all_rows_and_preserve_the_unobserved_axis_count(self):
         source = {"events": [event("first", epv_delta=.02), event("second", actor="winger", epv_delta=.03)],
@@ -247,7 +330,7 @@ class XfpLabEngineTest(TestCase):
     def test_draft_rejects_unknown_and_invalid_settings(self):
         source = {"events": [], "profiles": []}
         for change in (None, {}, {"axisWeights": {"FW2": catalog()["axes"][1]["weights"]}}):
-            result = compare(source, change)
+            result = compare(source, change, candidate_axis_aggregation=FIXED_TOTAL_WEIGHT, candidate_axis_context=False)
             self.assertEqual(result["baseline"], result["candidate"])
         for change in ({"actionMeans": {"G-SHOT": 74}}, {"actionMeans": {"P-PASS": True}},
                        {"axisWeights": {"FW2": {"P-PASS": 99}}}, {"axisWeights": {"FW2": {"imaginary": 100}}},
@@ -293,3 +376,7 @@ class XfpLabEngineTest(TestCase):
         self.assertEqual((representative["id"], ovr["id"]), ("B", "A"))
         representative, ovr, _ = _role_scores(axes, roles, "FW", "CENTRAL_FORWARD")
         self.assertEqual((representative["id"], ovr["id"]), ("A", "A"))
+
+        revised = [{**axes[0], "direct_score": 81, "fixed_total_direct_score": axes[0]["direct_score"]}, axes[1]]
+        representative, ovr, _ = _role_scores(revised, roles, "FW", None)
+        self.assertEqual((representative["id"], ovr["id"], ovr["ovrScore"]), ("B", "A", 81))

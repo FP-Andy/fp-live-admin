@@ -8,6 +8,7 @@ from unittest.mock import patch
 from app import xfp_lab_source as lab
 from app import xfp_validation as validation
 from app.fpa import _compact_dual_pitch_state
+from app.xfp_lab_engine.replay import compare
 
 
 def frame(advance):
@@ -36,6 +37,23 @@ def compact_dual(scene, *, side="home"):
 
     return _compact_dual_pitch_state({"actor_team": side, "before": dots("beforeDots"),
                                      "after": dots("afterDots"), "primary_row_index": 0})
+
+
+def pressure_scene(action="Press", jersey=""):
+    scene = original(action, jersey=jersey, direction="right", aligned=True)
+    scene["rows"][0]["Coord"] = "Pos(44, 34)"
+    subject = f"{jersey} " if jersey else ""
+    scene["logs"][0] = f"2H | home | right | 00:05 | Pos(44, 34) | {subject}{action} | Pos(52, 34)"
+
+    def dots(first_x, second_x):
+        positions = [("home", 9, first_x, 34), ("home", 8, second_x, 37), ("home", 7, 52, 32),
+                     ("home", 5, 63, 28), ("away", 9, 44, 34), ("away", 8, 44, 37), ("away", 7, 46, 30)]
+        return [{"id": f"{side}-{number}", "number": str(number), "teamSide": side, "meter_x": x, "meter_y": y}
+                for side, number, x, y in positions]
+
+    scene["beforeDots"] = dots(35, 36)
+    scene["afterDots"] = dots(50, 50)
+    return scene
 
 
 def material(scenes, *, roster=None, published=None, joined=None):
@@ -171,6 +189,111 @@ class SourceTest(unittest.TestCase):
         state = compact_dual(scene)
         expected = lab._press_region_pitch_control(state, (25.36, 55.42), (2.70, 42.79))
         self.assertEqual((event["pc_before"], event["pc_after"], event["press_pc_delta"]), expected)
+
+    def test_keeper_sweep_requires_verified_position_and_outside_own_penalty_area(self):
+        scene = original("Intercept")
+        scene["logs"][0] = scene["logs"][0].replace("Pos(2.70, 42.79)", "Pos(83, 34)")
+        keeper = [{"playerId": "901", "jerseyNumber": 9, "positionSlot": "GK"}]
+        source = self.load(material([scene], roster=keeper))
+        sweep, = source["events"]
+        self.assertEqual(sweep["candidate_axis_context"], ["gk_sweep"])
+        self.assertNotIn("axis_context", sweep)
+        replay = compare(source)
+        self.assertEqual(replay["baseline"]["distributions"]["axes"]["GK3"]["observedCount"], 0)
+        self.assertEqual(replay["candidate"]["distributions"]["axes"]["GK3"]["observedCount"], 1)
+        forward, = self.load(material([scene]))["events"]
+        self.assertNotIn("candidate_axis_context", forward)
+        scene["logs"][0] = scene["logs"][0].replace("Pos(83, 34)", "Pos(99, 34)")
+        inside, = self.load(material([scene], roster=keeper))["events"]
+        self.assertNotIn("candidate_axis_context", inside)
+        scene["rows"][0].update(EndX=83, EndY=34)
+        conflict = self.load(material([scene], roster=keeper))
+        self.assertNotIn("candidate_axis_context", conflict["events"][0])
+        self.assertEqual(conflict["diagnostics"]["candidate_axis_geometry_conflict"], 1)
+
+    def test_axis_context_reads_original_aerial_and_spatial_markers(self):
+        aerial = original("Duel", tags="Success, Aerial")
+        acquisition = original("Acquisition")
+        acquisition["logs"][0] = acquisition["logs"][0].replace("Pos(2.70, 42.79)", "Pos(78, 34)")
+        run = original("Penetration")
+        foul = original("Be Fouled")
+        events = self.load(material([aerial, acquisition, run, foul]))["events"]
+        self.assertEqual([row["candidate_axis_context"] for row in events],
+                         [["aerial_duel"], ["own_half"], ["attacking_move"], ["attacking_move"]])
+        self.assertTrue(all("axis_context" not in row for row in events))
+
+    def test_team_press_adds_axis_only_attribution_to_closers_in_selected_scope(self):
+        scene = pressure_scene()
+        scene["rows"][0]["DualState"] = json.dumps(compact_dual(scene))
+        roster = [{"playerId": str(901 + index), "jerseyNumber": jersey, "positionSlot": pos}
+                  for index, (jersey, pos) in enumerate(((9, "CM"), (8, "CB"), (7, "ST")))]
+        source = self.load(material([scene], roster=roster))
+        self.assertEqual(source["events"], [])
+        assigned = source["candidate_axis_only_events"]
+        self.assertEqual({row["actor_id"] for row in assigned}, {"anonymous-1", "anonymous-2"})
+        self.assertEqual({row["event_id"] for row in assigned}, {source["published"]["events"][0]["event_id"]})
+        for row in assigned:
+            self.assertTrue(row["press_actor_verified"])
+            self.assertEqual(row["axis_context"], ["cooperative_defence", "verified_individual_press"])
+            self.assertGreater(row["opponent_epv_drop"], 0)
+            self.assertEqual(row["candidate_press_attribution"]["basis"], "event_bound_ball_path_closure")
+            self.assertNotIn("observation", row)
+        self.assertEqual(source["diagnostics"]["candidate_axis_only_press_observations"], 2)
+        replay = compare(source)
+        original_axes = replay["baseline"]["distributions"]["axes"]
+        candidate_axes = replay["candidate"]["distributions"]["axes"]
+        for axis in ("MF6", "DF2"):
+            self.assertEqual(original_axes[axis]["observedCount"], 0)
+            self.assertEqual(candidate_axes[axis]["observedCount"], 1)
+        self.assertEqual(replay["baseline"]["distributions"]["actions"], replay["candidate"]["distributions"]["actions"])
+        collected = material([scene], roster=roster)
+        with patch.object(validation, "collect", return_value=collected):
+            full = lab.load_lab_source(None, None, fetcher=lambda _: {}, actor_key=str)
+        self.assertEqual(len(full["events"]), 1)
+        self.assertFalse(full["events"][0]["profile_bound"])
+        self.assertNotIn("press_actor_verified", full["events"][0])
+        self.assertEqual(len(full["candidate_axis_only_events"]), 2)
+
+    def test_identity_conflict_cannot_turn_team_pressure_into_individual_evidence(self):
+        scene = pressure_scene()
+        row_state = compact_dual(scene)
+        logged_state = deepcopy(row_state)
+        logged_state["after"][0]["number"], logged_state["after"][1]["number"] = "8", "9"
+        scene["rows"][0]["DualState"] = json.dumps(row_state)
+        scene["logs"][0] += " | DualState: " + json.dumps(logged_state)
+        source = self.load(material([scene]))
+        self.assertEqual(source["candidate_axis_only_events"], [])
+        self.assertEqual(source["diagnostics"]["candidate_axis_team_press_unattributed"], 1)
+
+    def test_one_duplicated_point_does_not_count_as_two_cooperating_closers(self):
+        roster = [{"playerId": "901", "jerseyNumber": 9, "positionSlot": "CM"},
+                  {"playerId": "902", "jerseyNumber": 8, "positionSlot": "CB"}]
+        for duplicate in (("id",), ("meter_x", "meter_y")):
+            with self.subTest(duplicate=duplicate):
+                scene = pressure_scene()
+                for frame_name in ("beforeDots", "afterDots"):
+                    first, second, *_ = scene[frame_name]
+                    second.update({key: first[key] for key in duplicate})
+                result = self.load(material([scene], roster=roster))
+                self.assertEqual(result["candidate_axis_only_events"], [])
+
+    def test_press_path_fallback_preserves_explicit_opponent_epv_pair(self):
+        scene = pressure_scene()
+        scene["rows"][0].update(OpponentEpvBefore=.15, OpponentEpvAfter=.24)
+        source = self.load(material([scene]))
+        event, = source["candidate_axis_only_events"]
+        self.assertEqual((event["opponent_epv_before"], event["opponent_epv_after"]), (.15, .24))
+        self.assertNotIn("opponent_epv_drop", event)
+
+    def test_interception_needs_two_verified_closers_for_cooperation_and_no_successor(self):
+        scene = pressure_scene("Intercept", "9")
+        together, = self.load(material([scene]))["events"]
+        self.assertEqual(together["candidate_axis_context"], ["cooperative_defence", "press_sequence"])
+        scene["afterDots"][1]["needsCheck"] = True
+        individual, = self.load(material([scene]))["events"]
+        self.assertEqual(individual["candidate_axis_context"], ["press_sequence"])
+        shared = self.load(material([scene, deepcopy(scene)]))["events"]
+        self.assertTrue(all("candidate_axis_context" not in row for row in shared))
 
     def test_uncertain_number_stays_out_of_player_axes_and_published_join(self):
         collected = material([original(), original()])
