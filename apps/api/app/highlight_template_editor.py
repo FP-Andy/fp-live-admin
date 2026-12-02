@@ -39,25 +39,53 @@ def _walk(node):
             yield from _walk(layer)
 
 
+def _argb_hex(values) -> str | None:
+    """PSD 글자 엔진의 FillColor(ARGB 0~1) → '#RRGGBB'. 없거나 모양이 다르면 None."""
+    try:
+        if values and len(values) >= 4:
+            r, g, b = (max(0, min(255, round(float(v) * 255))) for v in values[1:4])
+            return f"#{r:02X}{g:02X}{b:02X}"
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+def _default_fill(layer) -> str | None:
+    """글자 레이어가 기대는 기본 글자 스타일의 색. 줄의 Parent → 문서의 표준 스타일 순."""
+    try:
+        sheets = layer.resource_dict.get("StyleSheetSet") or []
+        run = layer.engine_dict["StyleRun"]["RunArray"][0]["StyleSheet"]
+        candidates = [run.get("Parent"), layer.resource_dict.get("TheNormalStyleSheet"), 0]
+        for idx in candidates:
+            if isinstance(idx, int) and 0 <= idx < len(sheets):
+                found = _argb_hex((sheets[idx].get("StyleSheetData") or {}).get("FillColor", {}).get("Values"))
+                if found:
+                    return found
+    except Exception:  # noqa: BLE001 - 기본 스타일을 못 읽으면 호출한 쪽이 검정으로 둔다
+        pass
+    return None
+
+
 def _text_style(layer) -> dict:
     """글자 레이어 하나의 스타일 — 크기·자간·색. PSD 스타일런에서 읽는다.
 
     크기에는 레이어 변형(transform)의 배율을 곱한다 — SUFA 점수판 제목이 60pt 에
     배율 0.465 로 실제 28pt 였다. 이걸 빼먹으면 두 배로 크게 그린다.
     """
-    size, tracking, color = 40.0, 0, "#FFFFFF"
+    size, tracking, color = 40.0, 0, None
     try:
         runs = layer.engine_dict["StyleRun"]["RunArray"]
         st = runs[0]["StyleSheet"]["StyleSheetData"]
         size = float(st.get("FontSize", 40.0))
         tracking = int(float(st.get("Tracking", 0)))
-        fill = st.get("FillColor", {}).get("Values")
-        if fill and len(fill) >= 4:
-            # ARGB 0~1.
-            r, g, b = (max(0, min(255, round(float(v) * 255))) for v in fill[1:4])
-            color = f"#{r:02X}{g:02X}{b:02X}"
+        color = _argb_hex(st.get("FillColor", {}).get("Values"))
     except Exception:  # noqa: BLE001 - 스타일을 못 읽어도 자리·내용은 쓸 수 있다
         pass
+    if color is None:
+        # 글자 줄에 색이 없으면 포토샵은 **문서 기본 글자 스타일**의 색을 쓴다(보통 검정).
+        # 종전엔 여기서 흰색으로 정해, 흰 띠 위 대회명(SUFA 승강 PO 시안)이 흰 글자로
+        # 그려져 안 보였다. 기본 스타일에도 없으면 포토샵 기본값인 검정으로 둔다.
+        color = _default_fill(layer) or "#000000"
     try:
         scale = float(layer.transform[0])
         if 0 < scale < 10:
