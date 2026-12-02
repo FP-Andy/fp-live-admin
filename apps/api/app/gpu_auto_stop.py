@@ -827,15 +827,19 @@ def next_kst_midnight(now: datetime) -> datetime:
 
 
 def set_hold(db: Session, now: datetime, *, minutes: int | None, until_midnight: bool, reason: str,
-             actor: str | None) -> GpuAutoStopState:
-    """자동 종료를 정해진 시간 동안 끈다. minutes 와 until_midnight 둘 다 없으면 푼다. 최대 12시간."""
+             actor: str | None, until: datetime | None = None) -> GpuAutoStopState:
+    """자동 종료를 정해진 시간 동안 끈다. 셋 다 없으면 푼다. 최대 12시간.
+
+    until: 사람이 고른 끝 시각(UTC naive). 지금보다 10분 이상 뒤, 12시간 안이어야 한다(밖이면 ValueError).
+    """
     state = load_state(db)
-    if until_midnight:
+    if until is not None:
+        if until < now + timedelta(minutes=10) or until > now + timedelta(minutes=HOLD_MAX_MINUTES):
+            raise ValueError("hold_until_out_of_range")
+    elif until_midnight:
         until = min(next_kst_midnight(now), now + timedelta(minutes=HOLD_MAX_MINUTES))
     elif minutes:
         until = now + timedelta(minutes=max(10, min(HOLD_MAX_MINUTES, int(minutes))))
-    else:
-        until = None
     state.hold_until = until
     state.hold_reason = ((reason or "").strip()[:200] or None) if until else None
     state.hold_by = actor if until else None

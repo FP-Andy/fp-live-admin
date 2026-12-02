@@ -7908,16 +7908,29 @@ def set_gpu_auto_stop_hold(body: dict = Body(default={}), db: Session = Depends(
     minutes = body.get("minutes")
     until_midnight = body.get("untilMidnight") is True
     reason = body.get("reason") or ""
+    until_raw = body.get("until")
+    until_at = None
+    if until_raw is not None:
+        try:
+            parsed = datetime.fromisoformat(str(until_raw).replace("Z", "+00:00"))
+        except ValueError:
+            raise HTTPException(status_code=400, detail="끝 시각 형식을 확인해 주세요.") from None
+        if parsed.tzinfo is None:
+            raise HTTPException(status_code=400, detail="끝 시각에 시간대를 넣어 보내 주세요.")
+        until_at = parsed.astimezone(timezone.utc).replace(tzinfo=None)
     if minutes is not None and (isinstance(minutes, bool) or not isinstance(minutes, int) or minutes <= 0):
         raise HTTPException(status_code=400, detail="minutes 는 양의 정수로 보내 주세요.")
     if not isinstance(reason, str):
         raise HTTPException(status_code=400, detail="사유는 글자로 보내 주세요.")
-    turning_on = bool(minutes) or until_midnight
+    turning_on = bool(minutes) or until_midnight or until_at is not None
     if turning_on and not reason.strip():
         raise HTTPException(status_code=400, detail="어떤 작업 때문에 끄는지 사유를 적어 주세요.")
     now = datetime.utcnow()
-    state = gpu_auto_stop.set_hold(db, now, minutes=minutes, until_midnight=until_midnight, reason=reason,
-                                   actor=user.name or user.id)
+    try:
+        state = gpu_auto_stop.set_hold(db, now, minutes=minutes, until_midnight=until_midnight, reason=reason,
+                                       actor=user.name or user.id, until=until_at)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="끝 시각은 지금부터 10분 뒤 ~ 12시간 안으로 골라 주세요.") from None
     _audit(
         db,
         "GPU_AUTO_STOP_HOLD",
