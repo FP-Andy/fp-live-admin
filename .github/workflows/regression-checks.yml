@@ -49,6 +49,7 @@ jobs:
           python apps/api/tests/test_manual_clip_results.py -v
           PYTHONPATH=apps/api:apps/api/tests python -m unittest test_fineplay_append_clips -v
           PYTHONPATH=apps/api:apps/api/tests python -m unittest test_fineplay_import_select -v
+          PYTHONPATH=apps/api:apps/api/tests python -m unittest test_fineplay_lineup_fill test_fineplay_lineup_fill_endpoint -v
           python apps/api/tests/test_highlight_render_queue.py
           python apps/api/tests/test_scene_motion_renderer.py -v
           python apps/api/tests/test_scene_motion_queue.py -v
@@ -73,6 +74,7 @@ jobs:
           node --test apps/web/tests/courtside-production-routes.test.cjs
           node --test scripts/kbl_grayzone/test_*.mjs
           node --test apps/web/tests/fpa-log-edit.test.cjs
+          node --test apps/web/tests/tool-align.test.cjs
           node --test apps/web/tests/xfp-lab.test.cjs
           node scripts/test-manual-draft.cjs
           node scripts/test-highlight-log.cjs
