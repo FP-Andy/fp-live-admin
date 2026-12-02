@@ -10,6 +10,8 @@ name: Sync Server Env
 #   FINEPLAY_API_TOKEN             (선택) FinePlay 서비스 토큰 — 오면 추가
 #   FPC_XFP_MCP_TOKEN              (선택) xFP 검증 조회 MCP 읽기 토큰(AI 도구용)
 #   FPC_XFP_MCP_TOKEN_NEXT         (선택) 위 토큰 교체 기간에 같이 받을 새 토큰
+#   GPU_SLACK_BOT_TOKEN            (선택) GPU 끄기 예고 DM 슬랙 앱 Bot Token(xoxb, chat:write)
+#   GPU_SLACK_SIGNING_SECRET       (선택) 위 슬랙 앱 Signing Secret([계속 사용] 버튼 서명 확인)
 #   YTDLP_COOKIES_TXT              (선택) 유튜브 쿠키 파일 내용(Netscape 형식)
 #                                  통째로 붙여넣으면 서버 runtime/ 에 파일로 떨군다.
 #                                  유튜브가 데이터센터 IP 를 봇으로 보고 막을 때 이걸로 푼다.
@@ -46,6 +48,8 @@ jobs:
           XFP_MCP_TOKEN: ${{ secrets.FPC_XFP_MCP_TOKEN }}
           XFP_MCP_TOKEN_NEXT: ${{ secrets.FPC_XFP_MCP_TOKEN_NEXT }}
           YT_COOKIES_TXT: ${{ secrets.YTDLP_COOKIES_TXT }}
+          GPU_SLACK_BOT: ${{ secrets.GPU_SLACK_BOT_TOKEN }}
+          GPU_SLACK_SIGNING: ${{ secrets.GPU_SLACK_SIGNING_SECRET }}
         run: |
           set -Eeuo pipefail
           ENV_FILE="/home/ubuntu/fp-live-admin/infra/app/.env"
@@ -69,6 +73,8 @@ jobs:
           upsert FINEPLAY_API_TOKEN "$FP_TOKEN"
           upsert FPC_XFP_MCP_TOKEN "$XFP_MCP_TOKEN"
           upsert FPC_XFP_MCP_TOKEN_NEXT "$XFP_MCP_TOKEN_NEXT"
+          upsert GPU_SLACK_BOT_TOKEN "$GPU_SLACK_BOT"
+          upsert GPU_SLACK_SIGNING_SECRET "$GPU_SLACK_SIGNING"
 
           # 유튜브 쿠키는 여러 줄짜리 파일이라 .env 에 못 담는다. 파일로 떨구고
           # 경로만 .env 에 넣는다. runtime/ 은 컨테이너에 마운트돼 있고 git 에서도 빠져 있다.

@@ -119,13 +119,21 @@ services:
       FPA_CV_WORKER_URL: ${FPA_CV_WORKER_URL:-}
       FPA_CV_WORKER_TOKEN: ${FPA_CV_WORKER_TOKEN:-}
       FPA_CV_ALLOWED_ORIGINS: ${FPA_CV_ALLOWED_ORIGINS:-https://console.fineludens.kr}
-      # GPU 유휴 자동 종료(app/gpu_auto_stop.py). 기본은 꺼짐 — 운영 .env 에서 1 로 켠다.
-      # 알림 주소를 비우면 SYSTEM_MONITOR_SLACK_WEBHOOK_URL 로 보낸다.
-      GPU_AUTO_STOP_ENABLED: ${GPU_AUTO_STOP_ENABLED:-0}
-      GPU_AUTO_STOP_IDLE_MINUTES: ${GPU_AUTO_STOP_IDLE_MINUTES:-60}
-      GPU_AUTO_STOP_CHECK_SECONDS: ${GPU_AUTO_STOP_CHECK_SECONDS:-300}
+      # GPU 자동 켜고 끄기(app/gpu_auto_stop.py). 기본 켜짐 — 끄려면 .env 에 GPU_AUTO_STOP_ENABLED=0 후 api 재생성.
+      # 30분 동안 안 쓰면 예고(슬랙·화면) → 5분 뒤 끔. 꺼져 있을 때 GPU 작업 대기·코트사이드 화면 조작이면 켬.
+      # 채널 알림 주소를 비우면 SYSTEM_MONITOR_SLACK_WEBHOOK_URL 로 보낸다(둘 다 비면 채널 알림 없음).
+      GPU_AUTO_STOP_ENABLED: ${GPU_AUTO_STOP_ENABLED:-1}
+      GPU_AUTO_START_ENABLED: ${GPU_AUTO_START_ENABLED:-1}
+      GPU_AUTO_STOP_IDLE_MINUTES: ${GPU_AUTO_STOP_IDLE_MINUTES:-30}
+      GPU_AUTO_STOP_GRACE_MINUTES: ${GPU_AUTO_STOP_GRACE_MINUTES:-5}
+      GPU_AUTO_STOP_CHECK_SECONDS: ${GPU_AUTO_STOP_CHECK_SECONDS:-60}
       GPU_AUTO_STOP_STALE_HOURS: ${GPU_AUTO_STOP_STALE_HOURS:-12}
       GPU_AUTO_STOP_SLACK_WEBHOOK_URL: ${GPU_AUTO_STOP_SLACK_WEBHOOK_URL:-}
+      # 끄기 예고·꺼짐 개인 DM(app/gpu_slack.py). 비밀값은 GitHub Secrets → Sync Server Env 로만 넣는다.
+      # 비워 두면 DM 없이 채널 알림만. 밤(KST) 시간대에는 DM 을 보내지 않는다.
+      GPU_SLACK_BOT_TOKEN: ${GPU_SLACK_BOT_TOKEN:-}
+      GPU_SLACK_SIGNING_SECRET: ${GPU_SLACK_SIGNING_SECRET:-}
+      GPU_AUTO_STOP_QUIET_HOURS: ${GPU_AUTO_STOP_QUIET_HOURS:-23-08}
       # 직원용 FLA 에이전트 API. 끄기: .env 에 AGENT_FLA_ENABLED=0(전체, 503) 또는 AGENT_FLA_WRITE_ENABLED=0(쓰기만) 후 api 재생성.
       # 스위치 기본 1(켜짐) — 빈 값은 코드에서 "꺼짐"으로 읽히므로 기본값을 비워 두면 안 된다.
       AGENT_FLA_ENABLED: ${AGENT_FLA_ENABLED:-1}
