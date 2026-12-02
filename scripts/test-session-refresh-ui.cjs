@@ -42,6 +42,8 @@ let browser, page;
       if (url.pathname === '/api/dashboard/bootstrap') return route.fulfill({ json: { user, matches, competition_classes: [], schedule_entries: [], stream_status: {} } });
       if (url.pathname === '/api/dashboard/matches') return route.fulfill({ json: matches });
       if (url.pathname === '/api/admin/streams/status') return route.fulfill({ json: {} });
+      // GPU 자동 끄기 안내(GpuNotice) 상태 확인·화면 신호 — 이 회귀와 무관, 꺼진 상태로 답한다.
+      if (url.pathname.startsWith('/api/gpu-notice/')) return route.fulfill({ json: url.pathname.endsWith('/status') ? { enabled: false } : { ok: true } });
       throw Error(`Unexpected fixture API: ${url.pathname}`);
     });
     page = await context.newPage();
