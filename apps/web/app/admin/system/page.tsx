@@ -241,6 +241,12 @@ export default function SystemPage() {
   const [holdReason, setHoldReason] = useState('');
   // GPU 카드 안에서만 보이는 결과·오류(페이지 전체 오류 화면으로 바꾸지 않는다).
   const [gpuNotice, setGpuNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  useEffect(() => {
+    // 결과 문구는 잠깐만 — 시간이 지나 상태가 바뀐 뒤에도 옛 문구가 남지 않게.
+    if (!gpuNotice) return undefined;
+    const timer = window.setTimeout(() => setGpuNotice(null), 10_000);
+    return () => window.clearTimeout(timer);
+  }, [gpuNotice]);
 
   const load = async () => {
     const [user, info] = await Promise.all([
@@ -618,8 +624,10 @@ export default function SystemPage() {
                 <div className="grid" style={{ gap: 6 }}>
                   <div>
                     <strong>자동 켜고 끄기</strong>{' '}
-                    {autoStop.enabled
-                      ? `켜짐 · ${autoStop.idle_minutes}분 동안 안 쓰면 예고 후 ${autoStop.grace_minutes ?? 0}분 뒤 끕니다${autoStop.auto_start ? ' · 작업이 들어오거나 코트사이드 화면을 열면 켭니다' : ''}`
+                    {autoStop.enabled && autoStop.hold_until
+                      ? `지금은 잠시 꺼 둠 · ${formatKstShort(autoStop.hold_until)}까지 끄지 않습니다`
+                      : autoStop.enabled
+                      ? `켜짐 · ${autoStop.idle_minutes}분 동안 GPU 작업이 없으면 예고 후 ${autoStop.grace_minutes ?? 0}분 뒤 끕니다${autoStop.auto_start ? ' · 작업이 들어오거나 코트사이드 화면을 열면 켭니다' : ''}`
                       : '꺼짐 (서버 설정 GPU_AUTO_STOP_ENABLED)'}
                   </div>
                   {autoStop.enabled ? (
