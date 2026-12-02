@@ -1780,7 +1780,7 @@ export default function Dashboard() {
                     checked={replaceSchedule}
                     onChange={(event) => setReplaceSchedule(event.target.checked)}
                   />
-                  기존 일정 전체 교체
+                  CSV에 있는 리그의 기존 일정 교체
                 </label>
               </div>
 

@@ -270,6 +270,13 @@ SCHEDULE_SLACK_REMINDER_MINUTES = int(os.getenv("SCHEDULE_SLACK_REMINDER_MINUTES
 SCHEDULE_SLACK_CHECK_SECONDS = int(os.getenv("SCHEDULE_SLACK_CHECK_SECONDS", "1800"))
 SCHEDULE_SLACK_POST_EMPTY_DAILY = os.getenv("SCHEDULE_SLACK_POST_EMPTY_DAILY", "0").strip().lower() in {"1", "true", "yes", "on"}
 SCHEDULE_SLACK_MENTION_MAP_JSON = os.getenv("SCHEDULE_SLACK_MENTION_MAP_JSON", "").strip()
+# 이 리그의 일정은 미디어 서버가 켜져 있어야 한다(중계 쪽이 미디어 서버로 송출하고 녹화가 거기서 끌어온다).
+# 미디어 서버는 사람이 켜고 끄므로, 일정 알림에 지금 상태를 붙여 켜는 걸 잊지 않게 한다.
+SCHEDULE_MEDIA_SERVER_LEAGUES = {
+    item.strip().upper()
+    for item in os.getenv("SCHEDULE_MEDIA_SERVER_LEAGUES", "KBL").split(",")
+    if item.strip()
+}
 KST = timezone(timedelta(hours=9))
 FCM_RUNTIME_DIR = Path(os.getenv("FCM_RUNTIME_DIR", "/app/runtime/fcm")).resolve()
 FCM_TEMPLATE_RUNTIME_DIR = FCM_RUNTIME_DIR / "templates"
@@ -1078,32 +1085,66 @@ def _format_schedule_entry_line(row: ScheduleEntry) -> str:
     return f"- {row.kickoff_time} | {_schedule_entry_competition(row)} | {row.home_team} vs {row.away_team}{suffix}"
 
 
-def _build_schedule_daily_message(target_date: str, rows: list[ScheduleEntry], now_kst: datetime) -> str:
+def _schedule_entry_needs_media_server(row: ScheduleEntry) -> bool:
+    return (row.league or "").strip().upper() in SCHEDULE_MEDIA_SERVER_LEAGUES
+
+
+def _schedule_media_server_line(media_status: dict | None) -> str:
+    state = str((media_status or {}).get("state") or "unknown").lower()
+    if state == "running":
+        return "미디어 서버: 켜짐"
+    if state == "pending":
+        return "미디어 서버: 켜는 중"
+    if state in {"stopped", "stopping"}:
+        return "미디어 서버: 꺼짐 ⚠️ 경기 전에 System Control에서 켜 주세요"
+    return "미디어 서버: 상태 확인 안 됨 ⚠️ System Control에서 켜져 있는지 확인해 주세요"
+
+
+async def _schedule_media_server_status() -> dict:
+    # 제어 Lambda 를 동기 httpx 로 부르므로 워커 이벤트 루프를 막지 않게 스레드에서 돈다.
+    return await asyncio.to_thread(_media_control_status)
+
+
+def _build_schedule_daily_message(
+    target_date: str,
+    rows: list[ScheduleEntry],
+    now_kst: datetime,
+    media_status: dict | None = None,
+) -> str:
     if not rows:
         return (
             f"경기 일정 알림 | {target_date} KST\n"
             "오늘 등록된 경기는 없습니다."
         )
     lines = [_format_schedule_entry_line(row) for row in rows]
+    media_lines = [_schedule_media_server_line(media_status)] if any(_schedule_entry_needs_media_server(row) for row in rows) else []
     return "\n".join(
         [
             f"경기 일정 알림 | {target_date} KST",
             f"오늘 등록된 경기는 총 {len(rows)}경기입니다.",
             *lines,
+            *media_lines,
             f"확인 시각: {now_kst:%Y-%m-%d %H:%M} KST",
         ]
     )
 
 
-def _build_schedule_reminder_message(row: ScheduleEntry, kickoff: datetime, now_kst: datetime) -> str:
+def _build_schedule_reminder_message(
+    row: ScheduleEntry,
+    kickoff: datetime,
+    now_kst: datetime,
+    media_status: dict | None = None,
+) -> str:
     staff = _schedule_entry_staff_text(row) or "-"
     mentions = " ".join(_schedule_entry_mentions(row))
     mention_line = f"\n담당자 멘션: {mentions}" if mentions else ""
+    media_line = f"\n- {_schedule_media_server_line(media_status)}" if _schedule_entry_needs_media_server(row) else ""
     return (
         f"경기 시작 {SCHEDULE_SLACK_REMINDER_MINUTES}분 전 알림 | {kickoff:%Y-%m-%d %H:%M} KST\n"
         f"- 대회: {_schedule_entry_competition(row)}\n"
         f"- 경기: {row.home_team} vs {row.away_team}\n"
         f"- 담당: {staff}"
+        f"{media_line}"
         f"{mention_line}\n"
         f"확인 시각: {now_kst:%Y-%m-%d %H:%M} KST"
     )
@@ -1167,7 +1208,8 @@ async def _send_schedule_daily_if_due(db: Session, now_kst: datetime, *, force: 
     rows = _schedule_entries_for_date(db, target_date)
     if not rows and not SCHEDULE_SLACK_POST_EMPTY_DAILY and not force:
         return False
-    message = _build_schedule_daily_message(target_date, rows, now_kst)
+    media_status = await _schedule_media_server_status() if any(_schedule_entry_needs_media_server(row) for row in rows) else None
+    message = _build_schedule_daily_message(target_date, rows, now_kst, media_status)
     sent = await _send_schedule_slack(message)
     if sent:
         _record_schedule_notification(
@@ -1194,6 +1236,7 @@ async def _send_schedule_reminders_if_due(db: Session, now_kst: datetime) -> int
         .all()
     )
     sent_count = 0
+    media_status: dict | None = None
     for row in rows:
         kickoff = _schedule_entry_kickoff_kst(row)
         if not kickoff:
@@ -1204,7 +1247,9 @@ async def _send_schedule_reminders_if_due(db: Session, now_kst: datetime) -> int
         dedupe_key = f"schedule-reminder:{row.id}:{row.match_date}:{row.kickoff_time}:{SCHEDULE_SLACK_REMINDER_MINUTES}"
         if _schedule_notification_sent(db, dedupe_key):
             continue
-        message = _build_schedule_reminder_message(row, kickoff, now_kst)
+        if media_status is None and _schedule_entry_needs_media_server(row):
+            media_status = await _schedule_media_server_status()
+        message = _build_schedule_reminder_message(row, kickoff, now_kst, media_status)
         sent = await _send_schedule_slack(message)
         if sent:
             _record_schedule_notification(
@@ -6360,20 +6405,22 @@ async def import_schedule_entries_csv(
         raise HTTPException(status_code=400, detail="저장할 일정 행이 없습니다.")
 
     if replace_existing:
-        db.query(ScheduleEntry).delete()
-        existing_by_key: dict[tuple[str, str, str, str], ScheduleEntry] = {}
-    else:
-        existing_by_key = {
-            _schedule_key(
-                {
-                    "match_date": item.match_date,
-                    "kickoff_time": item.kickoff_time,
-                    "home_team": item.home_team,
-                    "away_team": item.away_team,
-                }
-            ): item
-            for item in db.query(ScheduleEntry).all()
-        }
+        # 축구(K3 등)와 농구(KBL)가 같은 일정표를 쓴다. 교체는 올린 CSV 에 있는 리그만 지운다 —
+        # KBL 일정표를 교체로 올렸다고 축구 일정이 통째로 사라지면 안 된다.
+        replaced_leagues = sorted({payload["league"] for payload in rows})
+        db.query(ScheduleEntry).filter(ScheduleEntry.league.in_(replaced_leagues)).delete(synchronize_session=False)
+        db.flush()
+    existing_by_key: dict[tuple[str, str, str, str], ScheduleEntry] = {
+        _schedule_key(
+            {
+                "match_date": item.match_date,
+                "kickoff_time": item.kickoff_time,
+                "home_team": item.home_team,
+                "away_team": item.away_team,
+            }
+        ): item
+        for item in db.query(ScheduleEntry).all()
+    }
 
     created = 0
     updated = 0
