@@ -814,6 +814,8 @@ def set_skip_today(db: Session, now: datetime, skip: bool, actor: str | None) ->
 
 
 HOLD_MAX_MINUTES = 12 * 60
+# 끝 시각을 사람이 직접 고른 경우(이 시각까지·오늘 밤 12시)는 하루까지 — 오전에 고른 "오늘 밤 12시"가 잘리지 않게.
+HOLD_MAX_CHOSEN_MINUTES = 24 * 60
 
 
 def hold_active(state: GpuAutoStopState | None, now: datetime) -> bool:
@@ -828,16 +830,17 @@ def next_kst_midnight(now: datetime) -> datetime:
 
 def set_hold(db: Session, now: datetime, *, minutes: int | None, until_midnight: bool, reason: str,
              actor: str | None, until: datetime | None = None) -> GpuAutoStopState:
-    """자동 종료를 정해진 시간 동안 끈다. 셋 다 없으면 푼다. 최대 12시간.
+    """자동 종료를 정해진 시간 동안 끈다. 셋 다 없으면 푼다. 시간(분)으로는 최대 12시간.
 
-    until: 사람이 고른 끝 시각(UTC naive). 지금보다 10분 이상 뒤, 12시간 안이어야 한다(밖이면 ValueError).
+    until: 사람이 고른 끝 시각(UTC naive). 지금보다 10분 이상 뒤, 24시간 안이어야 한다(밖이면 ValueError).
+    until_midnight: 다음 한국 0시까지(최대 하루).
     """
     state = load_state(db)
     if until is not None:
-        if until < now + timedelta(minutes=10) or until > now + timedelta(minutes=HOLD_MAX_MINUTES):
+        if until < now + timedelta(minutes=10) or until > now + timedelta(minutes=HOLD_MAX_CHOSEN_MINUTES):
             raise ValueError("hold_until_out_of_range")
     elif until_midnight:
-        until = min(next_kst_midnight(now), now + timedelta(minutes=HOLD_MAX_MINUTES))
+        until = next_kst_midnight(now)
     elif minutes:
         until = now + timedelta(minutes=max(10, min(HOLD_MAX_MINUTES, int(minutes))))
     state.hold_until = until
