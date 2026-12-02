@@ -68,7 +68,7 @@ export default function GpuNotice() {
   }, [pathname]);
 
   if (!view) return null;
-  const title = view.kind === 'warning' ? 'GPU 끄기 예고' : view.kind === 'starting' ? 'GPU 켜는 중' : 'GPU 안내';
+  const title = { warning: 'GPU 끄기 예고', stopping: 'GPU 끄는 중', stopped: 'GPU 꺼짐', starting: 'GPU 켜는 중' }[view.kind] || 'GPU 안내';
   const keep = view.keep;
   const dismiss = view.dismiss;
   const card = (
@@ -80,7 +80,7 @@ export default function GpuNotice() {
       data-kind={view.kind}
     >
       <h3>{title}</h3>
-      <div className="confirm-dialog-message"><p style={{ fontVariantNumeric: 'tabular-nums' }}>{view.text}</p></div>
+      <div className="confirm-dialog-message"><p style={{ fontVariantNumeric: 'tabular-nums', wordBreak: 'keep-all' }}>{view.text}</p></div>
       {view.progress ? (
         <div style={{ marginTop: 12 }}>
           <div
@@ -108,15 +108,15 @@ export default function GpuNotice() {
               {busy ? '보내는 중…' : '계속 사용'}
             </button>
           ) : (
-            <button className="btn-secondary" type="button" onClick={() => dismiss?.()}>확인</button>
+            <button className="btn-primary" type="button" onClick={() => dismiss?.()}>확인</button>
           )}
         </div>
       ) : null}
     </div>
   );
-  // 켜는 중은 작업을 막지 않게 오른쪽 위 작은 알림으로만 보인다.
+  // 켜는 중은 작업을 막지 않게 오른쪽 아래 작은 알림으로만 보인다(위쪽 헤더 칩을 가리지 않게).
   if (view.kind === 'starting') {
-    return <div className="gpu-notice-corner" style={{ position: 'fixed', top: 16, right: 16, zIndex: 1000, maxWidth: 360 }}>{card}</div>;
+    return <div className="gpu-notice-corner" style={{ position: 'fixed', bottom: 16, right: 16, zIndex: 1000, maxWidth: 360 }}>{card}</div>;
   }
   return <div className="fcm-modal-backdrop" role="presentation">{card}</div>;
 }

@@ -605,9 +605,7 @@ def run_tick(
     reasons = work.reasons()
     if settings.screen_keeps_on and work.screen_at and now - work.screen_at < timedelta(minutes=settings.idle_minutes):
         reasons.append("화면 사용")
-    held = hold_active(state, now)
-    if held:
-        reasons.append(f"자동 종료 잠시 끔({state.hold_reason or '사유 없음'})")
+    held = hold_active(state, now)  # 화면에는 따로(자동 종료 꺼짐 · 몇 시까지) 보이므로 사용 중 이유엔 넣지 않는다.
     state.busy_reasons = ", ".join(reasons) or None
 
     def cancel_warning() -> bool:

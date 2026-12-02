@@ -17,7 +17,8 @@ const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 export const GPU_NOTICE_TEXT = {
   warning: (minutes, clock) => `${minutes}분 동안 GPU 작업이 없어 ${clock} 뒤 GPU를 끕니다. 곧 GPU를 쓸 거면 [계속 사용]을 눌러 주세요.`,
   // 끄는 중에는 GPU 에 작업을 보낼 수 없다 — 코트사이드 작업은 실패로 남고 '이어받기'로 다시 돈다.
-  stopping: 'GPU를 끄는 중입니다. 다 꺼지면 자동으로 다시 켭니다. 그 사이 넣은 코트사이드 작업은 다시 켜진 뒤 \'이어받기\'를 눌러 주세요.',
+  stopping: 'GPU를 끄는 중입니다. 작업을 넣거나 코트사이드 화면을 쓰면 다 꺼진 뒤 다시 켭니다. 그 사이 넣은 코트사이드 작업은 다시 켜진 뒤 \'이어받기\'를 눌러 주세요.',
+  stoppingThenStart: 'GPU를 끄는 중입니다. 다 꺼지면 바로 다시 켭니다. 그 사이 넣은 코트사이드 작업은 다시 켜진 뒤 \'이어받기\'를 눌러 주세요.',
   stopped: 'GPU를 껐습니다. 작업하면 다시 켜집니다(약 1분).',
   starting: 'GPU를 켜는 중입니다. 다 켜진 뒤 작업을 넣어 주세요.',
 };
@@ -126,7 +127,8 @@ export function startGpuNotice(options) {
     if (phase === 'stopping') {
       seenWarningOrStopping = true;
       if (dismissedStopAt === status.stoppedAt) { render(null); return; }
-      render({ kind: 'stopping', text: GPU_NOTICE_TEXT.stopping, keep: null, progress: phaseProgress(status, statusAt),
+      render({ kind: 'stopping', text: status.startAfterStop ? GPU_NOTICE_TEXT.stoppingThenStart : GPU_NOTICE_TEXT.stopping,
+        keep: null, progress: phaseProgress(status, statusAt),
         dismiss: () => { dismissedStopAt = status.stoppedAt; render(null); } });
       return;
     }
@@ -176,6 +178,8 @@ export function startGpuNotice(options) {
   return instance;
 }
 
+export const NOTICE_TITLES = { warning: 'GPU 끄기 예고', stopping: 'GPU 끄는 중', stopped: 'GPU 꺼짐', starting: 'GPU 켜는 중' };
+
 // ── 코트사이드: 혼자 열린 화면이면 직접 안내창을 그린다 ──
 function domRenderer() {
   let box = null;
@@ -196,6 +200,7 @@ function domRenderer() {
       document.body.append(box);
     }
     box.dataset.kind = view.kind;
+    box.querySelector('strong').textContent = NOTICE_TITLES[view.kind] || 'GPU 안내';
     box.querySelector('p').textContent = view.text;
     const progress = box.querySelector('.gpu-notice-progress');
     progress.hidden = !view.progress;
