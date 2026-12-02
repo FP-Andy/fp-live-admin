@@ -146,6 +146,32 @@ class FinePlayClient:
             resp.raise_for_status()
             return resp.json()
 
+    def get_validation_lab_context(self, targets: list[str]) -> dict[str, Any]:
+        """Read the lineup and radar allowlist under the internal xFP service scope."""
+        import httpx
+
+        with httpx.Client(timeout=self.timeout) as client:
+            response = client.get(
+                self._url("/validation/lab-context"),
+                headers=self._headers(),
+                params={"targets": ",".join(targets)},
+            )
+            response.raise_for_status()
+            return response.json()
+
+    def get_validation_published_targets(self, after: int) -> dict[str, Any]:
+        """List completed FinePlay requests with stored xFP, including ones with no FPC job."""
+        import httpx
+
+        with httpx.Client(timeout=self.timeout) as client:
+            response = client.get(
+                self._url("/validation/published-targets"),
+                headers=self._headers(),
+                params={"after": after},
+            )
+            response.raise_for_status()
+            return response.json()
+
     def heartbeat(
         self, analysis_request_id: int | str, *, lease_seconds: int | None = None
     ) -> dict[str, Any]:

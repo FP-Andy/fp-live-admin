@@ -61,6 +61,7 @@ services:
       AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
       FINEPLAY_API_BASE: ${FINEPLAY_API_BASE:-https://api.fineplay.kr}
       FINEPLAY_API_TOKEN: ${FINEPLAY_API_TOKEN:-}
+      FPC_XFP_LAB_SIGNING_KEY: ${FPC_XFP_LAB_SIGNING_KEY:-}
       FINEPLAY_WORKER_ID: ${FINEPLAY_WORKER_ID:-fpc-worker-1}
       FINEPLAY_PIPELINE_VERSION: ${FINEPLAY_PIPELINE_VERSION:-fpc-transport-v0.1}
       # 유튜브 쿠키 파일 경로(컨테이너 안 기준). 유튜브가 데이터센터 IP 를 막을 때 이걸로 푼다.

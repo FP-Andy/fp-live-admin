@@ -1,0 +1,490 @@
+[
+  {
+    "id": "FW-complete-forward",
+    "name": "Complete Forward",
+    "position": "FW",
+    "description": "모든 것을 해내는 완성형 공격수",
+    "weights": {
+      "FW1": 25,
+      "FW2": 20,
+      "FW3": 15,
+      "FW4": 15,
+      "FW5": 15,
+      "FW6": 10
+    },
+    "lineupPositions": [
+      "CENTRAL_FORWARD"
+    ]
+  },
+  {
+    "id": "FW-advanced-forward",
+    "name": "Advanced Forward",
+    "position": "FW",
+    "description": "골문 앞에서 끝내는 최전방 공격수",
+    "weights": {
+      "FW1": 35,
+      "FW2": 10,
+      "FW3": 30,
+      "FW4": 15,
+      "FW5": 5,
+      "FW6": 5
+    },
+    "lineupPositions": [
+      "CENTRAL_FORWARD"
+    ]
+  },
+  {
+    "id": "FW-pressing-forward",
+    "name": "Pressing Forward",
+    "position": "FW",
+    "description": "앞에서부터 괴롭히는 압박형 공격수",
+    "weights": {
+      "FW1": 15,
+      "FW2": 10,
+      "FW3": 20,
+      "FW4": 10,
+      "FW5": 10,
+      "FW6": 35
+    },
+    "lineupPositions": [
+      "CENTRAL_FORWARD"
+    ]
+  },
+  {
+    "id": "FW-deep-lying-forward",
+    "name": "Deep-Lying Forward",
+    "position": "FW",
+    "description": "내려와 연결하는 처진 공격수",
+    "weights": {
+      "FW1": 15,
+      "FW2": 30,
+      "FW3": 15,
+      "FW4": 5,
+      "FW5": 25,
+      "FW6": 10
+    },
+    "lineupPositions": [
+      "CENTRAL_FORWARD"
+    ]
+  },
+  {
+    "id": "FW-false-nine",
+    "name": "False Nine",
+    "position": "FW",
+    "description": "중원으로 내려오는 가짜 9번",
+    "weights": {
+      "FW1": 15,
+      "FW2": 30,
+      "FW3": 15,
+      "FW4": 10,
+      "FW5": 25,
+      "FW6": 5
+    },
+    "lineupPositions": [
+      "CENTRAL_FORWARD"
+    ]
+  },
+  {
+    "id": "FW-target-forward",
+    "name": "Target Forward",
+    "position": "FW",
+    "description": "버티고 지켜내는 타깃형 공격수",
+    "weights": {
+      "FW1": 30,
+      "FW2": 10,
+      "FW3": 10,
+      "FW4": 5,
+      "FW5": 30,
+      "FW6": 15
+    },
+    "lineupPositions": [
+      "CENTRAL_FORWARD"
+    ]
+  },
+  {
+    "id": "FW-winger",
+    "name": "Winger",
+    "position": "FW",
+    "description": "측면을 허무는 윙어",
+    "weights": {
+      "FW1": 10,
+      "FW2": 30,
+      "FW3": 15,
+      "FW4": 30,
+      "FW5": 10,
+      "FW6": 5
+    },
+    "lineupPositions": [
+      "WIDE_FORWARD"
+    ]
+  },
+  {
+    "id": "FW-inside-forward",
+    "name": "Inside Forward",
+    "position": "FW",
+    "description": "안으로 파고들어 마무리하는 인사이드 포워드",
+    "weights": {
+      "FW1": 30,
+      "FW2": 15,
+      "FW3": 20,
+      "FW4": 25,
+      "FW5": 5,
+      "FW6": 5
+    },
+    "lineupPositions": [
+      "WIDE_FORWARD"
+    ]
+  },
+  {
+    "id": "FW-inverted-winger",
+    "name": "Inverted Winger",
+    "position": "FW",
+    "description": "반대발로 감아 차는 인버티드 윙어",
+    "weights": {
+      "FW1": 25,
+      "FW2": 20,
+      "FW3": 15,
+      "FW4": 30,
+      "FW5": 5,
+      "FW6": 5
+    },
+    "lineupPositions": [
+      "WIDE_FORWARD"
+    ]
+  },
+  {
+    "id": "FW-raumdeuter",
+    "name": "Raumdeuter",
+    "position": "FW",
+    "description": "공간을 읽는 라움도이터",
+    "weights": {
+      "FW1": 35,
+      "FW2": 0,
+      "FW3": 35,
+      "FW4": 5,
+      "FW5": 5,
+      "FW6": 20
+    },
+    "lineupPositions": [
+      "WIDE_FORWARD"
+    ]
+  },
+  {
+    "id": "FW-trequartista",
+    "name": "Trequartista",
+    "position": "FW",
+    "description": "수비 부담 없이 창조하는 트레콰르티스타",
+    "weights": {
+      "FW1": 15,
+      "FW2": 35,
+      "FW3": 15,
+      "FW4": 10,
+      "FW5": 20,
+      "FW6": 5
+    },
+    "lineupPositions": [
+      "CENTRAL_FORWARD"
+    ]
+  },
+  {
+    "id": "FW-wide-target-forward",
+    "name": "Wide Target Forward",
+    "position": "FW",
+    "description": "측면에서 버텨주는 타깃형",
+    "weights": {
+      "FW1": 25,
+      "FW2": 15,
+      "FW3": 10,
+      "FW4": 10,
+      "FW5": 30,
+      "FW6": 10
+    },
+    "lineupPositions": [
+      "WIDE_FORWARD"
+    ]
+  },
+  {
+    "id": "MF-advanced-playmaker",
+    "name": "Advanced Playmaker",
+    "position": "MF",
+    "description": "공격 진영에서 판을 짜는 플레이메이커",
+    "weights": {
+      "MF1": 20,
+      "MF2": 10,
+      "MF3": 15,
+      "MF4": 45,
+      "MF5": 5,
+      "MF6": 5
+    },
+    "lineupPositions": []
+  },
+  {
+    "id": "MF-deep-lying-playmaker",
+    "name": "Deep-Lying Playmaker",
+    "position": "MF",
+    "description": "후방에서 경기를 설계하는 딥라잉 플레이메이커",
+    "weights": {
+      "MF1": 35,
+      "MF2": 30,
+      "MF3": 15,
+      "MF4": 10,
+      "MF5": 5,
+      "MF6": 5
+    },
+    "lineupPositions": []
+  },
+  {
+    "id": "MF-ball-winning-midfielder",
+    "name": "Ball Winning Midfielder",
+    "position": "MF",
+    "description": "공을 끊어내는 볼 위닝 미드필더",
+    "weights": {
+      "MF1": 5,
+      "MF2": 15,
+      "MF3": 5,
+      "MF4": 5,
+      "MF5": 35,
+      "MF6": 35
+    },
+    "lineupPositions": []
+  },
+  {
+    "id": "MF-box-to-box",
+    "name": "Box To Box",
+    "position": "MF",
+    "description": "양쪽 박스를 오가는 박스투박스",
+    "weights": {
+      "MF1": 20,
+      "MF2": 15,
+      "MF3": 15,
+      "MF4": 15,
+      "MF5": 20,
+      "MF6": 15
+    },
+    "lineupPositions": []
+  },
+  {
+    "id": "MF-mezzala",
+    "name": "Mezzala",
+    "position": "MF",
+    "description": "안쪽으로 들어오는 메짤라",
+    "weights": {
+      "MF1": 15,
+      "MF2": 10,
+      "MF3": 20,
+      "MF4": 35,
+      "MF5": 5,
+      "MF6": 15
+    },
+    "lineupPositions": []
+  },
+  {
+    "id": "MF-anchor",
+    "name": "Anchor",
+    "position": "MF",
+    "description": "수비 라인을 지키는 앵커",
+    "weights": {
+      "MF1": 15,
+      "MF2": 30,
+      "MF3": 10,
+      "MF4": 5,
+      "MF5": 25,
+      "MF6": 15
+    },
+    "lineupPositions": []
+  },
+  {
+    "id": "MF-wide-midfielder",
+    "name": "Wide Midfielder",
+    "position": "MF",
+    "description": "측면을 담당하는 와이드 미드필더",
+    "weights": {
+      "MF1": 15,
+      "MF2": 15,
+      "MF3": 20,
+      "MF4": 30,
+      "MF5": 5,
+      "MF6": 15
+    },
+    "lineupPositions": []
+  },
+  {
+    "id": "DF-ball-playing-defender",
+    "name": "Ball Playing Defender",
+    "position": "DF",
+    "description": "공을 다루는 빌드업형 수비수",
+    "weights": {
+      "DF1": 10,
+      "DF2": 10,
+      "DF3": 10,
+      "DF4": 25,
+      "DF5": 30,
+      "DF6": 15
+    },
+    "lineupPositions": [
+      "CENTRAL_DEFENDER"
+    ]
+  },
+  {
+    "id": "DF-central-defender",
+    "name": "Central Defender",
+    "position": "DF",
+    "description": "정통 센터백",
+    "weights": {
+      "DF1": 25,
+      "DF2": 15,
+      "DF3": 25,
+      "DF4": 15,
+      "DF5": 5,
+      "DF6": 15
+    },
+    "lineupPositions": [
+      "CENTRAL_DEFENDER"
+    ]
+  },
+  {
+    "id": "DF-full-back",
+    "name": "Full Back",
+    "position": "DF",
+    "description": "기본에 충실한 풀백",
+    "weights": {
+      "DF1": 15,
+      "DF2": 15,
+      "DF3": 10,
+      "DF4": 20,
+      "DF5": 25,
+      "DF6": 15
+    },
+    "lineupPositions": [
+      "WIDE_DEFENDER"
+    ]
+  },
+  {
+    "id": "DF-inverted-full-back",
+    "name": "Inverted Full Back",
+    "position": "DF",
+    "description": "안으로 접어 들어오는 인버티드 풀백",
+    "weights": {
+      "DF1": 15,
+      "DF2": 15,
+      "DF3": 10,
+      "DF4": 30,
+      "DF5": 20,
+      "DF6": 10
+    },
+    "lineupPositions": [
+      "WIDE_DEFENDER"
+    ]
+  },
+  {
+    "id": "DF-no-nonsense-defender",
+    "name": "No-Nonsense Defender",
+    "position": "DF",
+    "description": "단순 명확한 수비 전문",
+    "weights": {
+      "DF1": 30,
+      "DF2": 15,
+      "DF3": 30,
+      "DF4": 10,
+      "DF5": 0,
+      "DF6": 15
+    },
+    "lineupPositions": [
+      "CENTRAL_DEFENDER"
+    ]
+  },
+  {
+    "id": "DF-wide-centre-back",
+    "name": "Wide Centre Back",
+    "position": "DF",
+    "description": "측면까지 커버하는 와이드 센터백",
+    "weights": {
+      "DF1": 20,
+      "DF2": 15,
+      "DF3": 15,
+      "DF4": 20,
+      "DF5": 15,
+      "DF6": 15
+    },
+    "lineupPositions": [
+      "CENTRAL_DEFENDER"
+    ]
+  },
+  {
+    "id": "DF-wing-back",
+    "name": "Wing Back",
+    "position": "DF",
+    "description": "측면을 오르내리는 윙백",
+    "weights": {
+      "DF1": 10,
+      "DF2": 10,
+      "DF3": 10,
+      "DF4": 15,
+      "DF5": 30,
+      "DF6": 25
+    },
+    "lineupPositions": [
+      "WIDE_DEFENDER"
+    ]
+  },
+  {
+    "id": "GK-shot-stopper",
+    "name": "Shot Stopper",
+    "position": "GK",
+    "description": "골문 앞에서 막아내는 정통 수문장",
+    "weights": {
+      "GK1": 40,
+      "GK2": 20,
+      "GK3": 10,
+      "GK4": 5,
+      "GK5": 10,
+      "GK6": 15
+    },
+    "lineupPositions": []
+  },
+  {
+    "id": "GK-sweeper-keeper",
+    "name": "Sweeper Keeper",
+    "position": "GK",
+    "description": "라인 뒤 공간까지 지배하는 스위퍼 키퍼",
+    "weights": {
+      "GK1": 20,
+      "GK2": 5,
+      "GK3": 35,
+      "GK4": 15,
+      "GK5": 10,
+      "GK6": 15
+    },
+    "lineupPositions": []
+  },
+  {
+    "id": "GK-ball-playing-keeper",
+    "name": "Ball-Playing Keeper",
+    "position": "GK",
+    "description": "공격의 첫 패스가 되는 빌드업 키퍼",
+    "weights": {
+      "GK1": 20,
+      "GK2": 5,
+      "GK3": 5,
+      "GK4": 30,
+      "GK5": 20,
+      "GK6": 20
+    },
+    "lineupPositions": []
+  },
+  {
+    "id": "GK-box-commander",
+    "name": "Box Commander",
+    "position": "GK",
+    "description": "문전 공중볼을 장악하는 커맨딩 키퍼",
+    "weights": {
+      "GK1": 25,
+      "GK2": 35,
+      "GK3": 15,
+      "GK4": 5,
+      "GK5": 5,
+      "GK6": 15
+    },
+    "lineupPositions": []
+  }
+]

@@ -1,0 +1,372 @@
+import type { Histogram, LabDistributions } from './LabDistribution';
+
+export type LabDefinition = { id: string; name: string; description: string };
+
+export type LabEventDefinition = LabDefinition & {
+  eventType: string; actionIds: string[]; documentedCode?: string | null; tags?: string[]; taggingCodes?: string[];
+};
+export type LabAction = LabDefinition & {
+  eventId: string; eventType: string; modelIds: string[]; targetMean: number; targetMeanMin?: number; targetMeanMax?: number;
+  outcomeMeans?: Record<string, number>;
+};
+export type LabAxis = LabDefinition & {
+  position: string; weights: Record<string, number>; generalActions: string[];
+  gates?: Record<string, unknown>; positionEvidence?: Record<string, string>;
+};
+export type LabRole = LabDefinition & { position: string; weights: Record<string, number>; lineupPositions: string[] };
+export type LabCatalog = {
+  version: string;
+  events: LabEventDefinition[];
+  runtimeEvents?: LabEventDefinition[];
+  actions: LabAction[];
+  axes: LabAxis[];
+  roles: LabRole[];
+  valueModels: LabDefinition[];
+  benchmark: { mean: number; minEvents: number; minCoverage: number; minPlayers: number };
+};
+
+export type EventDraft = {
+  name: string; eventType: string; documentedCode: string; tags: string[]; description: string;
+};
+export type RoleDraft = Pick<LabRole, 'name' | 'description'>;
+
+export type LabChanges = {
+  eventDefinitions?: Record<string, EventDraft | null>;
+  actionMeans?: Record<string, number>;
+  axisWeights?: Record<string, Record<string, number>>;
+  roleWeights?: Record<string, Record<string, number>>;
+  roleDefinitions?: Record<string, RoleDraft>;
+};
+
+export type LabDraft = { requestIds: number[]; changes: LabChanges };
+
+export type Fixture = {
+  requestId?: number | null;
+  matchName?: string | null;
+  jobId: string;
+  side?: string | null;
+  publishedActionCount?: number;
+};
+export type FixturePage = { matches: Fixture[]; nextCursor?: string | null };
+
+export type LabScope = 'all' | 'selected';
+export type LabSourceSummary = {
+  fpcMatchCount?: number; fpcMatchesWithActions?: number; fpcScopeCount?: number; fpcScopesWithActions?: number;
+  linkedRequestCount?: number; unlinkedScopeCount?: number;
+  publishedRequestCount?: number; fpcActionCount?: number; matchedActionCount?: number; replayEventCount?: number;
+  eventOnlyCount?: number; profileCount?: number; distinctPlayerCount?: number; requestsWithProfileEvents?: number;
+  physicalMatchCountKnown?: number; radarRequestCount?: number;
+};
+
+export type LabSource = {
+  snapshot_id: string;
+  snapshot_signature: string;
+  scope?: LabScope;
+  summary?: LabSourceSummary;
+  snapshot?: {
+    requests?: unknown[];
+    diagnostics?: Record<string, unknown>;
+    [key: string]: unknown;
+  };
+};
+
+export type LabPublished = {
+  dataMode: 'live' | 'demo';
+  capturedAt: string;
+  summary: {
+    publishedRequestsWithActions: number;
+    scoredActionCount: number;
+    publishedActionCount: number;
+    backendInventoryStatus: 'AVAILABLE' | 'UNAVAILABLE' | 'FILTERED';
+    scopeStatuses: Record<string, number>;
+    score: Histogram & { outsideBinRange: number };
+    binEdges: number[];
+    densityScores: number[];
+  };
+};
+
+export type LabEffect = {
+  actionId: string;
+  modelId: string | null;
+  basis: string;
+  raw: number | null;
+  score: number;
+  evidence: string | null;
+  rank: number | null;
+  rankSource: string | null;
+  linkedEventId?: string | null;
+  sourceEventId?: string | null;
+};
+export type LabReplayEvent = {
+  requestId?: number | string;
+  eventId: string;
+  matchId: string;
+  clipId: string | null;
+  actorId?: string | null;
+  eventType: string;
+  outcome?: string | null;
+  primary: string | null;
+  secondary: string[];
+  effects: LabEffect[];
+  axisOnlyEffects: LabEffect[];
+  score: number | null;
+  baseScore?: number | null;
+  bonus?: number | null;
+  pcPreserved?: boolean;
+  missingEvidence: { modelId: string; reason: string }[];
+  published?: { xfpScore?: number | null; score?: number | null; actionCode?: string | null } | null;
+  video?: { consoleUrl?: string | null; timeSource?: string | null } | null;
+};
+export type LabReplayAxis = {
+  id: string;
+  name: string;
+  rawScore: number | null;
+  displayScore: number | null;
+  directScore?: number | null;
+  evidenceCount: number;
+  coverage: number;
+  status: string;
+  benchmarkReady: boolean;
+  benchmarkEligible?: boolean;
+};
+export type LabProfile = {
+  matchId: string;
+  actorId: string;
+  position: string;
+  label?: string | null;
+  requestId?: number | null;
+  lineupPosition?: string | null;
+  axes: LabReplayAxis[];
+  role: string | null;
+  roleOptions?: { id: string; ovrScore: number; coverage: number }[];
+  ovrRole?: { name: string; coverage: number } | null;
+  ovr: number | null;
+};
+export type PublishedAxis = {
+  axisId?: string;
+  axis?: string;
+  score?: number;
+  evidenceCount?: number;
+  status?: string;
+};
+export type PublishedProfile = {
+  match_id: string; actor_id: string; position: string; request_id?: number;
+  bestRole?: string | null; bestRoleScore?: number | null; radar: PublishedAxis[];
+};
+export type LabBenchmarkReadiness = { qualifiedPlayers: number; readyToFit: boolean; referenceApplied: boolean };
+export type LabModelCoverage = {
+  scoredEventCount: number; primaryEventCount: number; preservedEventCount: number;
+  basisCounts: Record<string, number>; unscoredReasons: Record<string, number>;
+};
+export type LabEvidenceGroup = {
+  eventCount: number; scoredEventCount: number;
+  models: Record<'PC' | 'EPV' | 'xG', LabModelCoverage>;
+};
+export type LabVariant = {
+  events: LabReplayEvent[]; profiles: LabProfile[]; benchmark?: Record<string, LabBenchmarkReadiness>;
+  eventCount?: number; profileCount?: number; distributions?: LabDistributions;
+  evidenceCoverage?: {
+    byPosition: Record<string, LabEvidenceGroup>;
+    byEventType: Record<string, LabEvidenceGroup>;
+  };
+};
+export type LabReplay = {
+  snapshot_id: string;
+  version: string;
+  requests: unknown[];
+  diagnostics: Record<string, unknown>;
+  published?: { profiles?: PublishedProfile[] };
+  baseline: LabVariant;
+  candidate: LabVariant;
+};
+
+export const MAX_LAB_REQUESTS = 25;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function parseRequestIds(input: string): number[] | null {
+  const parts = input.trim().split(/[\s,]+/).filter(Boolean);
+  if (!parts.every(part => /^[1-9]\d{0,14}$/.test(part))) return null;
+  const ids = [...new Set(parts.map(Number))].sort((a, b) => a - b);
+  return ids.length <= MAX_LAB_REQUESTS ? ids : null;
+}
+
+function numbers(value: unknown): Record<string, number> {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter(
+    (entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isFinite(entry[1]),
+  ));
+}
+
+function weightMaps(value: unknown): Record<string, Record<string, number>> {
+  return isRecord(value) ? Object.fromEntries(
+    Object.entries(value).filter(([, weights]) => isRecord(weights)).map(([id, weights]) => [id, numbers(weights)]),
+  ) : {};
+}
+
+function eventDrafts(input: unknown): NonNullable<LabChanges['eventDefinitions']> {
+  if (!isRecord(input)) return {};
+  const result: NonNullable<LabChanges['eventDefinitions']> = {};
+  for (const [id, value] of Object.entries(input)) {
+    if (!/^(?:[1-9]\d*|draft-[a-z0-9-]{1,64})$/.test(id)) continue;
+    if (value === null) result[id] = null;
+    else if (isRecord(value) && typeof value.name === 'string' && typeof value.eventType === 'string' &&
+      typeof value.documentedCode === 'string' && typeof value.description === 'string' &&
+      Array.isArray(value.tags) && value.tags.every(tag => typeof tag === 'string')) {
+      result[id] = { name: value.name, eventType: value.eventType, documentedCode: value.documentedCode,
+        tags: value.tags, description: value.description };
+    }
+  }
+  return result;
+}
+
+function roleDrafts(input: unknown): NonNullable<LabChanges['roleDefinitions']> {
+  if (!isRecord(input)) return {};
+  return Object.fromEntries(Object.entries(input).flatMap(([id, value]) =>
+    isRecord(value) && typeof value.name === 'string' && typeof value.description === 'string'
+      ? [[id, { name: value.name.trim(), description: value.description.trim() }]]
+      : [],
+  ));
+}
+
+export function roleDefinitionError(value: RoleDraft): string | null {
+  const name = value.name.trim();
+  if (!name || [...name].length > 120) return '역할 이름을 1~120자로 입력하세요.';
+  if ([...value.description.trim()].length > 1200) return '역할 설명은 1200자 이하로 입력하세요.';
+  return null;
+}
+
+export function readDraft(raw: string | null): LabDraft | null {
+  if (!raw) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!isRecord(value) || !Array.isArray(value.requestIds) || !isRecord(value.changes)) return null;
+    const requestIds = parseRequestIds(value.requestIds.join(','));
+    if (!requestIds) return null;
+    const roleWeights = weightMaps(value.changes.roleWeights);
+    const roleDefinitions = roleDrafts(value.changes.roleDefinitions);
+    const eventDefinitions = eventDrafts(value.changes.eventDefinitions);
+    return { requestIds, changes: {
+      actionMeans: numbers(value.changes.actionMeans),
+      axisWeights: weightMaps(value.changes.axisWeights),
+      ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
+      ...(Object.keys(roleDefinitions).length ? { roleDefinitions } : {}),
+      ...(Object.keys(eventDefinitions).length ? { eventDefinitions } : {}),
+    } };
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabChanges {
+  const actions = new Set(catalog.actions.map(({ id }) => id));
+  const axes = new Map(catalog.axes.map(axis => [axis.id, axis]));
+  const roles = new Map(catalog.roles.map(role => [role.id, role]));
+  const knownEvents = new Set(catalog.events.map(event => event.id));
+  const eventDefinitions = Object.fromEntries(Object.entries(eventDrafts(changes.eventDefinitions)).filter(
+    ([id, edit]) => knownEvents.has(id) || id.startsWith('draft-') && edit !== null,
+  ));
+  const actionMeans = Object.fromEntries(Object.entries(changes.actionMeans ?? {}).filter(([id]) => actions.has(id)));
+  const axisWeights = Object.fromEntries(Object.entries(changes.axisWeights ?? {}).filter(([id]) => axes.has(id)).map(
+    ([id, weights]) => [id, Object.fromEntries(Object.entries(weights).filter(
+      ([action]) => actions.has(action) || Object.prototype.hasOwnProperty.call(axes.get(id)!.weights, action),
+    ))],
+  ));
+  const roleWeights = Object.fromEntries(Object.entries(changes.roleWeights ?? {}).filter(([id]) => roles.has(id)).map(
+    ([id, weights]) => [id, Object.fromEntries(Object.entries(weights).filter(
+      ([axis]) => Object.prototype.hasOwnProperty.call(roles.get(id)!.weights, axis),
+    ))],
+  ));
+  const roleDefinitions = Object.fromEntries(Object.entries(roleDrafts(changes.roleDefinitions)).filter(([id]) => roles.has(id)));
+  return {
+    ...(Object.keys(actionMeans).length ? { actionMeans } : {}),
+    ...(Object.keys(axisWeights).length ? { axisWeights } : {}),
+    ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
+    ...(Object.keys(roleDefinitions).length ? { roleDefinitions } : {}),
+    ...(Object.keys(eventDefinitions).length ? { eventDefinitions } : {}),
+  };
+}
+
+function hasValidWeightTotal(weights: Record<string, number>) {
+  const values = Object.values(weights);
+  const sum = values.reduce((total, value) => total + value, 0);
+  return values.every(value => Number.isFinite(value) && value >= 0 && value <= 100) && Math.abs(sum - 100) <= 1e-8;
+}
+
+export function validateChanges(changes: LabChanges, catalog: LabCatalog): string | null {
+  for (const [id, value] of Object.entries(changes.actionMeans ?? {})) {
+    const action = catalog.actions.find(action => action.id === id);
+    const { min, max } = targetRange(action);
+    if (!Number.isFinite(value) || value < min || value > max) {
+      return `${action?.name ?? id}의 목표 평균을 ${min}~${max}점으로 입력하세요.`;
+    }
+  }
+  for (const [id, weights] of Object.entries(changes.axisWeights ?? {})) {
+    const axisName = catalog.axes.find(axis => axis.id === id)?.name ?? id;
+    if (!hasValidWeightTotal(weights)) {
+      return `${axisName}의 가중치는 각각 0~100이며 합계가 100%여야 합니다.`;
+    }
+    if (!catalog.actions.some(action => (weights[action.id] ?? 0) > 0)) {
+      return `${axisName}에 양의 가중치를 가진 액션이 하나 이상 필요합니다.`;
+    }
+  }
+  for (const [id, weights] of Object.entries(changes.roleWeights ?? {})) {
+    const role = catalog.roles.find(item => item.id === id);
+    if (!role) return '편집할 역할을 찾을 수 없습니다.';
+    if (Object.keys(weights).some(axis => !Object.prototype.hasOwnProperty.call(role.weights, axis))) {
+      return `${role.name}에 연결된 축만 편집할 수 있습니다.`;
+    }
+    if (!hasValidWeightTotal(weights)) {
+      return `${role.name}의 가중치는 각각 0~100이며 합계가 100%여야 합니다.`;
+    }
+  }
+  for (const [id, definition] of Object.entries(changes.roleDefinitions ?? {})) {
+    if (!catalog.roles.some(role => role.id === id)) return '편집할 역할을 찾을 수 없습니다.';
+    const error = roleDefinitionError(definition);
+    if (error) return error;
+  }
+  return null;
+}
+
+export function targetRange(action?: LabAction) {
+  return { min: action?.targetMeanMin ?? 60, max: action?.targetMeanMax ?? 90 };
+}
+
+export const profileKey = (profile: LabProfile) => JSON.stringify([profile.matchId, profile.actorId]);
+
+export const LAB_AXIS_POSITIONS = ['FW', 'MF', 'DF', 'GK'] as const;
+export type LabAxisPosition = typeof LAB_AXIS_POSITIONS[number];
+
+export function labAxisPosition(value?: string | null): LabAxisPosition {
+  return LAB_AXIS_POSITIONS.find(position => position === value) ?? 'FW';
+}
+
+export function labHref(tab: 'event' | 'action' | 'axis' | 'role' | 'model', id?: string) {
+  const params = new URLSearchParams({ tab });
+  if (id) params.set('id', id);
+  return `/admin/fpa/xfp-lab?${params}`;
+}
+
+export function axisOverviewHref(position: LabAxisPosition) {
+  return `${labHref('axis')}&position=${position}`;
+}
+
+export function publishedProfileFor(replay: LabReplay | null, profile: LabProfile): PublishedProfile | undefined {
+  const matches = replay?.published?.profiles?.filter(row => row.match_id === profile.matchId && row.actor_id === profile.actorId &&
+    row.position === profile.position && (profile.requestId == null || row.request_id === profile.requestId));
+  return matches?.length === 1 ? matches[0] : undefined;
+}
+
+export function publishedAxisFor(profile: PublishedProfile | undefined, axis: Pick<LabReplayAxis, 'id' | 'name'>): PublishedAxis | undefined {
+  const byId = profile?.radar.filter(row => row.axisId === axis.id);
+  if (byId?.length) return byId.length === 1 ? byId[0] : undefined;
+  const byName = profile?.radar.filter(row => !row.axisId && row.axis === axis.name);
+  return byName?.length === 1 ? byName[0] : undefined;
+}
+
+export function mean(values: Array<number | null | undefined>) {
+  const valid = values.filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+  return valid.length ? valid.reduce((total, value) => total + value, 0) / valid.length : null;
+}

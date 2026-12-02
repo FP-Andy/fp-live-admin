@@ -1,0 +1,126 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const ts = require('typescript');
+
+const model = fs.readFileSync(path.join(__dirname, '../components/fpa/xfp-lab/lab-model.ts'), 'utf8');
+const context = { exports: {}, URLSearchParams };
+vm.runInNewContext(ts.transpileModule(model, { compilerOptions: {
+  module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020,
+} }).outputText, context);
+const { axisOverviewHref, LAB_AXIS_POSITIONS, labAxisPosition, labHref, normalizeChanges, parseRequestIds,
+  publishedAxisFor, publishedProfileFor, readDraft, validateChanges } = context.exports;
+const plain = value => JSON.parse(JSON.stringify(value));
+
+const catalog = {
+  events: [{ id: '1', eventType: 'Pass' }],
+  actions: [{ id: 'G-SHOT', name: '슛', targetMean: 73, targetMeanMin: 67, targetMeanMax: 73 },
+    { id: 'P-PASS', name: '패스', targetMean: 71 }],
+  axes: [{ id: 'FW3', name: '오프더볼', weights: { 'G-SHOT': 60, SHOT_POSITION: 40 } }],
+  roles: [{ id: 'FW-test-role', name: '테스트 역할', weights: { FW1: 60, FW3: 40 } }],
+};
+
+test('fixture scope matches API request ID limits and is sorted and deduplicated', () => {
+  assert.deepEqual(plain(parseRequestIds('474, 470 474')), [470, 474]);
+  assert.deepEqual(plain(parseRequestIds('  ')), []);
+  assert.equal(parseRequestIds('0,470'), null);
+  assert.equal(parseRequestIds('00470'), null);
+  assert.equal(parseRequestIds('9999999999999999'), null);
+  assert.equal(parseRequestIds(Array.from({ length: 26 }, (_, index) => index + 1).join(',')), null);
+});
+
+test('local draft restores only IDs and supported edit fields', () => {
+  const saved = readDraft(JSON.stringify({ requestIds: [474, 470], snapshot: { private: 'video' }, changes: {
+    actionMeans: { 'P-PASS': 80, 'G-SHOT': '70' }, axisWeights: { FW3: { 'G-SHOT': 100 } },
+    roleWeights: { 'FW-test-role': { FW1: 0, FW3: 100, unknown: 'ignored' } }, otherSetting: 123,
+  } }));
+  assert.deepEqual(plain(saved), { requestIds: [470, 474], changes: {
+    actionMeans: { 'P-PASS': 80 }, axisWeights: { FW3: { 'G-SHOT': 100 } }, roleWeights: { 'FW-test-role': { FW1: 0, FW3: 100 } },
+  } });
+  assert.deepEqual(plain(readDraft('{"requestIds":[474],"changes":{}}')), {
+    requestIds: [474], changes: { actionMeans: {}, axisWeights: {} },
+  });
+  assert.equal(readDraft('{'), null);
+});
+
+test('browser drafts retain candidate-only event changes and discard unknown official IDs', () => {
+  const entry = { name: '회복 질주', eventType: 'Recovery Sprint', documentedCode: 'qa', tags: ['Success'], description: '실험용' };
+  const saved = readDraft(JSON.stringify({ requestIds: [], changes: {
+    eventDefinitions: { '1': null, '998': null, 'draft-recovery': entry, 'draft-invalid': { name: '' } },
+  } }));
+  const normalized = normalizeChanges(saved.changes, catalog);
+  assert.deepEqual(plain(normalized.eventDefinitions), { '1': null, 'draft-recovery': entry });
+});
+
+test('axis edits retain only catalog actions and that axis’s position evidence, with a valid total', () => {
+  const changes = normalizeChanges({ actionMeans: { 'P-PASS': 80, UNKNOWN: 75 }, axisWeights: {
+    FW3: { 'G-SHOT': 0, 'P-PASS': 60, SHOT_POSITION: 40, RECEPTION_POSITION: 30 }, UNKNOWN: { 'P-PASS': 100 },
+  } }, catalog);
+  assert.deepEqual(plain(changes), { actionMeans: { 'P-PASS': 80 }, axisWeights: {
+    FW3: { 'G-SHOT': 0, 'P-PASS': 60, SHOT_POSITION: 40 },
+  } });
+  assert.equal(validateChanges(changes, catalog), null);
+  assert.match(validateChanges({ axisWeights: { FW3: { 'P-PASS': 60, SHOT_POSITION: 30 } } }, catalog), /100%/);
+  assert.match(validateChanges({ axisWeights: { FW3: { 'P-PASS': 0, SHOT_POSITION: 100 } } }, catalog), /양의 가중치/);
+  assert.match(validateChanges({ actionMeans: { 'G-SHOT': 74 } }, catalog), /67~73/);
+});
+
+test('role edits can disable a linked axis, stay within role definitions, and require 100 percent', () => {
+  const changes = normalizeChanges({ roleWeights: {
+    'FW-test-role': { FW1: 0, FW3: 100, MF1: 20 }, obsolete: { FW3: 100 },
+  } }, catalog);
+  assert.deepEqual(plain(changes), { roleWeights: { 'FW-test-role': { FW1: 0, FW3: 100 } } });
+  assert.equal(validateChanges(changes, catalog), null);
+  assert.match(validateChanges({ roleWeights: { 'FW-test-role': { FW1: 60, FW3: 41 } } }, catalog), /100%/);
+  assert.match(validateChanges({ roleWeights: { 'FW-test-role': { FW1: -1, FW3: 101 } } }, catalog), /0~100/);
+  assert.match(validateChanges({ roleWeights: { 'FW-test-role': { MF1: 100 } } }, catalog), /연결된 축/);
+});
+
+test('role definitions persist only editable fields and validate the name and optional description', () => {
+  const original = { name: '  이름 수정  ', description: '  ', position: 'GK' };
+  const { changes } = readDraft(JSON.stringify({ requestIds: [474], changes: {
+    roleDefinitions: { 'FW-test-role': original, obsolete: original, malformed: { name: 'no description' } },
+  } }));
+  const normalized = normalizeChanges(changes, catalog);
+  assert.deepEqual(plain(normalized), { roleDefinitions: { 'FW-test-role': { name: '이름 수정', description: '' } } });
+  assert.equal(validateChanges(normalized, catalog), null);
+  assert.match(validateChanges({ roleDefinitions: { 'FW-test-role': { name: ' ', description: '' } } }, catalog), /1~120/);
+  assert.match(validateChanges({ roleDefinitions: { 'FW-test-role': { name: 'x'.repeat(121), description: '' } } }, catalog), /1~120/);
+  assert.match(validateChanges({ roleDefinitions: { 'FW-test-role': { name: '수정', description: 'x'.repeat(1201) } } }, catalog), /1200/);
+});
+
+test('official request radar joins only unique matching profile and axis identities', () => {
+  const profile = { matchId: 'match-474', actorId: 'player-1', position: 'FW', requestId: 474 };
+  const published = { match_id: 'match-474', actor_id: 'player-1', position: 'FW', request_id: 474, radar: [
+    { axisId: 'FW1', axis: '다른 표시명', score: 80 },
+    { axis: '기회 창출', score: 62 },
+    { axisId: 'DF5', axis: '오프더볼', score: 99 },
+  ] };
+  const replay = { published: { profiles: [{ ...published, request_id: 470 }, published] } };
+  assert.equal(publishedProfileFor(replay, profile), published);
+  assert.equal(publishedProfileFor(replay, { ...profile, position: 'DF' }), undefined);
+  assert.equal(publishedProfileFor({ published: { profiles: [published, published] } }, profile), undefined);
+  assert.equal(publishedAxisFor(published, { id: 'FW1', name: '결정력' })?.score, 80);
+  assert.equal(publishedAxisFor(published, { id: 'FW2', name: '기회 창출' })?.score, 62);
+  assert.equal(publishedAxisFor(published, { id: 'FW3', name: '오프더볼' }), undefined);
+});
+
+test('list and detail links stay in Lab and keep stable identifiers', () => {
+  assert.equal(labHref('event'), '/admin/fpa/xfp-lab?tab=event');
+  assert.equal(labHref('event', '1'), '/admin/fpa/xfp-lab?tab=event&id=1');
+  assert.equal(labHref('action', 'P-INTERCEPT'), '/admin/fpa/xfp-lab?tab=action&id=P-INTERCEPT');
+  assert.equal(labHref('axis', 'FW1'), '/admin/fpa/xfp-lab?tab=axis&id=FW1');
+});
+
+test('position overview routes cover all four cohorts without changing axis detail identifiers', () => {
+  assert.deepEqual(plain(LAB_AXIS_POSITIONS), ['FW', 'MF', 'DF', 'GK']);
+  for (const position of LAB_AXIS_POSITIONS) {
+    assert.equal(labAxisPosition(position), position);
+    assert.equal(axisOverviewHref(position), `/admin/fpa/xfp-lab?tab=axis&position=${position}`);
+  }
+  assert.equal(labAxisPosition(null), 'FW');
+  assert.equal(labAxisPosition('ALL'), 'FW');
+  assert.equal(labHref('axis', 'GK6'), '/admin/fpa/xfp-lab?tab=axis&id=GK6');
+});

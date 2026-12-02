@@ -1,0 +1,455 @@
+'use client';
+
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense, useCallback, useEffect, useState } from 'react';
+import { apiJson, fetchSessionUser } from '../../../lib/api';
+import { errorMessage } from '../../../lib/error-messages';
+import { ConsoleEmpty } from '../../ConsoleTools';
+import ErrorNotice from '../../ErrorNotice';
+import { useSportContext } from '../../SportContext';
+import { LabDistribution } from './LabDistribution';
+import { ActionPanel, AxisPanel, EventPanel, RolePanel, ValueModelPanel } from './LabPanels';
+import {
+  axisOverviewHref, labAxisPosition, labHref, MAX_LAB_REQUESTS, normalizeChanges, parseRequestIds, readDraft, validateChanges,
+  type EventDraft, type Fixture, type FixturePage, type LabCatalog, type LabChanges, type LabPublished, type LabReplay, type LabScope, type LabSource,
+} from './lab-model';
+import styles from './lab.module.css';
+
+const API = '/fpa/xfp-lab';
+const PUBLISHED_REFRESH_MS = 60_000;
+const TABS = [
+  { id: 'event', label: '이벤트', english: 'Event' },
+  { id: 'action', label: '액션', english: 'Action' },
+  { id: 'axis', label: '축', english: 'Axis' },
+  { id: 'role', label: '역할', english: 'Role' },
+  { id: 'model', label: '가치 모델', english: 'Value Model' },
+] as const;
+type Tab = typeof TABS[number]['id'];
+type Pinned = { scope: LabScope; requestIds: number[]; data: LabSource };
+const displayCount = (value?: number) => value == null ? '—' : new Intl.NumberFormat('ko-KR').format(value);
+
+function fixtureUrl(cursor?: string | null) {
+  const params = new URLSearchParams({ limit: '16' });
+  if (cursor) params.set('cursor', cursor);
+  return `${API}/fixtures?${params}`;
+}
+
+function XfpLabWorkspace() {
+  const router = useRouter();
+  const search = useSearchParams();
+  const matchedTab = TABS.find(item => item.id === search.get('tab'));
+  const tab = matchedTab?.id ?? 'event';
+  const detailId = matchedTab ? search.get('id') || null : null;
+  const axisPosition = labAxisPosition(search.get('position'));
+  const [boot, setBoot] = useState(0);
+  const [catalog, setCatalog] = useState<LabCatalog | null>(null);
+  const [denied, setDenied] = useState(false);
+  const [bootError, setBootError] = useState('');
+  const [draftKey, setDraftKey] = useState('');
+  const [fixtures, setFixtures] = useState<Fixture[]>([]);
+  const [fixtureCursor, setFixtureCursor] = useState<string | null>(null);
+  const [fixtureError, setFixtureError] = useState('');
+  const [fixtureStatus, setFixtureStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
+  const [requestInput, setRequestInput] = useState('');
+  const [scopeMode, setScopeMode] = useState<LabScope>('all');
+  const [readOnly, setReadOnly] = useState(false);
+  const [draftFeedback, setDraftFeedback] = useState('');
+  const [changes, setChanges] = useState<LabChanges>({});
+  const [pinned, setPinned] = useState<Pinned | null>(null);
+  const [comparison, setComparison] = useState<{ data: LabReplay; changesKey: string } | null>(null);
+  const [busy, setBusy] = useState<'source' | 'replay' | null>(null);
+  const [error, setError] = useState('');
+  const [feedback, setFeedback] = useState('');
+  const [published, setPublished] = useState<LabPublished | null>(null);
+  const [publishedLoading, setPublishedLoading] = useState(false);
+  const [publishedError, setPublishedError] = useState('');
+  const [publishedRefresh, refreshPublished] = useState(0);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    setBootError('');
+
+    const start = async () => {
+      try {
+        const user = await fetchSessionUser();
+        if (!active) return;
+        if (user.role !== 'SUPERADMIN') {
+          setDenied(true);
+          return;
+        }
+        const key = `fpc.xfp-lab.draft.v1:${user.id}`;
+        setDraftKey(key);
+        try {
+          const draft = readDraft(window.localStorage.getItem(key));
+          if (draft) {
+            setRequestInput(draft.requestIds.join(', '));
+            setChanges(draft.changes);
+            setFeedback('이 브라우저에 저장한 초안을 불러왔습니다.');
+          }
+        } catch { /* Storage may be disabled for this browser. */ }
+      } catch (err) {
+        if (active) setBootError(errorMessage(err, '관리자 세션을 확인하지 못했습니다.'));
+        return;
+      }
+
+      try {
+        const result = await apiJson<LabCatalog>(`${API}/catalog`, { signal: controller.signal });
+        if (active) setCatalog(result);
+      } catch (err) {
+        if (active) setBootError(errorMessage(err, 'xFP 정의를 불러오지 못했습니다.'));
+      }
+    };
+    void start();
+    return () => { active = false; controller.abort(); };
+  }, [boot]);
+
+  const requestIds = parseRequestIds(requestInput);
+  const selected = new Set(requestIds ?? []);
+  const draft = catalog ? normalizeChanges(changes, catalog) : changes;
+  const validation = catalog ? validateChanges(draft, catalog) : null;
+  const changedRoles = new Set([...Object.keys(draft.roleWeights ?? {}), ...Object.keys(draft.roleDefinitions ?? {})]).size;
+  const changeCount = [draft.eventDefinitions, draft.actionMeans, draft.axisWeights]
+    .reduce((count, group) => count + Object.keys(group ?? {}).length, changedRoles);
+  const changesKey = JSON.stringify(draft);
+  const comparisonStale = comparison != null && comparison.changesKey !== changesKey;
+  const scopeChanged = pinned != null && (pinned.scope !== scopeMode ||
+    scopeMode === 'selected' && requestIds?.join(',') !== pinned.requestIds.join(','));
+  const replay = comparison?.data ?? null;
+  const loadingFixtures = fixtureStatus === 'loading';
+  const hasFixturePanel = catalog != null && (
+    tab === 'action' && catalog.actions.some(item => item.id === detailId) ||
+    tab === 'axis' && (detailId == null || catalog.axes.some(item => item.id === detailId)) ||
+    tab === 'role' && catalog.roles.some(item => item.id === detailId)
+  );
+
+  const selectFixture = (requestId: number) => {
+    const next = new Set(requestIds ?? []);
+    if (next.has(requestId)) next.delete(requestId);
+    else next.add(requestId);
+    setRequestInput([...next].sort((a, b) => a - b).join(', '));
+    setFeedback('');
+  };
+
+  const loadFixtures = useCallback(async () => {
+    if (loadingFixtures) return;
+    setFixtureStatus('loading');
+    setFixtureError('');
+    try {
+      const result = await apiJson<FixturePage>(fixtureUrl(fixtureCursor));
+      setFixtures(old => fixtureCursor ? [...old, ...result.matches] : result.matches);
+      setFixtureCursor(result.nextCursor ?? null);
+      setFixtureStatus('ready');
+    } catch (err) {
+      setFixtureError(errorMessage(err, '표본 목록을 불러오지 못했습니다.'));
+      setFixtureStatus('error');
+    }
+  }, [fixtureCursor, loadingFixtures]);
+
+  useEffect(() => {
+    if (hasFixturePanel && scopeMode === 'selected' && fixtureStatus === 'idle') void loadFixtures();
+  }, [fixtureStatus, hasFixturePanel, loadFixtures, scopeMode]);
+
+  useEffect(() => {
+    if (!hasFixturePanel) return;
+    const controller = new AbortController();
+    let pending = false;
+    const refresh = async () => {
+      if (pending || document.visibilityState === 'hidden') return;
+      pending = true;
+      setPublishedLoading(true);
+      try {
+        const result = await apiJson<LabPublished>(`${API}/published?limit=0`, {
+          cache: 'no-store', signal: controller.signal,
+        });
+        if (!controller.signal.aborted) {
+          setPublished(result);
+          setPublishedError('');
+        }
+      } catch (err) {
+        if (!controller.signal.aborted) setPublishedError(errorMessage(err, '게시 점수를 갱신하지 못했습니다.'));
+      } finally {
+        pending = false;
+        if (!controller.signal.aborted) setPublishedLoading(false);
+      }
+    };
+    const visible = () => { if (document.visibilityState === 'visible') void refresh(); };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), PUBLISHED_REFRESH_MS);
+    document.addEventListener('visibilitychange', visible);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', visible);
+      setPublishedLoading(false);
+    };
+  }, [hasFixturePanel, publishedRefresh]);
+
+  const selectTab = (next: Tab) => {
+    const detailPosition = tab === 'axis' ? catalog?.axes.find(axis => axis.id === detailId)?.position : undefined;
+    router.push(next === 'axis' ? axisOverviewHref(detailPosition ? labAxisPosition(detailPosition) : axisPosition) : labHref(next));
+  };
+
+  const calculate = async (scope: Pinned, input: LabChanges) => {
+    setBusy('replay');
+    const result = await apiJson<LabReplay>(`${API}/replay`, {
+      method: 'POST',
+      body: JSON.stringify({
+        snapshot_id: scope.data.snapshot_id,
+        snapshot_signature: scope.data.snapshot_signature,
+        ...(scope.scope === 'all' ? { scope: 'all' } : { snapshot: scope.data.snapshot }),
+        changes: input,
+      }),
+    });
+    if (result.snapshot_id !== scope.data.snapshot_id) throw new Error('다른 표본의 결과를 받았습니다. 표본을 다시 불러와 주세요.');
+    setComparison({ data: result, changesKey: JSON.stringify(input) });
+    setFeedback('고정된 표본으로 전후 계산을 완료했습니다.');
+  };
+
+  const pin = async () => {
+    if (busy || !catalog || scopeMode === 'selected' && !requestIds?.length) return;
+    setError('');
+    setFeedback('');
+    setBusy('source');
+    try {
+      const query = scopeMode === 'all' ? 'scope=all' : `request_ids=${requestIds?.join(',')}`;
+      const data = await apiJson<LabSource>(`${API}/source?${query}&fresh=true`);
+      const scope = { scope: scopeMode, requestIds: scopeMode === 'selected' ? requestIds ?? [] : [], data };
+      setPinned(scope);
+      setComparison(null);
+      await calculate(scope, validation ? {} : draft);
+    } catch (err) {
+      setError(errorMessage(err, '표본을 불러오거나 계산하지 못했습니다.'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const repeat = async () => {
+    if (!pinned || busy || validation) return;
+    setError('');
+    setFeedback('');
+    try {
+      await calculate(pinned, draft);
+    } catch (err) {
+      setError(errorMessage(err, '고정 표본을 다시 계산하지 못했습니다.'));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const saveDraft = () => {
+    if (!draftKey || validation) return;
+    setDraftFeedback('');
+    try {
+      window.localStorage.setItem(draftKey, JSON.stringify({ requestIds: requestIds ?? [], changes: draft }));
+      setDraftFeedback('개선본을 이 브라우저에 저장했습니다.');
+    } catch {
+      setDraftFeedback('이 브라우저에서 개선본을 저장할 수 없습니다.');
+    }
+  };
+
+  const resetDraft = () => {
+    setDraftFeedback('');
+    try {
+      window.localStorage.removeItem(draftKey);
+      setChanges({});
+      setDraftFeedback('개선본을 정본 값으로 되돌렸습니다.');
+    } catch {
+      setDraftFeedback('이 브라우저에서 저장한 개선본을 지울 수 없습니다.');
+    }
+  };
+
+  const saveEvent = (id: string, edit?: EventDraft | null) => {
+    const eventDefinitions = { ...changes.eventDefinitions };
+    if (edit === undefined) delete eventDefinitions[id];
+    else eventDefinitions[id] = edit;
+    setChanges({ ...changes, eventDefinitions });
+    try {
+      const previous = readDraft(window.localStorage.getItem(draftKey));
+      window.localStorage.setItem(draftKey, JSON.stringify({
+        requestIds: previous?.requestIds ?? requestIds ?? [],
+        changes: { ...previous?.changes, eventDefinitions },
+      }));
+      setDraftFeedback('이벤트 정의를 이 브라우저의 개선본에 저장했습니다.');
+    } catch {
+      setDraftFeedback('이벤트 정의를 화면에 반영했습니다. 이 브라우저에 저장할 수 없습니다.');
+    }
+  };
+
+  if (denied) return <ConsoleEmpty title="xFP Lab은 관리자 계정에서 사용할 수 있습니다." />;
+
+  const availableFixtures = fixtures.filter((fixture): fixture is Fixture & { requestId: number } => Number.isSafeInteger(fixture.requestId) && Number(fixture.requestId) > 0);
+  const comparisonControls = catalog && hasFixturePanel && <>
+    <section className={`card card-panel ${styles.section}`} aria-label="게시 xFP 연결">
+      <div className={styles.heading}>
+        <div>
+          <h3>{published?.dataMode === 'demo' ? '로컬 합성 게시 점수' : '운영 게시 xFP'}</h3>
+          <p className={styles.description}>열려 있는 동안 1분마다 게시 점수를 조회합니다. Lab의 비교 표본은 고정됩니다.</p>
+        </div>
+        <button type="button" disabled={publishedLoading} onClick={() => refreshPublished(current => current + 1)}>
+          {publishedLoading ? '갱신 중…' : '게시 점수 새로고침'}
+        </button>
+      </div>
+      {publishedError && <p className={styles.warning} role="status">{published ? '갱신 실패 · 마지막 조회 결과를 표시합니다.' : '게시 점수에 연결하지 못했습니다.'} {publishedError}</p>}
+      {published && <>
+        <dl className={styles.metrics}>
+          <div><dt>게시 신청</dt><dd>{displayCount(published.summary.publishedRequestsWithActions)}건</dd></div>
+          <div><dt>계산된 xFP 점수</dt><dd>{displayCount(published.summary.scoredActionCount)}건</dd></div>
+          <div><dt>게시 액션 전체</dt><dd>{displayCount(published.summary.publishedActionCount)}건</dd></div>
+          <div><dt>마지막 조회</dt><dd>{new Intl.DateTimeFormat('ko-KR', {
+            timeZone: 'Asia/Seoul', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit',
+          }).format(new Date(published.capturedAt))}</dd></div>
+        </dl>
+        {(published.summary.backendInventoryStatus !== 'AVAILABLE' || !!published.summary.scopeStatuses.BACKEND_UNAVAILABLE) &&
+          <p className={styles.warning}>일부 범위만 조회됐습니다. 누락된 운영 게시 점수는 집계에 포함되지 않습니다.</p>}
+        <details className={styles.diagnostics}>
+          <summary>전체 게시 점수 분포</summary>
+          {!!published.summary.score.outsideBinRange && <p className={styles.warning}>
+            0~100점 범위를 벗어난 {displayCount(published.summary.score.outsideBinRange)}건은 곡선에서 제외했습니다.
+          </p>}
+          <LabDistribution id={null} compact title="게시 점수 밀도" unit="액션" beforeLabel="게시 점수"
+            before={published.summary.score} edges={published.summary.binEdges} densityScores={published.summary.densityScores} />
+        </details>
+      </>}
+    </section>
+    <section className={`card card-panel ${styles.section}`}>
+      <div className={styles.heading}>
+        <div>
+          <h3>{published?.dataMode === 'demo' ? '합성 비교 표본' : '실경기 비교 표본'}</h3>
+          <p className={styles.description}>같은 경기로 정본과 개선본을 비교합니다.</p>
+        </div>
+        <span className="status-pill tech">읽기 전용</span>
+      </div>
+      <div className={styles.controls} role="group" aria-label="경기 범위">
+        <button type="button" aria-pressed={scopeMode === 'all'} disabled={!!busy} onClick={() => setScopeMode('all')}>전체 FPC 경기</button>
+        <button type="button" aria-pressed={scopeMode === 'selected'} disabled={!!busy} onClick={() => setScopeMode('selected')}>신청 번호로 선택</button>
+        {scopeMode === 'all' && <button className="primary" type="button" disabled={!!busy} onClick={() => void pin()}>
+          {busy === 'source' ? '전체 경기 읽는 중…' : pinned?.scope === 'all' ? '전체 경기 새로 불러오기' : '전체 경기 불러오기'}
+        </button>}
+      </div>
+      {scopeMode === 'all' && <p className={styles.description}>읽을 수 있는 모든 FPC 경기를 가져옵니다. 축과 역할은 신청 명단에서 선수가 확인된 기록을 사용합니다.</p>}
+      {scopeMode === 'selected' && <>
+      <div className={styles.controls}>
+        <label className={`field-stack ${styles.requests}`}>
+          <span className="field-label">FinePlay 신청 번호</span>
+          <input value={requestInput} placeholder="예: 474, 470" aria-invalid={requestIds == null}
+            onChange={event => { setRequestInput(event.target.value); setFeedback(''); }} />
+        </label>
+        <button className="primary" type="button" onClick={() => void pin()} disabled={!catalog || !requestIds?.length || busy != null}>
+          {busy === 'source' ? '표본 불러오는 중…' : pinned && !scopeChanged ? '표본 다시 불러오기' : '표본 불러오기'}
+        </button>
+      </div>
+      {requestIds == null && <p className={styles.warning}>신청 번호는 최대 {MAX_LAB_REQUESTS}개이며 쉼표로 구분한 양의 정수를 입력하세요.</p>}
+      <details className={styles.fixtures} open={pinned ? undefined : true}>
+        <summary>최근 표본에서 선택</summary>
+        <ErrorNotice message={fixtureError} />
+        {!!availableFixtures.length && <div className={styles.fixtureGrid}>
+          {availableFixtures.map(fixture => <label className={styles.fixture} key={`${fixture.jobId}:${fixture.side ?? ''}:${fixture.requestId}`}>
+            <input type="checkbox" checked={selected.has(fixture.requestId)}
+              disabled={!selected.has(fixture.requestId) && selected.size >= MAX_LAB_REQUESTS}
+              onChange={() => selectFixture(fixture.requestId)} />
+            <span><strong>#{fixture.requestId} · {fixture.matchName ?? 'FinePlay 경기'}</strong>
+              {fixture.publishedActionCount != null && <span>게시 액션 {fixture.publishedActionCount}건</span>}
+            </span>
+          </label>)}
+        </div>}
+        {loadingFixtures && <p className="field-help" role="status">표본 목록을 불러오는 중입니다.</p>}
+        {fixtureStatus === 'ready' && !availableFixtures.length &&
+          <p className="field-help">목록에 신청 번호가 없으면 위에서 직접 입력할 수 있습니다.</p>}
+        {(fixtureCursor || fixtureError) && <button type="button" disabled={loadingFixtures} onClick={() => void loadFixtures()}>
+          {fixtureError ? '목록 다시 불러오기' : '표본 더 보기'}
+        </button>}
+      </details>
+      </>}
+    </section>
+
+    <section className={`card card-panel ${styles.section}`} aria-label="고정 표본과 재계산">
+      <div className={styles.heading}>
+        <h3>고정 표본과 재계산</h3>
+        {catalog && <span className="field-help">{catalog.version}</span>}
+      </div>
+      <div className={styles.workspaceActions}>
+        <button className="primary" type="button" onClick={() => void repeat()} disabled={!pinned || busy != null || validation != null}>
+          {busy === 'replay' ? '계산 중…' : '고정 표본 재계산'}
+        </button>
+        {replay && (tab === 'action' || tab === 'axis') &&
+          <a className="btn-secondary" href="#xfp-lab-distribution">분포 그래프 보기 ↓</a>}
+      </div>
+      {comparisonStale && <p className={styles.warning}>아래 결과는 직전 계산입니다. 초안을 반영하려면 재계산하세요.</p>}
+      {scopeChanged && <p className={styles.warning}>선택한 경기 범위가 현재 고정 표본과 다릅니다. 표본을 불러오면 교체됩니다.</p>}
+      {!!feedback && <p className="field-help" role="status">{feedback}</p>}
+      <ErrorNotice message={error} />
+      {pinned && <>
+        <dl className={styles.metrics}>
+          {pinned.scope === 'all'
+            ? <div><dt>태깅 있는 경기·작업 / 전체</dt><dd>
+              {displayCount(pinned.data.summary?.fpcMatchesWithActions)} / {displayCount(pinned.data.summary?.fpcMatchCount)}
+            </dd></div>
+            : <div><dt>신청</dt><dd>{pinned.requestIds.map(id => `#${id}`).join(' · ')}</dd></div>}
+          <div><dt>재계산 이벤트</dt><dd>{displayCount(replay?.candidate.eventCount ?? pinned.data.summary?.replayEventCount ?? replay?.candidate.events.length)}</dd></div>
+          <div><dt>축 계산 표본</dt><dd>{displayCount(replay?.candidate.profileCount ?? pinned.data.summary?.profileCount ?? replay?.candidate.profiles.length)} 선수–경기</dd></div>
+          <div><dt>표본 ID</dt><dd><code title={pinned.data.snapshot_id}>{pinned.data.snapshot_id.slice(0, 16)}</code></dd></div>
+        </dl>
+        {pinned.scope === 'all' && pinned.data.summary && <p className="field-help">
+          태깅 있는 작업·팀 측 {displayCount(pinned.data.summary.fpcScopesWithActions)}개
+          {' · '}선수 근거가 있는 신청 {displayCount(pinned.data.summary.requestsWithProfileEvents)}건
+          {' · '}액션 분포에만 포함된 이벤트 {displayCount(pinned.data.summary.eventOnlyCount)}건
+        </p>}
+        {tab === 'axis' && <p className="field-help">축 기준점 {catalog.benchmark.mean}점 · 직접 관측 {catalog.benchmark.minEvents}건 · 가중치 관측 범위 {Math.round(catalog.benchmark.minCoverage * 100)}%</p>}
+        {(replay?.diagnostics ?? pinned.data.snapshot?.diagnostics) && <details className={styles.diagnostics}>
+          <summary>데이터 근거와 누락</summary>
+          <pre>{JSON.stringify(replay?.diagnostics ?? pinned.data.snapshot?.diagnostics, null, 2)}</pre>
+        </details>}
+      </>}
+    </section>
+  </>;
+
+  return <main className={`page-stack console-page console-flat ${styles.workspace}`}>
+    {catalog && <>
+    <div className={styles.versionBar}>
+      <div className={styles.controls} role="group" aria-label="설정 버전">
+        <button type="button" aria-pressed={readOnly} onClick={() => setReadOnly(true)}>정본</button>
+        <button type="button" aria-pressed={!readOnly} onClick={() => setReadOnly(false)}>개선본</button>
+      </div>
+      <span className={styles.description}>{readOnly ? '기준 설정 열람' : `변경 ${changeCount}건`}</span>
+      {!readOnly && <div className={styles.controls}>
+        <button type="button" onClick={saveDraft} disabled={!draftKey || !!validation || !!busy}>이 브라우저에 개선본 저장</button>
+        <button type="button" onClick={resetDraft} disabled={!draftKey || !changeCount || !!busy}>개선본 초기화</button>
+      </div>}
+      {draftFeedback && <p className="field-help" role="status">{draftFeedback}</p>}
+      {validation && <p className={styles.warning} role="status">{validation}</p>}
+    </div>
+    <nav className={styles.tabs} aria-label="xFP Lab 탭">
+      {TABS.map(item => <button type="button" key={item.id} aria-pressed={tab === item.id} onClick={() => selectTab(item.id)}>
+        {item.label}<small>{item.english}</small>
+      </button>)}
+    </nav>
+    </>}
+    <ErrorNotice message={bootError} />
+    {!catalog ? bootError
+      ? <button type="button" onClick={() => setBoot(count => count + 1)}>Lab 다시 불러오기</button>
+      : <ConsoleEmpty title="xFP 정의를 불러오는 중입니다." />
+      : <>
+        {tab === 'event' && <EventPanel catalog={catalog} detailId={detailId} changes={draft} onEventChange={saveEvent}
+          readOnly={readOnly} navigate={id => router.push(labHref('event', id))} />}
+        {tab === 'action' && <ActionPanel catalog={catalog} detailId={detailId} replay={replay} changes={draft}
+          setChanges={setChanges} comparisonControls={comparisonControls} readOnly={readOnly} />}
+        {tab === 'axis' && <AxisPanel catalog={catalog} detailId={detailId} position={axisPosition} replay={replay} changes={draft}
+          setChanges={setChanges} comparisonControls={comparisonControls} readOnly={readOnly} />}
+        {tab === 'role' && <RolePanel catalog={catalog} detailId={detailId} replay={replay} changes={draft}
+          setChanges={setChanges} comparisonControls={comparisonControls} readOnly={readOnly} />}
+        {tab === 'model' && <ValueModelPanel catalog={catalog} />}
+      </>}
+  </main>;
+}
+
+export default function XfpLab() {
+  const { sport, setSport } = useSportContext();
+  if (sport === 'FOOTBALL') return <Suspense fallback={<ConsoleEmpty title="xFP Lab을 불러오는 중입니다." />}>
+    <XfpLabWorkspace />
+  </Suspense>;
+  return <ConsoleEmpty title="xFP Lab은 축구 경기 표본을 사용합니다.">
+    <button type="button" onClick={() => setSport('FOOTBALL')}>축구로 전환</button>
+  </ConsoleEmpty>;
+}
