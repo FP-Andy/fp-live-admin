@@ -198,7 +198,6 @@ function embeddedInConsole() {
 }
 
 if (new URL(import.meta.url).searchParams.get('mode') !== 'manual' && !globalThis.__fpcGpuNoticeCourtside) {
-  globalThis.__fpcGpuNoticeCourtside = true;
   // 콘솔 안에서는 콘솔이 안내창을 띄운다(같은 상태를 두 번 그리지 않게). 신호는 코트사이드로 보낸다.
-  startGpuNotice({ surface: 'courtside', render: embeddedInConsole() ? () => {} : domRenderer() });
+  globalThis.__fpcGpuNoticeCourtside = startGpuNotice({ surface: 'courtside', render: embeddedInConsole() ? () => {} : domRenderer() });
 }
