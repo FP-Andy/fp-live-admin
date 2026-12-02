@@ -2635,15 +2635,15 @@ export default function FineplayJobsPage() {
                     return {
                       id: tag.id,
                       t: tag.t,
-                      color: tag.team === 'away' ? '#E8452F' : '#2F6FED',
+                      color: tag.team === 'away' ? '#2158E8' : '#FF7400',
                       label: tag.scoreOnly ? `${side} 골(점수만)` : tag.goal ? `${side} 골` : `${side} 장면`,
                       goal: !!(tag.goal || tag.scoreOnly),
                       clip: tag.scoreOnly ? null : [r.start, r.end] as [number, number],
                     };
                   })}
                 legend={[
-                  { color: '#2F6FED', label: '홈' },
-                  { color: '#E8452F', label: '원정' },
+                  { color: '#FF7400', label: '홈' },
+                  { color: '#2158E8', label: '원정' },
                 ]}
               />
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
@@ -2663,32 +2663,32 @@ export default function FineplayJobsPage() {
                     신청 작업엔 팀 없는 장면이 없어 넣지 않는다. '점수만'은 버튼에서 빼고
                     (수동과 동일) 아래 태그 목록의 종류 토글(장면→골→골·점수만)로만 바꾼다. */}
                 <button
-                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#2F6FED' }}
+                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#FF7400' }}
                   title="홈 골 — Q (한글 ㅂ). 클립도 만들고 점수판도 올린다"
                   onClick={() => addTag('home', { goal: true })}
                 >
-                  <span style={{ color: '#2F6FED', fontWeight: 700 }}>Q</span> 홈 골
+                  <span style={{ color: '#FF7400', fontWeight: 700 }}>Q</span> 홈 골
                 </button>
                 <button
-                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#2F6FED' }}
+                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#FF7400' }}
                   title="홈 장면 — W (한글 ㅈ)"
                   onClick={() => addTag('home')}
                 >
-                  <span style={{ color: '#2F6FED', fontWeight: 700 }}>W</span> 홈 장면
+                  <span style={{ color: '#FF7400', fontWeight: 700 }}>W</span> 홈 장면
                 </button>
                 <button
-                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#E8452F' }}
+                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#2158E8' }}
                   title="원정 장면 — E (한글 ㄷ)"
                   onClick={() => addTag('away')}
                 >
-                  <span style={{ color: '#E8452F', fontWeight: 700 }}>E</span> 원정 장면
+                  <span style={{ color: '#2158E8', fontWeight: 700 }}>E</span> 원정 장면
                 </button>
                 <button
-                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#E8452F' }}
+                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#2158E8' }}
                   title="원정 골 — R (한글 ㄱ). 클립도 만들고 점수판도 올린다"
                   onClick={() => addTag('away', { goal: true })}
                 >
-                  <span style={{ color: '#E8452F', fontWeight: 700 }}>R</span> 원정 골
+                  <span style={{ color: '#2158E8', fontWeight: 700 }}>R</span> 원정 골
                 </button>
                 <span style={{ fontSize: 13, color: 'var(--muted, #999)' }}>
                   {fmt(current)} / {fmt(duration)}

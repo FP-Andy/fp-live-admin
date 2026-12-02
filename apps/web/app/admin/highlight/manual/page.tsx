@@ -114,13 +114,13 @@ type TagKindSpec = {
 };
 
 const FOOTBALL_TAG_KINDS: TagKindSpec[] = [
-  { key: 'home_goal', code: 'KeyQ', letter: 'q', hangul: 'ㅂ', label: '홈 골', badge: '홈 골', color: '#2F6FED', side: 'home', goal: true },
-  { key: 'home', code: 'KeyW', letter: 'w', hangul: 'ㅈ', label: '홈 장면', badge: '홈', color: '#2F6FED', side: 'home', goal: false },
-  { key: 'away', code: 'KeyE', letter: 'e', hangul: 'ㄷ', label: '원정 장면', badge: '원정', color: '#E8452F', side: 'away', goal: false },
-  { key: 'away_goal', code: 'KeyR', letter: 'r', hangul: 'ㄱ', label: '원정 골', badge: '원정 골', color: '#E8452F', side: 'away', goal: true },
+  { key: 'home_goal', code: 'KeyQ', letter: 'q', hangul: 'ㅂ', label: '홈 골', badge: '홈 골', color: '#FF7400', side: 'home', goal: true },
+  { key: 'home', code: 'KeyW', letter: 'w', hangul: 'ㅈ', label: '홈 장면', badge: '홈', color: '#FF7400', side: 'home', goal: false },
+  { key: 'away', code: 'KeyE', letter: 'e', hangul: 'ㄷ', label: '원정 장면', badge: '원정', color: '#2158E8', side: 'away', goal: false },
+  { key: 'away_goal', code: 'KeyR', letter: 'r', hangul: 'ㄱ', label: '원정 골', badge: '원정 골', color: '#2158E8', side: 'away', goal: true },
   // 점수만 올리는 골 — 클립을 만들지 않는다. 신청팀 하이라이트에서 상대 골이 여기 해당한다.
-  { key: 'home_goal_only', code: 'KeyD', letter: 'd', hangul: 'ㅇ', label: '홈 골(점수만)', badge: '홈 골·점수만', color: '#2F6FED', side: 'home', goal: true, clip: false },
-  { key: 'away_goal_only', code: 'KeyF', letter: 'f', hangul: 'ㄹ', label: '원정 골(점수만)', badge: '원정 골·점수만', color: '#E8452F', side: 'away', goal: true, clip: false },
+  { key: 'home_goal_only', code: 'KeyD', letter: 'd', hangul: 'ㅇ', label: '홈 골(점수만)', badge: '홈 골·점수만', color: '#FF7400', side: 'home', goal: true, clip: false },
+  { key: 'away_goal_only', code: 'KeyF', letter: 'f', hangul: 'ㄹ', label: '원정 골(점수만)', badge: '원정 골·점수만', color: '#2158E8', side: 'away', goal: true, clip: false },
 ];
 
 /** 농구 — 득점이 1·2·3점으로 갈린다. 찍는 순간 점수판이 그만큼 오른다.
@@ -134,23 +134,23 @@ const FOOTBALL_TAG_KINDS: TagKindSpec[] = [
  *  전부 클립으로 만들면 합본이 쓸모없이 길어지는데, 점수판은 그것까지 따라가야 한다.
  */
 const BASKETBALL_TAG_KINDS: TagKindSpec[] = [
-  { key: 'bb_home_1', code: 'KeyQ', letter: 'q', hangul: 'ㅂ', label: '홈 1점', badge: '홈 +1', color: '#2F6FED', side: 'home', goal: true, points: 1 },
-  { key: 'bb_home_2', code: 'KeyW', letter: 'w', hangul: 'ㅈ', label: '홈 2점', badge: '홈 +2', color: '#2F6FED', side: 'home', goal: true, points: 2 },
-  { key: 'bb_home_3', code: 'KeyE', letter: 'e', hangul: 'ㄷ', label: '홈 3점', badge: '홈 +3', color: '#2F6FED', side: 'home', goal: true, points: 3 },
-  { key: 'bb_away_1', code: 'KeyA', letter: 'a', hangul: 'ㅁ', label: '원정 1점', badge: '원정 +1', color: '#E8452F', side: 'away', goal: true, points: 1 },
-  { key: 'bb_away_2', code: 'KeyS', letter: 's', hangul: 'ㄴ', label: '원정 2점', badge: '원정 +2', color: '#E8452F', side: 'away', goal: true, points: 2 },
-  { key: 'bb_away_3', code: 'KeyD', letter: 'd', hangul: 'ㅇ', label: '원정 3점', badge: '원정 +3', color: '#E8452F', side: 'away', goal: true, points: 3 },
+  { key: 'bb_home_1', code: 'KeyQ', letter: 'q', hangul: 'ㅂ', label: '홈 1점', badge: '홈 +1', color: '#FF7400', side: 'home', goal: true, points: 1 },
+  { key: 'bb_home_2', code: 'KeyW', letter: 'w', hangul: 'ㅈ', label: '홈 2점', badge: '홈 +2', color: '#FF7400', side: 'home', goal: true, points: 2 },
+  { key: 'bb_home_3', code: 'KeyE', letter: 'e', hangul: 'ㄷ', label: '홈 3점', badge: '홈 +3', color: '#FF7400', side: 'home', goal: true, points: 3 },
+  { key: 'bb_away_1', code: 'KeyA', letter: 'a', hangul: 'ㅁ', label: '원정 1점', badge: '원정 +1', color: '#2158E8', side: 'away', goal: true, points: 1 },
+  { key: 'bb_away_2', code: 'KeyS', letter: 's', hangul: 'ㄴ', label: '원정 2점', badge: '원정 +2', color: '#2158E8', side: 'away', goal: true, points: 2 },
+  { key: 'bb_away_3', code: 'KeyD', letter: 'd', hangul: 'ㅇ', label: '원정 3점', badge: '원정 +3', color: '#2158E8', side: 'away', goal: true, points: 3 },
   // 점수만 — 클립을 만들지 않는다. 농구는 득점이 잦아 전부 클립으로 만들면 합본이
   // 쓸모없이 길어지는데, 점수판은 그 득점까지 따라가야 맞다.
   //
   // 홈 u·i·o / 어웨이 j·k·l — 오른손 한 줄 안에서 **위가 홈, 아래가 어웨이**다.
   // 왼손(q·w·e / a·s·d)이 '클립까지', 오른손이 '점수만' 이라 손으로 갈린다.
-  { key: 'bb_home_1_only', code: 'KeyU', letter: 'u', hangul: 'ㅕ', label: '홈 1점(점수만)', badge: '홈 +1·점수만', color: '#2F6FED', side: 'home', goal: true, points: 1, clip: false },
-  { key: 'bb_home_2_only', code: 'KeyI', letter: 'i', hangul: 'ㅑ', label: '홈 2점(점수만)', badge: '홈 +2·점수만', color: '#2F6FED', side: 'home', goal: true, points: 2, clip: false },
-  { key: 'bb_home_3_only', code: 'KeyO', letter: 'o', hangul: 'ㅐ', label: '홈 3점(점수만)', badge: '홈 +3·점수만', color: '#2F6FED', side: 'home', goal: true, points: 3, clip: false },
-  { key: 'bb_away_1_only', code: 'KeyJ', letter: 'j', hangul: 'ㅓ', label: '원정 1점(점수만)', badge: '원정 +1·점수만', color: '#E8452F', side: 'away', goal: true, points: 1, clip: false },
-  { key: 'bb_away_2_only', code: 'KeyK', letter: 'k', hangul: 'ㅏ', label: '원정 2점(점수만)', badge: '원정 +2·점수만', color: '#E8452F', side: 'away', goal: true, points: 2, clip: false },
-  { key: 'bb_away_3_only', code: 'KeyL', letter: 'l', hangul: 'ㅣ', label: '원정 3점(점수만)', badge: '원정 +3·점수만', color: '#E8452F', side: 'away', goal: true, points: 3, clip: false },
+  { key: 'bb_home_1_only', code: 'KeyU', letter: 'u', hangul: 'ㅕ', label: '홈 1점(점수만)', badge: '홈 +1·점수만', color: '#FF7400', side: 'home', goal: true, points: 1, clip: false },
+  { key: 'bb_home_2_only', code: 'KeyI', letter: 'i', hangul: 'ㅑ', label: '홈 2점(점수만)', badge: '홈 +2·점수만', color: '#FF7400', side: 'home', goal: true, points: 2, clip: false },
+  { key: 'bb_home_3_only', code: 'KeyO', letter: 'o', hangul: 'ㅐ', label: '홈 3점(점수만)', badge: '홈 +3·점수만', color: '#FF7400', side: 'home', goal: true, points: 3, clip: false },
+  { key: 'bb_away_1_only', code: 'KeyJ', letter: 'j', hangul: 'ㅓ', label: '원정 1점(점수만)', badge: '원정 +1·점수만', color: '#2158E8', side: 'away', goal: true, points: 1, clip: false },
+  { key: 'bb_away_2_only', code: 'KeyK', letter: 'k', hangul: 'ㅏ', label: '원정 2점(점수만)', badge: '원정 +2·점수만', color: '#2158E8', side: 'away', goal: true, points: 2, clip: false },
+  { key: 'bb_away_3_only', code: 'KeyL', letter: 'l', hangul: 'ㅣ', label: '원정 3점(점수만)', badge: '원정 +3·점수만', color: '#2158E8', side: 'away', goal: true, points: 3, clip: false },
 ];
 
 /** 종류 없는 일반 태그를 찍는 키. 농구는 S 를 원정 2점이 쓰므로 X 로 옮겼다. */
@@ -165,7 +165,7 @@ const PLAIN_TAG_HOTKEY: Record<'FOOTBALL' | 'BASKETBALL',
 /** 구간 카드를 세우는 자리. 두 종목이 같은 키(T)를 쓴다 — 뜻이 같기 때문이다. */
 const SECTION_TAG_KIND: TagKindSpec = {
   key: 'section', code: 'KeyT', letter: 't', hangul: 'ㅅ',
-  label: '구간 시작', badge: '구간', color: '#FF7400',
+  label: '구간 시작', badge: '구간', color: '#14B8A6',
   side: 'home', goal: false, clip: false,
 };
 
@@ -1786,15 +1786,15 @@ export default function ManualHighlightPage() {
                   id: tag.id,
                   t: tag.t,
                   // 종류 없는 일반 태그는 FHL 처럼 홈 색으로 그린다.
-                  color: spec?.color ?? '#2F6FED',
+                  color: spec?.color ?? '#FF7400',
                   label: spec?.label ?? '일반',
                   goal: !!spec?.goal,
                   clip: makesClip(tag.kind) ? clipRange(tag) : null,
                 };
               })}
               legend={[
-                { color: '#2F6FED', label: '홈' },
-                { color: '#E8452F', label: '원정' },
+                { color: '#FF7400', label: '홈' },
+                { color: '#2158E8', label: '원정' },
                 { color: SECTION_TAG_KIND.color, label: '구간' },
               ]}
             />
