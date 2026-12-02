@@ -593,6 +593,14 @@ class SlackTests(Base):
                 state = db.get(gas.GpuAutoStopState, gas.STATE_ID)
                 self.assertEqual(gpu_slack.slack_targets(db, state, self.at(42), settings), ["ULEE"])   # 찾으면 대체 안 감
 
+    def test_default_sends_dm_at_night(self):
+        with patch.dict(os.environ, {"GPU_AUTO_STOP_QUIET_HOURS": ""}):
+            settings = gpu_slack.SlackSettings.from_env()
+        self.assertFalse(gpu_slack.is_quiet(datetime(2026, 12, 3, 15, 0), settings))  # 00:00 KST 에도 보냄
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GPU_AUTO_STOP_QUIET_HOURS", None)
+            self.assertIsNone(gpu_slack.SlackSettings.from_env().quiet_start)
+
     def test_no_token_means_channel_only(self):
         with patch.dict(os.environ, {"GPU_SLACK_BOT_TOKEN": ""}):
             self.assertIsNone(gpu_slack.make_direct_notifier())

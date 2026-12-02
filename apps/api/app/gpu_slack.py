@@ -6,7 +6,7 @@
   이름표 ``SCHEDULE_SLACK_MENTION_MAP_JSON``(FPC 이름 → ``<@U…>`` 또는 ``U…``)으로 슬랙 사용자 ID 를 얻는다.
 - 대상: GPU 를 쓰던 코트사이드 경기의 작업자(``courtside_editors``) → 지정이 없으면 그 경기 최근 활동자
   (``courtside_presence``·화면 신호) → FHL·방송 그래픽 작업을 넣은 사람(``owner_id``). 합쳐 중복 제거.
-- 밤(기본 23:00~08:00 KST, ``GPU_AUTO_STOP_QUIET_HOURS``)에는 DM 을 보내지 않는다. 채널 알림은 그대로.
+- 밤에도 DM 을 보낸다(12-02 승준). 필요하면 ``GPU_AUTO_STOP_QUIET_HOURS=23-08`` 처럼 넣어 그 시간 DM 만 생략.
 - [계속 사용] 버튼: ``POST /api/slack/interactions`` — 슬랙 서명(``X-Slack-Signature``, 5분 안 타임스탬프)이
   맞을 때만 예고를 취소한다. 세션 인증은 받지 않지만 서명 없이는 무조건 401.
 """
@@ -58,7 +58,7 @@ class SlackSettings:
 
     @classmethod
     def from_env(cls) -> "SlackSettings":
-        start, end = parse_quiet_hours(os.getenv("GPU_AUTO_STOP_QUIET_HOURS", "23-08"))
+        start, end = parse_quiet_hours(os.getenv("GPU_AUTO_STOP_QUIET_HOURS", ""))
         origin = (os.getenv("GPU_NOTICE_CONSOLE_ORIGIN", "").strip()
                   or os.getenv("COURTSIDE_PUBLIC_ORIGIN", "").strip()
                   or "https://console.fineludens.kr").rstrip("/")
