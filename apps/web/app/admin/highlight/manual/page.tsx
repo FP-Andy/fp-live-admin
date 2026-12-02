@@ -1772,6 +1772,7 @@ export default function ManualHighlightPage() {
             {/* 하이라이트 바 — FHL 0.20.0 과 같은 모양(공용 컴포넌트). 홈·원정·구간을 색으로,
                 골은 굵은 눈금+동그라미로, 클립이 되는 태그는 잘릴 구간을 옅은 띠로 보인다. */}
             <HighlightBar
+              sport={isBasketball ? 'BASKETBALL' : 'FOOTBALL'}
               duration={duration}
               current={current}
               onSeek={(t) => seekTo(t)}
