@@ -270,11 +270,12 @@ SCHEDULE_SLACK_REMINDER_MINUTES = int(os.getenv("SCHEDULE_SLACK_REMINDER_MINUTES
 SCHEDULE_SLACK_CHECK_SECONDS = int(os.getenv("SCHEDULE_SLACK_CHECK_SECONDS", "1800"))
 SCHEDULE_SLACK_POST_EMPTY_DAILY = os.getenv("SCHEDULE_SLACK_POST_EMPTY_DAILY", "0").strip().lower() in {"1", "true", "yes", "on"}
 SCHEDULE_SLACK_MENTION_MAP_JSON = os.getenv("SCHEDULE_SLACK_MENTION_MAP_JSON", "").strip()
-# 이 리그의 일정은 미디어 서버가 켜져 있어야 한다(중계 쪽이 미디어 서버로 송출하고 녹화가 거기서 끌어온다).
-# 미디어 서버는 사람이 켜고 끄므로, 일정 알림에 지금 상태를 붙여 켜는 걸 잊지 않게 한다.
+# 일정 알림에 미디어 서버 상태를 붙일 리그. 경기 송출·녹화는 미디어 서버를 거치는데(중계 쪽이 미디어 서버로
+# 송출하고 녹화가 거기서 끌어온다) 켜고 끄기는 사람이 하므로, 켜는 걸 잊지 않게 한다.
+# 기본 "*" = 등록된 모든 일정. 특정 리그만 붙이려면 "KBL,K3" 처럼 쉼표로.
 SCHEDULE_MEDIA_SERVER_LEAGUES = {
     item.strip().upper()
-    for item in os.getenv("SCHEDULE_MEDIA_SERVER_LEAGUES", "KBL").split(",")
+    for item in os.getenv("SCHEDULE_MEDIA_SERVER_LEAGUES", "*").split(",")
     if item.strip()
 }
 KST = timezone(timedelta(hours=9))
@@ -1086,6 +1087,8 @@ def _format_schedule_entry_line(row: ScheduleEntry) -> str:
 
 
 def _schedule_entry_needs_media_server(row: ScheduleEntry) -> bool:
+    if "*" in SCHEDULE_MEDIA_SERVER_LEAGUES:
+        return True
     return (row.league or "").strip().upper() in SCHEDULE_MEDIA_SERVER_LEAGUES
 
 
