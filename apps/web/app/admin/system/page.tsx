@@ -139,6 +139,15 @@ function formatKst(value?: string | null) {
   return value ? new Date(value).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul' }) : '-';
 }
 
+// 오늘이면 "오후 6:21", 다른 날이면 "12. 3. 오전 9:00" — 잠시 끄기 끝나는 시각 표시용.
+function formatKstShort(value?: string | null) {
+  if (!value) return '-';
+  const date = new Date(value);
+  const day = (d: Date) => d.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' });
+  const time = date.toLocaleTimeString('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit' });
+  return day(date) === day(new Date()) ? time : `${date.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric' })} ${time}`;
+}
+
 type ResourceCardProps = {
   title: string;
   subtitle: string;
@@ -230,6 +239,8 @@ export default function SystemPage() {
   const [actionMessage, setActionMessage] = useState('');
   const [submittingAction, setSubmittingAction] = useState('');
   const [holdReason, setHoldReason] = useState('');
+  // GPU 카드 안에서만 보이는 결과·오류(페이지 전체 오류 화면으로 바꾸지 않는다).
+  const [gpuNotice, setGpuNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
 
   const load = async () => {
     const [user, info] = await Promise.all([
@@ -331,12 +342,11 @@ export default function SystemPage() {
     if (submittingAction) return;
     const reason = holdReason.trim();
     if (choice && !reason) {
-      setError('어떤 작업 때문에 끄는지 사유를 적어 주세요.');
+      setGpuNotice({ kind: 'error', text: '어떤 작업 때문에 끄는지 사유를 적어 주세요.' });
       return;
     }
     setSubmittingAction('gpu-hold');
-    setActionMessage('');
-    setError('');
+    setGpuNotice(null);
     try {
       const body = choice === 'midnight' ? { untilMidnight: true, reason } : choice ? { minutes: Number(choice), reason } : {};
       const response = await apiFetch('/admin/gpu-auto-stop/hold', { method: 'POST', body: JSON.stringify(body) });
@@ -345,9 +355,9 @@ export default function SystemPage() {
       }
       await load();
       if (choice) setHoldReason('');
-      setActionMessage(choice ? '정한 시간 동안 GPU를 자동으로 끄지 않습니다. 시간이 지나면 저절로 풀립니다.' : 'GPU 자동 종료를 다시 켰습니다.');
+      setGpuNotice({ kind: 'ok', text: choice ? '정한 시간 동안 GPU를 자동으로 끄지 않습니다. 시간이 지나면 저절로 풀립니다.' : 'GPU 자동 종료를 다시 켰습니다.' });
     } catch (actionError) {
-      setError(errorMessage(actionError, '자동 종료 설정을 바꾸지 못했습니다.'));
+      setGpuNotice({ kind: 'error', text: errorMessage(actionError, '자동 종료 설정을 바꾸지 못했습니다.') });
     } finally {
       setSubmittingAction('');
     }
@@ -356,15 +366,14 @@ export default function SystemPage() {
   const keepGpuOn = async () => {
     if (submittingAction) return;
     setSubmittingAction('gpu-keep');
-    setActionMessage('');
-    setError('');
+    setGpuNotice(null);
     try {
       const response = await apiFetch('/gpu-notice/keep-using', { method: 'POST', body: '{}' });
       if (!response.ok) throw await errorFromResponse(response, '계속 사용 요청을 보내지 못했습니다.');
       await load();
-      setActionMessage('끄기 예고를 취소했습니다. 지금부터 다시 셉니다.');
+      setGpuNotice({ kind: 'ok', text: '끄기 예고를 취소했습니다. 지금부터 다시 셉니다.' });
     } catch (actionError) {
-      setError(errorMessage(actionError, '계속 사용 요청을 보내지 못했습니다.'));
+      setGpuNotice({ kind: 'error', text: errorMessage(actionError, '계속 사용 요청을 보내지 못했습니다.') });
     } finally {
       setSubmittingAction('');
     }
@@ -636,7 +645,7 @@ export default function SystemPage() {
                       {autoStop.last_error ? <div className="muted">확인 필요: {autoStop.last_error}</div> : null}
                       {autoStop.hold_until ? (
                         <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-                          <strong>자동 종료 꺼짐 · {formatKst(autoStop.hold_until)}까지</strong>
+                          <strong>자동 종료 꺼짐 · {formatKstShort(autoStop.hold_until)}까지</strong>
                           <span className="muted">{autoStop.hold_reason || '사유 없음'}{autoStop.hold_by ? ` · ${autoStop.hold_by}` : ''}</span>
                           <button type="button" className="btn-secondary" onClick={() => void setGpuHold(null)} disabled={Boolean(submittingAction)}>
                             {submittingAction === 'gpu-hold' ? '보내는 중…' : '지금 다시 켜기'}
@@ -661,6 +670,11 @@ export default function SystemPage() {
                           ))}
                         </div>
                       )}
+                      {gpuNotice ? (
+                        <div role={gpuNotice.kind === 'error' ? 'alert' : 'status'} style={{ color: gpuNotice.kind === 'error' ? 'var(--danger, #e5484d)' : undefined }} className={gpuNotice.kind === 'ok' ? 'muted' : undefined}>
+                          {gpuNotice.text}
+                        </div>
+                      ) : null}
                       {autoStop.skip_today ? (
                         <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                           <input

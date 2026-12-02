@@ -305,8 +305,9 @@ async def slack_interactions(request: Request, background: BackgroundTasks, db: 
                     details={"via": "slack", "slack_user": slack_id, "gpu_state": state.last_state if state else None},
                     created_at=now))
     db.commit()
-    text = (f"계속 사용으로 바꿨습니다({who}). 30분 동안 다시 셉니다." if running
-            else "GPU가 이미 꺼졌습니다. 작업하면 다시 켜집니다(약 20초).")
+    idle = gas.Settings.from_env().idle_minutes
+    text = (f"계속 사용으로 바꿨습니다({who}). {idle}분 동안 다시 셉니다." if running
+            else "GPU가 이미 꺼졌습니다. 코트사이드 화면을 열거나 작업을 넣으면 다시 켜집니다(약 1분).")
     response_url = payload.get("response_url")
     if isinstance(response_url, str):
         background.add_task(_reply, response_url, text)

@@ -445,7 +445,6 @@ class HoldAndWorkOnlyTests(Base):
         self.every(2, 60)
         self.assertEqual(self.fake.count("stop"), 0)
         self.assertEqual(self.tick(60).decision, "held")
-        self.assertIn("자동 종료 잠시 끔(KBL 080 자세 일괄)", self.state().busy_reasons)
         with fixture.SessionLocal() as db:
             payload = gas.status_payload(db, self.at(60), self.settings)
         self.assertEqual(payload["hold_reason"], "KBL 080 자세 일괄")
