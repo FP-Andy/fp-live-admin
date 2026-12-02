@@ -683,8 +683,7 @@ export default function SystemPage() {
                       {autoStop.last_error ? <div className="muted">확인 필요: {autoStop.last_error}</div> : null}
                       {autoStop.hold_until ? (
                         <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-                          <strong>자동 종료 꺼짐 · {formatKstShort(autoStop.hold_until)}까지</strong>
-                          <span className="muted">{autoStop.hold_reason || '사유 없음'}{autoStop.hold_by ? ` · ${autoStop.hold_by}` : ''}</span>
+                          <span className="muted">사유: {autoStop.hold_reason || '사유 없음'}{autoStop.hold_by ? ` · ${autoStop.hold_by}` : ''}</span>
                           <button type="button" className="btn-secondary" onClick={() => void setGpuHold(null)} disabled={Boolean(submittingAction)}>
                             {submittingAction === 'gpu-hold' ? '보내는 중…' : '지금 다시 켜기'}
                           </button>

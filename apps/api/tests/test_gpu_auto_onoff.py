@@ -475,9 +475,18 @@ class HoldAndWorkOnlyTests(Base):
             state = gas.set_hold(db, now, minutes=None, until_midnight=False, reason="x", actor=None,
                                  until=datetime(2026, 12, 2, 9, 30))  # 18:30 KST
             self.assertEqual(state.hold_until, datetime(2026, 12, 2, 9, 30))
-            for bad in (now + timedelta(minutes=5), now + timedelta(hours=12, minutes=1)):
+            state = gas.set_hold(db, now, minutes=None, until_midnight=False, reason="x", actor=None,
+                                 until=now + timedelta(hours=15))  # 오후에 다음 날 아침을 고른 경우
+            self.assertEqual(state.hold_until, now + timedelta(hours=15))
+            for bad in (now + timedelta(minutes=5), now + timedelta(hours=24, minutes=1)):
                 with self.assertRaises(ValueError):
                     gas.set_hold(db, now, minutes=None, until_midnight=False, reason="x", actor=None, until=bad)
+
+    def test_midnight_from_morning_is_not_cut(self):
+        morning = datetime(2026, 12, 2, 0, 30)  # 09:30 KST → 자정까지 14.5시간
+        with fixture.SessionLocal() as db:
+            state = gas.set_hold(db, morning, minutes=None, until_midnight=True, reason="x", actor=None)
+            self.assertEqual(state.hold_until, datetime(2026, 12, 2, 15, 0))
 
     def test_hold_length_is_capped_and_midnight_is_kst(self):
         now = datetime(2026, 12, 2, 10, 0)  # 19:00 KST

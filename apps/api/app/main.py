@@ -7980,7 +7980,7 @@ def set_gpu_auto_stop_hold(body: dict = Body(default={}), db: Session = Depends(
         state = gpu_auto_stop.set_hold(db, now, minutes=minutes, until_midnight=until_midnight, reason=reason,
                                        actor=user.name or user.id, until=until_at)
     except ValueError:
-        raise HTTPException(status_code=400, detail="끝 시각은 지금부터 10분 뒤 ~ 12시간 안으로 골라 주세요.") from None
+        raise HTTPException(status_code=400, detail="끝 시각은 지금부터 10분 뒤 이후로 골라 주세요.") from None
     _audit(
         db,
         "GPU_AUTO_STOP_HOLD",
