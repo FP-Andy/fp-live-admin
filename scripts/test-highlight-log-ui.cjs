@@ -46,6 +46,8 @@ async function context() {
     }
     if(u.pathname==='/api/highlight/jobs')return send([{id:'fixture-log-job',status:'render_queued',original_filename:'source.mp4',created_at:new Date().toISOString(),
       render_queue:{position:2,status:'queued'},job_metadata:{highlight_log:{tag_count:3},clip_info:[{name:'clip_002.mp4',requested_start:3,requested_end:5,kind:'substitution'}]}}]);
+    // GPU 자동 끄기 안내(GpuNotice) 상태 확인·화면 신호 — 이 회귀와 무관, 꺼진 상태로 답한다.
+    if(u.pathname.startsWith('/api/gpu-notice/'))return route.fulfill({json:u.pathname.endsWith('/status')?{enabled:false}:{ok:true}});
     unexpected.push({path:u.pathname,method});return route.fulfill({status:404,json:{detail:'No fixture'}});
   });
   return c;

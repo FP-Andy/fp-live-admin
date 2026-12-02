@@ -40,6 +40,8 @@ async function visible(locator, viewport) {
           requests.push(route.request().postDataJSON()); await gate;
           return route.fulfill(fail ? { status: 503, json: { detail: '검증용 저장 실패 · 다시 시도하세요' } } : { json: { id: 'a'.repeat(32), version: 1 } });
         }
+        // GPU 자동 끄기 안내(GpuNotice) 상태 확인·화면 신호 — 이 회귀와 무관, 꺼진 상태로 답한다.
+        if (url.pathname.startsWith('/api/gpu-notice/')) return route.fulfill({ json: url.pathname.endsWith('/status') ? { enabled: false } : { ok: true } });
         unexpected.push(url.pathname); return route.fulfill({ status: 404, json: {} });
       });
       const page = await context.newPage(); page.on('pageerror', e => errors.push(e.message));
