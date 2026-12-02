@@ -1331,7 +1331,7 @@ export default function FineplayJobsPage() {
           <span style={{ fontSize: 12, color: 'var(--muted, #999)', width: 40 }}>영상{(tag.videoIdx ?? 0) + 1}</span>
         ) : null}
         <span title="이미 만든 클립 — 여기서는 바꿀 수 없습니다" style={{ fontSize: 12 }}>🔒</span>
-        <span style={{ ...badgeStyle, background: tag.team === 'home' ? 'var(--accent, #3b82f6)' : '#7c3aed' }}>
+        <span style={{ ...badgeStyle, background: tag.team === 'home' ? 'var(--accent, #3b82f6)' : '#2158E8' }}>
           {tag.team === 'home' ? '홈' : '어웨이'}
         </span>
         <span style={{ ...badgeStyle, border: '1px solid var(--border-ghost, #2c2c32)' }}>{tag.goal ? '골' : '장면'}</span>
@@ -2805,7 +2805,7 @@ export default function FineplayJobsPage() {
                       <button
                         style={{
                           ...smallBtn,
-                          background: tag.team === 'home' ? 'var(--accent, #3b82f6)' : '#7c3aed',
+                          background: tag.team === 'home' ? 'var(--accent, #3b82f6)' : '#2158E8',
                           borderColor: 'transparent',
                         }}
                         title="클릭하면 홈/어웨이 전환"
