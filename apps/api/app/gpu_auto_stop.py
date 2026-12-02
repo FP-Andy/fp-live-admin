@@ -916,4 +916,5 @@ def notice_payload(db: Session, now: datetime, settings: Settings) -> dict[str, 
         "startAfterStop": bool(state.start_pending_reason) if phase == "stopping" else False,
         "stoppedAt": iso(state.last_stop_requested_at or state.last_manual_stop_at),
         "checkSeconds": settings.check_seconds,
+        "screenPaths": list(settings.screen_paths),
     }

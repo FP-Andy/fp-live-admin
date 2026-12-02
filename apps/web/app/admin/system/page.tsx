@@ -87,7 +87,16 @@ type ServerStatus = {
 
 type GpuAutoStop = {
   enabled: boolean;
+  auto_start?: boolean;
   idle_minutes: number;
+  grace_minutes?: number;
+  next_check_at?: string | null;
+  busy_reasons?: string | null;
+  warned_at?: string | null;
+  stop_in_seconds?: number | null;
+  start_pending_reason?: string | null;
+  last_start_requested_at?: string | null;
+  last_manual_stop_at?: string | null;
   slack_configured: boolean;
   skip_today: boolean;
   skip_by?: string | null;
@@ -104,6 +113,15 @@ type GpuAutoStop = {
 const GPU_AUTO_STOP_DECISIONS: Record<string, string> = {
   busy: 'GPU 작업 진행 중',
   idle_waiting: '작업 없음 · 기다리는 중',
+  warned: '끄기 예고 보냄',
+  warning: '끄기 예고 중',
+  warn_cancelled: '예고 취소 · 다시 셈',
+  min_on_hold: '켠 직후라 유지',
+  started: '자동으로 켬',
+  start_pending: '켜기 요청 보냄',
+  start_failed: '켜기 요청 실패 · 다음 확인 때 다시 시도',
+  start_after_stop: '끄는 중 · 꺼지면 다시 켬',
+  manual_hold: '손으로 끈 직후 · 자동 켜기 잠시 멈춤',
   skipped_today: '오늘은 자동 종료 안 함',
   not_running: 'GPU 꺼짐',
   stopped: '자동으로 끔',
@@ -298,6 +316,23 @@ export default function SystemPage() {
       setActionMessage(skip ? '오늘은 GPU를 자동으로 끄지 않습니다. 내일 0시(KST)에 다시 켜집니다.' : 'GPU 자동 종료를 다시 켰습니다.');
     } catch (actionError) {
       setError(errorMessage(actionError, '자동 종료 설정을 바꾸지 못했습니다.'));
+    } finally {
+      setSubmittingAction('');
+    }
+  };
+
+  const keepGpuOn = async () => {
+    if (submittingAction) return;
+    setSubmittingAction('gpu-keep');
+    setActionMessage('');
+    setError('');
+    try {
+      const response = await apiFetch('/gpu-notice/keep-using', { method: 'POST', body: '{}' });
+      if (!response.ok) throw await errorFromResponse(response, '계속 사용 요청을 보내지 못했습니다.');
+      await load();
+      setActionMessage('끄기 예고를 취소했습니다. 지금부터 다시 셉니다.');
+    } catch (actionError) {
+      setError(errorMessage(actionError, '계속 사용 요청을 보내지 못했습니다.'));
     } finally {
       setSubmittingAction('');
     }
@@ -541,9 +576,9 @@ export default function SystemPage() {
               return (
                 <div className="grid" style={{ gap: 6 }}>
                   <div>
-                    <strong>자동 종료</strong>{' '}
+                    <strong>자동 켜고 끄기</strong>{' '}
                     {autoStop.enabled
-                      ? `켜짐 · GPU 작업이 ${autoStop.idle_minutes}분 동안 없으면 끕니다`
+                      ? `켜짐 · ${autoStop.idle_minutes}분 동안 안 쓰면 예고 후 ${autoStop.grace_minutes ?? 0}분 뒤 끕니다${autoStop.auto_start ? ' · 작업이 들어오거나 코트사이드 화면을 열면 켭니다' : ''}`
                       : '꺼짐 (서버 설정 GPU_AUTO_STOP_ENABLED)'}
                   </div>
                   {autoStop.enabled ? (
@@ -551,10 +586,20 @@ export default function SystemPage() {
                       <div className="muted">
                         상태: {GPU_AUTO_STOP_DECISIONS[autoStop.last_decision || ''] || autoStop.last_decision || '-'}
                         {autoStop.idle_for_minutes != null ? ` · 작업 없이 ${Math.floor(autoStop.idle_for_minutes)}분` : ''}
-                        {' '}· 마지막 확인 {formatKst(autoStop.last_checked_at)}
+                        {' '}· 마지막 확인 {formatKst(autoStop.last_checked_at)} · 다음 확인 {formatKst(autoStop.next_check_at)}
                       </div>
+                      {autoStop.busy_reasons ? <div className="muted">사용 중: {autoStop.busy_reasons}</div> : null}
+                      {autoStop.start_pending_reason ? <div className="muted">꺼지면 다시 켭니다 — 이유: {autoStop.start_pending_reason}</div> : null}
+                      {autoStop.warned_at ? (
+                        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <strong>끄기 예고 · {Math.ceil((autoStop.stop_in_seconds ?? 0) / 60)}분 안에 끕니다</strong>
+                          <button type="button" className="btn-primary" onClick={() => void keepGpuOn()} disabled={Boolean(submittingAction)}>
+                            {submittingAction === 'gpu-keep' ? '보내는 중…' : '계속 사용'}
+                          </button>
+                        </div>
+                      ) : null}
                       <div className="muted">
-                        마지막 GPU 작업 {formatKst(autoStop.last_activity_at)} · 마지막 자동 종료 {formatKst(autoStop.last_stop_requested_at)}
+                        마지막 사용 {formatKst(autoStop.last_activity_at)} · 마지막 자동 종료 {formatKst(autoStop.last_stop_requested_at)} · 마지막 켜기 {formatKst(autoStop.last_start_requested_at)}
                       </div>
                       {autoStop.last_error ? <div className="muted">확인 필요: {autoStop.last_error}</div> : null}
                       <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>

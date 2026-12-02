@@ -1,0 +1,10 @@
+/* GPU 자동 끄기 안내창 — gpu-notice.mjs 가 혼자 열린 코트사이드 화면에서만 불러온다. */
+.gpu-notice-backdrop{position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;background:rgba(12,14,20,.45);padding:16px}
+.gpu-notice-backdrop[data-kind=starting]{background:transparent;pointer-events:none;align-items:flex-start;justify-content:flex-end}
+.gpu-notice{box-sizing:border-box;width:min(420px,100%);background:#fff;color:#1b1f27;border-radius:10px;padding:20px 22px;box-shadow:0 18px 48px rgba(0,0,0,.25);font:14px/1.6 Pretendard,"Apple SD Gothic Neo",system-ui,sans-serif;pointer-events:auto}
+.gpu-notice strong{display:block;font-size:15px;margin-bottom:6px}
+.gpu-notice p{margin:0;font-variant-numeric:tabular-nums}
+.gpu-notice-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+.gpu-notice-actions:empty{display:none}
+.gpu-notice-actions button{border:0;border-radius:6px;padding:9px 16px;font:inherit;font-weight:600;cursor:pointer;background:#f34d0b;color:#fff}
+[data-console-theme=dark] .gpu-notice{background:#1d2129;color:#eef0f4}

@@ -70,6 +70,8 @@
 !apps/web/public/kbl-grayzone/frame-pairing.mjs
 !apps/web/public/kbl-grayzone/geometry.mjs
 !apps/web/public/kbl-grayzone/gpu-control.mjs
+!apps/web/public/kbl-grayzone/gpu-notice.css
+!apps/web/public/kbl-grayzone/gpu-notice.mjs
 !apps/web/public/kbl-grayzone/ground-position.mjs
 !apps/web/public/kbl-grayzone/human.mjs
 !apps/web/public/kbl-grayzone/icon.svg
