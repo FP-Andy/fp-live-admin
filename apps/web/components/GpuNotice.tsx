@@ -12,6 +12,8 @@ type NoticeView = {
   text: string;
   keep: (() => Promise<void>) | null;
   dismiss: (() => void) | null;
+  /** 끄는 중·켜는 중 진행 막대(예상 시간 기준). */
+  progress?: { percent: number; remainingSeconds: number; label: string } | null;
 };
 
 type NoticeModule = {
@@ -79,6 +81,21 @@ export default function GpuNotice() {
     >
       <h3>{title}</h3>
       <div className="confirm-dialog-message"><p style={{ fontVariantNumeric: 'tabular-nums' }}>{view.text}</p></div>
+      {view.progress ? (
+        <div style={{ marginTop: 12 }}>
+          <div
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={view.progress.percent}
+            aria-label={view.kind === 'starting' ? 'GPU 켜는 중' : 'GPU 끄는 중'}
+            style={{ height: 8, borderRadius: 4, background: 'var(--border-ghost, #2c2c32)', overflow: 'hidden' }}
+          >
+            <div style={{ width: `${view.progress.percent}%`, height: '100%', background: 'var(--accent, #f34d0b)', transition: 'width 1s linear' }} />
+          </div>
+          <div className="muted" style={{ marginTop: 6, fontSize: 12, fontVariantNumeric: 'tabular-nums' }}>{view.progress.label}</div>
+        </div>
+      ) : null}
       {keep || dismiss ? (
         <div className="confirm-dialog-actions">
           {keep ? (

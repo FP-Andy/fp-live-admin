@@ -16,10 +16,26 @@ const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 export const GPU_NOTICE_TEXT = {
   warning: (minutes, clock) => `${minutes}분 동안 사용이 없어 ${clock} 뒤 GPU를 끕니다.`,
-  stopping: 'GPU 정리 중입니다. 작업을 넣으면 정리가 끝난 뒤 자동으로 켜고 이어갑니다(최대 약 7분).',
-  stopped: 'GPU를 껐습니다. 작업하면 다시 켜집니다(약 20초).',
-  starting: 'GPU를 켜는 중입니다(약 20초).',
+  // 끄는 중에는 GPU 에 작업을 보낼 수 없다 — 코트사이드 작업은 실패로 남고 '이어받기'로 다시 돈다.
+  stopping: 'GPU를 끄는 중입니다. 다 꺼지면 자동으로 다시 켭니다. 그 사이 넣은 코트사이드 작업은 다시 켜진 뒤 \'이어받기\'를 눌러 주세요.',
+  stopped: 'GPU를 껐습니다. 작업하면 다시 켜집니다(약 1분).',
+  starting: 'GPU를 켜는 중입니다. 다 켜진 뒤 작업을 넣어 주세요.',
 };
+
+/** 진행 막대 — 서버가 준 시작 시각·예상 시간으로 1초마다 계산한다. 예상을 넘으면 99%에서 멈춘다. */
+export function phaseProgress(status, statusAt, nowMs = Date.now()) {
+  if (!status || !status.phaseStartedAt || !status.expectedSeconds) return null;
+  const started = Date.parse(status.phaseStartedAt);
+  const serverNow = Date.parse(status.serverNow || '');
+  if (!Number.isFinite(started)) return null;
+  // 브라우저 시계가 틀려도 되게 서버 기준 경과 시간에 받은 뒤 흐른 시간을 더한다.
+  const elapsed = Math.max(0, ((Number.isFinite(serverNow) ? serverNow : statusAt) - started) / 1000 + (nowMs - statusAt) / 1000);
+  const expected = status.expectedSeconds;
+  const percent = Math.min(99, Math.floor((elapsed / expected) * 100));
+  const remaining = Math.max(0, Math.ceil(expected - elapsed));
+  const label = remaining > 0 ? `${percent}% · 약 ${formatClock(remaining)} 남음` : `${percent}% · 예상보다 오래 걸리고 있습니다`;
+  return { percent, remainingSeconds: remaining, label };
+}
 
 export function formatClock(seconds) {
   const value = Math.max(0, Math.floor(seconds));
@@ -108,7 +124,7 @@ export function startGpuNotice(options) {
     if (phase === 'stopping') {
       seenWarningOrStopping = true;
       if (dismissedStopAt === status.stoppedAt) { render(null); return; }
-      render({ kind: 'stopping', text: GPU_NOTICE_TEXT.stopping, keep: null,
+      render({ kind: 'stopping', text: GPU_NOTICE_TEXT.stopping, keep: null, progress: phaseProgress(status, statusAt),
         dismiss: () => { dismissedStopAt = status.stoppedAt; render(null); } });
       return;
     }
@@ -119,7 +135,8 @@ export function startGpuNotice(options) {
       return;
     }
     if (phase === 'starting') {
-      render({ kind: 'starting', text: GPU_NOTICE_TEXT.starting, keep: null, dismiss: null });
+      render({ kind: 'starting', text: GPU_NOTICE_TEXT.starting, keep: null, dismiss: null,
+        progress: phaseProgress(status, statusAt) });
       return;
     }
     render(null);
@@ -139,7 +156,7 @@ export function startGpuNotice(options) {
     pollTimer = setTimeout(poll, delay);
   }
 
-  tickTimer = setInterval(() => { if (status?.phase === 'warning') draw(); }, 1000);
+  tickTimer = setInterval(() => { if (['warning', 'stopping', 'starting'].includes(status?.phase)) draw(); }, 1000);
   timers.push(setInterval(heartbeat, HEARTBEAT_MS));
   void heartbeat();
   void poll();
@@ -171,11 +188,20 @@ function domRenderer() {
       box = document.createElement('div');
       box.className = 'gpu-notice-backdrop';
       box.innerHTML = '<div class="gpu-notice" role="alertdialog" aria-modal="true" aria-labelledby="gpuNoticeTitle">'
-        + '<strong id="gpuNoticeTitle">GPU 안내</strong><p></p><div class="gpu-notice-actions"></div></div>';
+        + '<strong id="gpuNoticeTitle">GPU 안내</strong><p></p>'
+        + '<div class="gpu-notice-progress" hidden><div class="gpu-notice-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><span></span></div><small></small></div>'
+        + '<div class="gpu-notice-actions"></div></div>';
       document.body.append(box);
     }
     box.dataset.kind = view.kind;
     box.querySelector('p').textContent = view.text;
+    const progress = box.querySelector('.gpu-notice-progress');
+    progress.hidden = !view.progress;
+    if (view.progress) {
+      progress.querySelector('.gpu-notice-bar').setAttribute('aria-valuenow', String(view.progress.percent));
+      progress.querySelector('span').style.width = `${view.progress.percent}%`;
+      progress.querySelector('small').textContent = view.progress.label;
+    }
     const actions = box.querySelector('.gpu-notice-actions');
     const want = view.keep ? 'keep' : view.dismiss ? 'ok' : '';
     if (actions.dataset.want !== want) {

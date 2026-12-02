@@ -882,6 +882,11 @@ def record_screen_activity(db: Session, now: datetime, settings: Settings, user_
     return row
 
 
+# 화면 진행 막대용 예상 시간(초). 끄기는 11-20 실측 약 6분 30초, 켜기는 부팅 약 22초 + 상태 확인 주기(1분).
+STOP_EXPECTED_SECONDS = _int("GPU_STOP_EXPECTED_SECONDS", 390, 30)
+START_EXPECTED_SECONDS = _int("GPU_START_EXPECTED_SECONDS", 75, 10)
+
+
 def notice_payload(db: Session, now: datetime, settings: Settings) -> dict[str, Any]:
     """로그인한 사람이면 누구나 보는 좁은 상태. 인스턴스 정보·오류 원문은 넣지 않는다."""
     state = db.get(GpuAutoStopState, STATE_ID)
@@ -907,9 +912,22 @@ def notice_payload(db: Session, now: datetime, settings: Settings) -> dict[str, 
     def iso(value: datetime | None) -> str | None:
         return value.isoformat() + "Z" if value else None
 
+    # 끄는 중·켜는 중 진행 막대: 시작 시각과 예상 시간만 준다(퍼센트는 화면이 1초마다 계산).
+    phase_started = None
+    expected = None
+    if phase == "stopping":
+        phase_started = state.last_stop_requested_at or state.last_manual_stop_at
+        expected = STOP_EXPECTED_SECONDS
+    elif phase == "starting":
+        phase_started = state.last_start_requested_at
+        expected = START_EXPECTED_SECONDS
+
     return {
         "enabled": True,
         "phase": phase,
+        "phaseStartedAt": iso(phase_started),
+        "expectedSeconds": expected,
+        "serverNow": iso(now),
         "stopInSeconds": stop_in,
         "idleMinutes": settings.idle_minutes,
         "graceMinutes": settings.grace_minutes,

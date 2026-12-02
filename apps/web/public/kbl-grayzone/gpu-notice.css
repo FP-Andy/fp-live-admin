@@ -4,6 +4,13 @@
 .gpu-notice{box-sizing:border-box;width:min(420px,100%);background:#fff;color:#1b1f27;border-radius:10px;padding:20px 22px;box-shadow:0 18px 48px rgba(0,0,0,.25);font:14px/1.6 Pretendard,"Apple SD Gothic Neo",system-ui,sans-serif;pointer-events:auto}
 .gpu-notice strong{display:block;font-size:15px;margin-bottom:6px}
 .gpu-notice p{margin:0;font-variant-numeric:tabular-nums}
+.gpu-notice-progress{margin-top:14px}
+.gpu-notice-progress[hidden]{display:none}
+.gpu-notice-bar{height:8px;border-radius:4px;background:#e6e8ee;overflow:hidden}
+.gpu-notice-bar span{display:block;height:100%;width:0;background:#f34d0b;transition:width 1s linear}
+.gpu-notice-progress small{display:block;margin-top:6px;color:#5b6270;font-variant-numeric:tabular-nums}
+[data-console-theme=dark] .gpu-notice-bar{background:#333844}
+[data-console-theme=dark] .gpu-notice-progress small{color:#a9afbb}
 .gpu-notice-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
 .gpu-notice-actions:empty{display:none}
 .gpu-notice-actions button{border:0;border-radius:6px;padding:9px 16px;font:inherit;font-weight:600;cursor:pointer;background:#f34d0b;color:#fff}

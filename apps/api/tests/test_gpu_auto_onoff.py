@@ -233,6 +233,31 @@ class WarnStopTests(Base):
         self.assertTrue(self.tick(35).stopped)
         self.assertEqual(self.fake.count("stop"), 1)
 
+    def test_progress_fields_for_stopping_and_starting(self):
+        self.every(0, 30)
+        self.assertTrue(self.tick(35).stopped)
+        with fixture.SessionLocal() as db:
+            payload = gas.notice_payload(db, self.at(37), self.settings)
+        self.assertEqual(payload["phase"], "stopping")
+        self.assertEqual(payload["expectedSeconds"], gas.STOP_EXPECTED_SECONDS)
+        self.assertEqual(payload["phaseStartedAt"], self.at(35).isoformat() + "Z")
+        self.assertEqual(payload["serverNow"], self.at(37).isoformat() + "Z")
+        with fixture.SessionLocal() as db:
+            gas.note_manual_start(db, self.at(50))
+            state = db.get(gas.GpuAutoStopState, gas.STATE_ID)
+            state.last_state = "pending"
+            db.commit()
+            payload = gas.notice_payload(db, self.at(50), self.settings)
+        self.assertEqual(payload["phase"], "starting")
+        self.assertEqual(payload["expectedSeconds"], gas.START_EXPECTED_SECONDS)
+        self.assertEqual(payload["phaseStartedAt"], self.at(50).isoformat() + "Z")
+        with fixture.SessionLocal() as db:
+            state = db.get(gas.GpuAutoStopState, gas.STATE_ID)
+            state.last_state = "running"
+            db.commit()
+            payload = gas.notice_payload(db, self.at(52), self.settings)
+        self.assertIsNone(payload["expectedSeconds"])  # 평소엔 막대 없음
+
     def test_min_on_after_start(self):
         self.settings = gas.Settings(**{**self.settings.__dict__, "idle_minutes": 10})
         self.fake.state = "stopped"
