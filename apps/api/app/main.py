@@ -35,6 +35,7 @@ from PIL import Image
 from .lineup_pdf import parse_lineup_pdf
 from .highlight_render_queue import HighlightRenderTask
 from . import gpu_auto_stop
+from . import gpu_notice, gpu_slack
 from .scene_motion_queue import SceneMotionTask, enqueue as enqueue_scene_motion, find_task as find_scene_motion_task
 from .manual_highlight_log import router as manual_highlight_log_router
 from .competition_queue import (
@@ -217,6 +218,8 @@ from . import futsal_substitution_redetection  # register private review evidenc
 from . import futsal_recovery_jobs  # persistent, bounded RF-DETR jobs
 app.include_router(analysis_snapshots_router)
 app.include_router(agent_fla_router)  # /api/agent/fla/** — 직원 에이전트 토큰 전용(이사68)
+app.include_router(gpu_notice.router)  # GPU 자동 끄기 화면 안내(로그인 사용자용 좁은 API)
+app.include_router(gpu_slack.router)  # GPU 끄기 예고 DM 의 [계속 사용] 버튼(슬랙 서명 필수)
 app.include_router(xfp_validation_router)  # xFP 검증 조회 — 콘솔 REST(관리자) + MCP(읽기 전용 토큰), T6
 
 origins = [v.strip() for v in os.getenv("CORS_ORIGINS", "*").split(",") if v.strip()]
@@ -1792,8 +1795,9 @@ def _gpu_auto_stop_tick(settings: gpu_auto_stop.Settings) -> None:
             settings=settings,
             control=_highlight_worker_control_request,
             notify=gpu_auto_stop.slack_notifier(settings.slack_webhook_url),
+            direct=gpu_slack.make_direct_notifier(),
         )
-        if result.error or result.stopped:
+        if result.error or result.stopped or result.started:
             print(f"gpu auto-stop: {result.decision} {result.error or ''}".rstrip())
     finally:
         db.close()
@@ -1849,6 +1853,7 @@ async def startup() -> None:
     global worker_task, system_monitor_task, schedule_slack_task, broadcast_asset_task, competition_send_worker, gpu_auto_stop_task
     Base.metadata.create_all(bind=engine)
     _ensure_runtime_schema()
+    gpu_auto_stop.ensure_schema(engine)  # gpu_auto_stop_state 새 컬럼(모두 NULL 허용)
     ensure_highlight_runtime_dirs()
     db = SessionLocal()
     try:
@@ -7884,10 +7889,12 @@ def stop_highlight_worker(confirm_live_action: bool = Query(default=False), db: 
         .filter(HighlightJob.status.in_(["queued", "processing"]))
         .count()
     )
-    if active_jobs and not confirm_live_action:
+    # 자동 종료와 같은 판정(FHL·방송 그래픽·FPA·코트사이드 T4 작업)으로 진행 중인 일을 찾는다.
+    blockers = gpu_auto_stop.manual_stop_blockers(db, datetime.utcnow(), gpu_auto_stop.Settings.from_env())
+    if (active_jobs or blockers) and not confirm_live_action:
         raise HTTPException(
             status_code=409,
-            detail=f"Highlight worker stop blocked while {active_jobs} queued or processing jobs exist. Retry with explicit confirmation.",
+            detail=f"GPU 작업이 진행 중입니다({', '.join(blockers) or f'FHL 작업 {active_jobs}건'}). 그래도 끄려면 확인 후 다시 요청하세요.",
         )
 
     data = _highlight_worker_control_request("stop", confirmed_live_action=confirm_live_action)
@@ -7903,6 +7910,7 @@ def stop_highlight_worker(confirm_live_action: bool = Query(default=False), db: 
             **data,
             "confirmed_live_action": confirm_live_action,
             "active_highlight_jobs": active_jobs,
+            "active_gpu_work": blockers,
         },
     )
     db.commit()

@@ -10,6 +10,7 @@ import { clearFpaDraft, FPA_DRAFT_WARNING_MESSAGE, hasFpaDraft } from './FpaDraf
 import { SportProvider, SPORTS, useSportContext, type Sport } from './SportContext';
 import {allowWorkspaceLeave} from '../lib/workspace-leave';
 import { courtsideEnabled } from '../lib/courtside-feature';
+import GpuNotice from './GpuNotice';
 
 type NavItem = {
   href: string;
@@ -631,6 +632,7 @@ export default function AdminShell({ children }: { children: React.ReactNode }) 
   return (
     <SportProvider>
       <AdminShellContent>{children}</AdminShellContent>
+      <GpuNotice />
     </SportProvider>
   );
 }

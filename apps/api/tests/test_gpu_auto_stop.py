@@ -114,7 +114,7 @@ class GpuAutoStopTests(unittest.TestCase):
         self.assertEqual(self.fake.count("stop"), 1)
         self.assertEqual(self.audits(), 1)
         self.assertEqual(len(self.notices), 1)
-        self.assertIn("자동으로 껐습니다", self.notices[0])
+        self.assertIn("GPU를 껐습니다", self.notices[0])
 
     def test_still_running_after_stop_is_not_resent_immediately(self):
         self.every(0, 60)
@@ -294,8 +294,10 @@ class GpuAutoStopTests(unittest.TestCase):
             env.pop("GPU_AUTO_STOP_IDLE_MINUTES", None)
             settings = gas.Settings.from_env()
         self.assertFalse(settings.enabled)
-        self.assertEqual(settings.idle_minutes, 60)
-        self.assertEqual(settings.check_seconds, 300)
+        # 2026-12-02 1단계: 30분 유휴 + 5분 예고, 1분마다 확인(켜기 판단 주기).
+        self.assertEqual(settings.idle_minutes, 30)
+        self.assertEqual(settings.grace_minutes, 5)
+        self.assertEqual(settings.check_seconds, 60)
 
 
 if __name__ == "__main__":

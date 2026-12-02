@@ -1,0 +1,517 @@
+"""GPU 자동 켜고 끄기 1단계(+화면 안내·슬랙 DM): 가짜 제어 Lambda + 가짜 슬랙 + 고정 시각.
+
+test_gpu_auto_stop 과 같은 방식(실제 main._highlight_worker_control_request 경유, 네트워크 차단).
+코트사이드 작업 파일은 임시 폴더에 운영과 같은 모양(transport.json)으로 만든다.
+"""
+import hashlib
+import hmac
+import json
+import multiprocessing
+import os
+import sys
+import tempfile
+import time
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest.mock import patch
+from urllib.parse import urlencode
+from uuid import uuid4
+
+import httpx
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import test_match_write_access as fixture
+from test_gpu_auto_stop import FakeLambda, REAL_CLIENT
+from app import gpu_auto_stop as gas
+from app import gpu_slack
+from app import main
+from app.models import AuditLog, BroadcastOverlayProject, CourtsideEditor, CourtsidePresence, HighlightJob, Match
+
+T0 = datetime(2026, 12, 3, 5, 0)  # 14:00 KST (낮)
+
+
+def iso(at: datetime) -> str:
+    return at.replace(tzinfo=timezone.utc).isoformat()
+
+
+class FakeSlack:
+    def __init__(self):
+        self.posts = []
+        self.replies = []
+
+    def handler(self, request):
+        url = str(request.url)
+        body = json.loads(request.content or b"{}")
+        if url.startswith(gpu_slack.SLACK_API):
+            assert request.headers.get("authorization") == "Bearer xoxb-fake"
+            self.posts.append(body)
+            return httpx.Response(200, json={"ok": True, "ts": "1.2"})
+        self.replies.append((url, body))
+        return httpx.Response(200, text="ok")
+
+
+class Base(unittest.TestCase):
+    setUpClass = classmethod(fixture.MatchWriteAccess.setUpClass.__func__)
+    tearDown = fixture.MatchWriteAccess.tearDown
+
+    def setUp(self):
+        fixture.MatchWriteAccess.setUp(self)
+        self.tmp = tempfile.TemporaryDirectory(prefix="fpc-courtside-")
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "outputs").mkdir()
+        self.fake = FakeLambda()
+        self.notices = []
+        self.dms = []
+        self.settings = gas.Settings(enabled=True, idle_minutes=30, check_seconds=60, stale_hours=12,
+                                     observation_gap_minutes=20, slack_webhook_url="", grace_minutes=5,
+                                     courtside_root=str(self.root))
+        for item in (
+            patch.object(main, "HIGHLIGHT_WORKER_CONTROL_URL", "https://fake-lambda.test/"),
+            patch.object(main, "HIGHLIGHT_WORKER_CONTROL_TOKEN", "fake-token"),
+            patch.object(main.httpx, "Client",
+                         lambda **kw: REAL_CLIENT(transport=httpx.MockTransport(self.fake.handler), **kw)),
+        ):
+            item.start()
+            self.addCleanup(item.stop)
+
+    # ── 도우미 ──
+    def at(self, minute):
+        return T0 + timedelta(minutes=minute)
+
+    def tick(self, minute, direct=None):
+        with fixture.SessionLocal() as db:
+            return gas.run_tick(db, now=self.at(minute), settings=self.settings,
+                                control=main._highlight_worker_control_request,
+                                fpa_queue=lambda: None, notify=self.notices.append, direct=direct)
+
+    def every(self, start, end, step=1, direct=None):
+        return [self.tick(m, direct) for m in range(start, end + 1, step)]
+
+    def transport(self, name, state, minute, folder="kbl-pose-frames"):
+        path = self.root / "outputs" / folder / name
+        path.mkdir(parents=True, exist_ok=True)
+        stamp = iso(self.at(minute))
+        (path / "transport.json").write_text(json.dumps({
+            "schema": "kbl-gpu-transport/v2", "state": state, "jobId": name,
+            "createdAt": stamp, "dispatchedAt": stamp, "lastSeenAt": stamp}))
+        return path
+
+    def screen(self, minute, surface="courtside", path="/kbl-grayzone/fpc-match.html", user="owner", match=None):
+        with fixture.SessionLocal() as db:
+            gas.record_screen_activity(db, self.at(minute), self.settings, user, surface=surface, path=path,
+                                       match_id=match, last_input_ms=self.at(minute).replace(tzinfo=timezone.utc).timestamp() * 1000)
+            db.commit()
+
+    def presence(self, minute, user="owner", match=None):
+        with fixture.SessionLocal() as db:
+            db.merge(CourtsidePresence(match_id=match or self.mid, user_id=user, stage="frame", event_id=None,
+                                       updated_at=self.at(minute)))
+            db.commit()
+
+    def state(self):
+        with fixture.SessionLocal() as db:
+            return db.get(gas.GpuAutoStopState, gas.STATE_ID)
+
+    def audits(self, action):
+        with fixture.SessionLocal() as db:
+            return db.query(AuditLog).filter_by(action=action).count()
+
+
+class CourtsideWorkTests(Base):
+    def test_courtside_transport_running_keeps_gpu_on(self):
+        # T4 작업이 40분 동안 폴링 중(lastSeenAt 갱신) — 사람 조작 없어도 안 끈다.
+        for minute in range(0, 41):
+            self.transport("job1", "running", minute)
+            result = self.tick(minute)
+        self.assertEqual(result.decision, "busy")
+        self.assertEqual(self.fake.count("stop"), 0)
+        # 작업이 끝나면 그때부터 30분을 센다.
+        self.transport("job1", "complete", 40)
+        self.every(41, 69)
+        self.assertEqual(self.fake.count("stop"), 0)
+        self.assertEqual(self.tick(70).decision, "warned")
+        self.assertTrue(self.tick(75).stopped)
+
+    def test_interrupted_and_abandoned_transports_do_not_keep_gpu_on(self):
+        self.transport("cut", "interrupted", 0)
+        self.transport("old", "running", -11)       # lastSeenAt 11분 멈춤 → 버려짐
+        self.transport("prep", "preparing", -31, folder="kbl-cases/case1/gpu-jobs")  # 업로드 30분 넘게 멈춤
+        result = self.tick(0)
+        self.assertEqual(result.decision, "idle_waiting")
+        self.assertEqual(result.work["courtside_abandoned"], 2)
+        self.every(1, 29)
+        self.assertEqual(self.tick(30).decision, "warned")
+        self.assertTrue(self.tick(35).stopped)
+
+    def test_preparing_upload_counts_for_30_minutes(self):
+        self.transport("prep", "preparing", 0, folder="kbl-cases/case1/gpu-jobs")
+        self.assertEqual(self.tick(29).decision, "busy")
+
+    def test_held_transport_lock_keeps_gpu_on(self):
+        folder = self.transport("locked", "complete", -600)
+        lock = folder / "transport.lock"
+        lock.touch()
+        ready, release = multiprocessing.Event(), multiprocessing.Event()
+        holder = multiprocessing.Process(target=_hold_lock, args=(str(lock), ready, release))
+        holder.start()
+        self.addCleanup(holder.join, 5)
+        self.addCleanup(release.set)
+        self.assertTrue(ready.wait(5))
+        work = gas.collect_courtside_work(str(self.root), self.at(0), self.settings)
+        if sys.platform.startswith("linux"):
+            self.assertEqual(work.locked, 1)
+            self.assertTrue(work.busy)
+        release.set()
+        holder.join(5)
+        self.assertEqual(gas.collect_courtside_work(str(self.root), self.at(0), self.settings).locked, 0)
+
+
+def _hold_lock(path, ready, release):
+    import fcntl
+    with open(path, "a") as handle:
+        fcntl.lockf(handle, fcntl.LOCK_EX)
+        ready.set()
+        release.wait(10)
+
+
+class ScreenTests(Base):
+    def test_courtside_screen_activity_alone_keeps_gpu_on(self):
+        self.tick(0)
+        for minute in range(0, 60, 10):
+            self.screen(minute)
+            self.every(minute + 1, minute + 10)
+        self.assertEqual(self.fake.count("stop"), 0)
+        self.assertEqual(self.tick(79).decision, "idle_waiting")  # 마지막 조작 50분 + 30 = 80
+        self.assertEqual(self.tick(80).decision, "warned")
+
+    def test_console_activity_counts_only_on_gpu_pages(self):
+        self.screen(20, surface="console", path="/admin/futsal/match/abc")
+        self.every(0, 29)
+        self.assertEqual(self.tick(30).decision, "warned")
+        self.screen(31, surface="console", path="/admin/highlight/process")
+        self.assertEqual(self.tick(32).decision, "warn_cancelled")
+
+    def test_hidden_tab_old_value_does_not_overwrite_newer(self):
+        self.screen(20)
+        with fixture.SessionLocal() as db:
+            gas.record_screen_activity(db, self.at(25), self.settings, "owner", surface="courtside", path="/x",
+                                       match_id=None, last_input_ms=self.at(5).replace(tzinfo=timezone.utc).timestamp() * 1000)
+            db.commit()
+            row = db.get(gas.GpuScreenActivity, ("owner", "courtside"))
+            self.assertEqual(row.last_input_at, self.at(20))
+
+
+class WarnStopTests(Base):
+    def test_warning_then_activity_cancels_then_stop_once_with_two_notices(self):
+        self.every(0, 29)
+        self.assertEqual(self.tick(30).decision, "warned")
+        self.assertEqual(self.tick(32).decision, "warning")
+        self.screen(33)  # 예고 중 화면 조작
+        self.assertEqual(self.tick(34).decision, "warn_cancelled")
+        self.assertIsNone(self.state().warned_at)
+        self.every(35, 62)
+        self.assertEqual(self.tick(63).decision, "warned")
+        self.every(64, 67)
+        self.assertEqual(self.fake.count("stop"), 0)
+        self.assertTrue(self.tick(68).stopped)
+        self.every(69, 75)
+        self.assertEqual(self.fake.count("stop"), 1)
+        self.assertEqual(len(self.notices), 3)  # 예고, 예고, 꺼짐 — 꺼진 뒤 반복 없음
+        self.assertIn("5분 뒤 끕니다", self.notices[1])
+        self.assertIn("GPU를 껐습니다", self.notices[2])
+
+    def test_warning_and_clock_survive_api_restart(self):
+        self.every(0, 30)
+        # API 재시작: 프로세스 메모리 없음, 같은 DB 로 2분 공백 뒤 다시 시작.
+        with fixture.SessionLocal() as db:
+            payload = gas.notice_payload(db, self.at(32), self.settings)
+        self.assertEqual(payload["phase"], "warning")
+        self.assertEqual(payload["stopInSeconds"], 180)
+        self.assertEqual(self.tick(32).decision, "warning")
+        self.assertTrue(self.tick(35).stopped)
+        self.assertEqual(self.fake.count("stop"), 1)
+
+    def test_min_on_after_start(self):
+        self.settings = gas.Settings(**{**self.settings.__dict__, "idle_minutes": 10})
+        self.fake.state = "stopped"
+        self.presence(0)
+        self.assertTrue(self.tick(0).started)
+        self.fake.state = "running"
+        self.every(1, 14)
+        self.assertEqual(self.tick(14).decision, "min_on_hold")
+        self.assertEqual(self.tick(15).decision, "warned")
+
+    def test_keep_using_api_cancels_warning_for_any_logged_in_user(self):
+        self.every(0, 30)
+        operator = self.clients["owner"]
+        status = operator.get("/api/gpu-notice/status")
+        self.assertEqual(status.status_code, 200, status.text)
+        body = status.json()
+        self.assertNotIn("instance_id", json.dumps(body))
+        self.assertEqual(self.clients["anonymous"].get("/api/gpu-notice/status").status_code, 401)
+        self.assertEqual(self.clients["anonymous"].post("/api/gpu-notice/keep-using").status_code, 401)
+        response = operator.post("/api/gpu-notice/keep-using")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIsNone(self.state().warned_at)
+        self.assertEqual(self.audits("GPU_AUTO_STOP_KEEP_USING"), 1)
+
+    def test_activity_api_validates_input(self):
+        client = self.clients["owner"]
+        now_ms = time.time() * 1000
+        self.assertEqual(client.post("/api/gpu-notice/activity", json={"surface": "x", "lastInputAt": now_ms}).status_code, 400)
+        self.assertEqual(client.post("/api/gpu-notice/activity", json={"surface": "console", "lastInputAt": "1"}).status_code, 400)
+        self.assertEqual(self.clients["anonymous"].post("/api/gpu-notice/activity",
+                                                        json={"surface": "console", "lastInputAt": now_ms}).status_code, 401)
+        ok = client.post("/api/gpu-notice/activity", json={"surface": "courtside", "path": "/kbl-grayzone/fpc-match.html",
+                                                          "matchId": str(self.mid), "lastInputAt": now_ms + 60_000})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        with fixture.SessionLocal() as db:
+            row = db.get(gas.GpuScreenActivity, ("owner", "courtside"))
+            self.assertTrue(row.counts)
+            self.assertLessEqual(row.last_input_at, datetime.utcnow())  # 미래 시각은 지금으로 자른다
+            self.assertEqual(row.match_id, str(self.mid))
+
+
+class AutoStartTests(Base):
+    def test_presence_while_off_starts_once(self):
+        self.fake.state = "stopped"
+        self.every(0, 5)
+        self.assertEqual(self.fake.count("start"), 0)
+        self.presence(6)
+        self.assertTrue(self.tick(6).started)
+        self.fake.state = "stopped"  # Lambda 가 아직 stopped 로 답해도 겹쳐 보내지 않는다
+        self.every(7, 10)
+        self.assertEqual(self.fake.count("start"), 1)
+        self.assertIn("코트사이드 화면 접속", self.notices[-1])
+        self.assertEqual(self.audits("HIGHLIGHT_WORKER_EC2_AUTO_START"), 1)
+
+    def test_courtside_screen_and_queued_fhl_job_start(self):
+        self.fake.state = "stopped"
+        self.screen(3)
+        self.assertTrue(self.tick(3).started)
+        self.fake.state = "stopped"
+        with fixture.SessionLocal() as db:
+            db.add(HighlightJob(id=uuid4().hex, status="queued", mode="ai", created_at=self.at(20), updated_at=self.at(20)))
+            db.commit()
+        result = self.tick(20)
+        self.assertTrue(result.started)
+        self.assertEqual(result.reason, gas.REASON_GPU_WORK)
+
+    def test_console_screen_and_old_presence_do_not_start(self):
+        self.fake.state = "stopped"
+        self.presence(-10)  # 3분보다 오래된 조작
+        self.screen(0, surface="console", path="/admin/highlight")
+        self.every(0, 5)
+        self.assertEqual(self.fake.count("start"), 0)
+
+    def test_presence_during_stopping_starts_after_stop(self):
+        self.every(0, 35)
+        self.assertEqual(self.fake.count("stop"), 1)  # 이제 stopping
+        self.presence(36)
+        self.assertEqual(self.tick(36).decision, "start_after_stop")
+        self.assertEqual(self.tick(40).decision, "start_after_stop")
+        self.assertEqual(self.fake.count("start"), 0)
+        self.fake.state = "stopped"  # 약 6분 30초 뒤 완전히 꺼짐(이때 presence 는 이미 오래됨)
+        result = self.tick(43)
+        self.assertTrue(result.started)
+        self.assertEqual(self.fake.count("start"), 1)
+
+    def test_manual_stop_holds_auto_start_for_10_minutes(self):
+        response = self.clients["admin"].post("/api/admin/ec2/highlight-worker-stop")
+        self.assertEqual(response.status_code, 200, response.text)
+        with fixture.SessionLocal() as db:
+            state = db.get(gas.GpuAutoStopState, gas.STATE_ID)
+            state.last_manual_stop_at = self.at(0)
+            db.commit()
+        self.fake.state = "stopped"
+        for minute in range(1, 10):
+            self.presence(minute)
+            self.assertEqual(self.tick(minute).decision, "manual_hold")
+        self.assertEqual(self.fake.count("start"), 0)
+        self.presence(10)
+        self.assertTrue(self.tick(10).started)
+
+
+class ManualStopGuardTests(Base):
+    def stop(self, confirm=False):
+        with patch.dict(os.environ, {"COURTSIDE_DATA_ROOT": str(self.root)}):
+            return self.clients["admin"].post("/api/admin/ec2/highlight-worker-stop"
+                                              + ("?confirm_live_action=true" if confirm else ""))
+
+    def test_courtside_or_overlay_work_requires_confirmation(self):
+        now = datetime.utcnow()
+        path = self.root / "outputs/kbl-pose-frames/live"
+        path.mkdir(parents=True)
+        (path / "transport.json").write_text(json.dumps({"state": "running", "lastSeenAt": iso(now)}))
+        response = self.stop()
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("코트사이드 작업", response.json()["detail"])
+        self.assertEqual(self.fake.count("stop"), 0)
+        self.assertEqual(self.stop(confirm=True).status_code, 200)
+        self.assertEqual(self.fake.count("stop"), 1)
+
+        (path / "transport.json").write_text(json.dumps({"state": "interrupted", "lastSeenAt": iso(now)}))
+        with fixture.SessionLocal() as db:
+            db.add(BroadcastOverlayProject(match_id=self.mid, status="rendering", overlay_items=[], created_at=now, updated_at=now))
+            db.commit()
+        response = self.stop()
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("방송 그래픽", response.json()["detail"])
+
+    def test_no_work_stops_without_confirmation(self):
+        self.transport("cut", "interrupted", 0)
+        self.assertEqual(self.stop().status_code, 200)
+
+
+class SchemaTests(Base):
+    def test_ensure_schema_adds_new_columns_to_existing_table(self):
+        from sqlalchemy import inspect, text
+        engine = fixture.engine
+        with engine.begin() as connection:
+            connection.execute(text("DROP TABLE gpu_auto_stop_state"))
+            connection.execute(text("CREATE TABLE gpu_auto_stop_state (id VARCHAR PRIMARY KEY, last_state VARCHAR, "
+                                    "last_activity_at TIMESTAMP, running_since TIMESTAMP, last_checked_at TIMESTAMP, "
+                                    "last_stop_requested_at TIMESTAMP, fpa_unreachable_since TIMESTAMP, skip_date VARCHAR, "
+                                    "skip_by VARCHAR, last_decision TEXT, last_error TEXT, updated_at TIMESTAMP)"))
+            connection.execute(text("INSERT INTO gpu_auto_stop_state (id, last_state) VALUES ('fhl-gpu', 'stopping')"))
+        added = gas.ensure_schema(engine)
+        self.assertEqual(len(added), len(gas.NEW_COLUMNS))
+        columns = {c["name"] for c in inspect(engine).get_columns("gpu_auto_stop_state")}
+        self.assertTrue(set(gas.NEW_COLUMNS) <= columns)
+        self.assertEqual(gas.ensure_schema(engine), [])  # 두 번째는 아무것도 안 함
+        self.assertEqual(self.state().last_state, "stopping")
+
+
+class SlackTests(Base):
+    MAP = json.dumps({"owner": "<@UOWNER>", "other": "UOTHER", "admin": "<!subteam^S1>"})
+
+    def setUp(self):
+        super().setUp()
+        self.slack = FakeSlack()
+        for item in (
+            # httpx 모듈은 main 과 같은 객체라 하나의 가짜로 주소별로 나눠 받는다.
+            patch.object(gpu_slack.httpx, "Client",
+                         lambda **kw: REAL_CLIENT(transport=httpx.MockTransport(self.route), **kw)),
+            patch.dict(os.environ, {"SCHEDULE_SLACK_MENTION_MAP_JSON": self.MAP, "GPU_SLACK_BOT_TOKEN": "xoxb-fake",
+                                    "GPU_SLACK_SIGNING_SECRET": "sign-secret", "GPU_AUTO_STOP_QUIET_HOURS": "23-08"}),
+        ):
+            item.start()
+            self.addCleanup(item.stop)
+
+    def route(self, request):
+        if request.url.host == "fake-lambda.test":
+            return self.fake.handler(request)
+        return self.slack.handler(request)
+
+    def direct(self):
+        return gpu_slack.make_direct_notifier()
+
+    def test_mention_map_parsing(self):
+        settings = gpu_slack.SlackSettings.from_env()
+        self.assertEqual(settings.mention_map, {"owner": "UOWNER", "other": "UOTHER"})
+        self.assertEqual(gpu_slack.slack_user_id("<@U12|홍길동>"), "U12")
+        self.assertIsNone(gpu_slack.slack_user_id("@홍길동"))
+
+    def test_targets_editor_first_then_recent_people_then_fhl_owner(self):
+        with fixture.SessionLocal() as db:
+            db.add(CourtsideEditor(match_id=self.mid, user_id="other"))
+            db.add(HighlightJob(id=uuid4().hex, status="done", mode="ai", owner_id="admin",
+                                created_at=self.at(1), updated_at=self.at(1)))
+            db.commit()
+        self.presence(2, user="owner", match=self.mid)          # 작업자가 지정된 경기 → 작업자(other)
+        self.presence(3, user="owner", match=self.other)        # 지정 없는 경기 → 최근 활동자(owner)
+        self.tick(0)
+        with fixture.SessionLocal() as db:
+            state = db.get(gas.GpuAutoStopState, gas.STATE_ID)
+            ids = gpu_slack.target_user_ids(db, state, self.at(40))
+            slack_ids = gpu_slack.slack_targets(db, state, self.at(40), gpu_slack.SlackSettings.from_env())
+        self.assertCountEqual(ids, ["other", "owner", "admin"])
+        self.assertNotIn("owner", ids[:ids.index("other")] if ids.index("other") else [])  # 지정 경기는 작업자만
+        self.assertCountEqual(slack_ids, ["UOTHER", "UOWNER"])  # admin 은 이름표에 DM 가능한 ID 가 없음  # admin 은 이름표에 DM 가능한 ID 가 없음
+
+    def test_warn_and_stop_dm_once_each_with_button(self):
+        self.presence(1)
+        direct = self.direct()
+        self.every(0, 29, direct=direct)
+        self.assertEqual(self.tick(30, direct).decision, "warned")
+        self.assertEqual(len(self.slack.posts), 1)
+        warn = self.slack.posts[0]
+        self.assertEqual(warn["channel"], "UOWNER")
+        actions = warn["blocks"][1]["elements"]
+        self.assertEqual(actions[0]["action_id"], gpu_slack.KEEP_ACTION)
+        self.assertTrue(actions[1]["url"].endswith("/admin/system"))
+        self.every(31, 34, direct=direct)
+        self.assertTrue(self.tick(35, direct).stopped)
+        self.every(35, 40, direct=direct)
+        self.assertEqual(len(self.slack.posts), 2)
+        self.assertIn("GPU를 껐습니다", self.slack.posts[1]["text"])
+        self.assertEqual(self.slack.posts[1]["channel"], "UOWNER")
+
+    def test_quiet_hours_skip_dm_but_keep_channel(self):
+        night = datetime(2026, 12, 3, 15, 0)  # 00:00 KST
+        settings = gpu_slack.SlackSettings.from_env()
+        self.assertTrue(gpu_slack.is_quiet(night, settings))
+        self.assertFalse(gpu_slack.is_quiet(T0, settings))
+        self.assertTrue(gpu_slack.is_quiet(datetime(2026, 12, 2, 22, 59), settings))   # 07:59 KST
+        self.assertFalse(gpu_slack.is_quiet(datetime(2026, 12, 2, 23, 0), settings))   # 08:00 KST
+        with patch.object(sys.modules[__name__], "T0", night):
+            self.presence(1)
+            direct = self.direct()
+            self.every(0, 35, direct=direct)
+        self.assertEqual(self.fake.count("stop"), 1)
+        self.assertEqual(self.slack.posts, [])
+        self.assertEqual(len(self.notices), 2)  # 채널 예고·꺼짐은 그대로
+
+    def test_no_token_means_channel_only(self):
+        with patch.dict(os.environ, {"GPU_SLACK_BOT_TOKEN": ""}):
+            self.assertIsNone(gpu_slack.make_direct_notifier())
+        self.every(0, 35, direct=None)
+        self.assertEqual(self.slack.posts, [])
+        self.assertEqual(len(self.notices), 2)
+
+    def signed(self, body: bytes, timestamp=None, secret="sign-secret"):
+        timestamp = str(int(time.time()) if timestamp is None else timestamp)
+        signature = "v0=" + hmac.new(secret.encode(), b"v0:" + timestamp.encode() + b":" + body, hashlib.sha256).hexdigest()
+        return {"X-Slack-Request-Timestamp": timestamp, "X-Slack-Signature": signature,
+                "Content-Type": "application/x-www-form-urlencoded"}
+
+    def interaction(self):
+        payload = {"type": "block_actions", "user": {"id": "UOWNER", "name": "owner-slack"},
+                   "actions": [{"action_id": gpu_slack.KEEP_ACTION, "value": "keep"}],
+                   "response_url": "https://hooks.slack.com/actions/T/1/x"}
+        return urlencode({"payload": json.dumps(payload)}).encode()
+
+    def test_signature_rules(self):
+        client = self.clients["anonymous"]  # 세션 없음 — 서명만으로 판단
+        body = self.interaction()
+        self.assertEqual(client.post("/api/slack/interactions", content=body,
+                                     headers={"Content-Type": "application/x-www-form-urlencoded"}).status_code, 401)
+        self.assertEqual(client.post("/api/slack/interactions", content=body,
+                                     headers=self.signed(body, secret="wrong")).status_code, 401)
+        self.assertEqual(client.post("/api/slack/interactions", content=body,
+                                     headers=self.signed(body, timestamp=int(time.time()) - 301)).status_code, 401)
+        tampered = body.replace(b"owner-slack", b"evil")
+        headers = self.signed(body)
+        self.assertEqual(client.post("/api/slack/interactions", content=tampered, headers=headers).status_code, 401)
+        with patch.dict(os.environ, {"GPU_SLACK_SIGNING_SECRET": ""}):
+            self.assertEqual(client.post("/api/slack/interactions", content=body, headers=self.signed(body)).status_code, 401)
+        self.assertEqual(self.audits("GPU_AUTO_STOP_KEEP_USING"), 0)
+
+    def test_button_cancels_warning_and_updates_message(self):
+        self.every(0, 30)
+        self.assertIsNotNone(self.state().warned_at)
+        body = self.interaction()
+        response = self.clients["anonymous"].post("/api/slack/interactions", content=body, headers=self.signed(body))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIsNone(self.state().warned_at)
+        self.assertEqual(self.audits("GPU_AUTO_STOP_KEEP_USING"), 1)
+        self.assertEqual(len(self.slack.replies), 1)
+        url, reply = self.slack.replies[0]
+        self.assertTrue(reply["replace_original"])
+        self.assertIn("계속 사용으로 바꿨습니다(owner)", reply["text"])
+
+
+if __name__ == "__main__":
+    unittest.main()
