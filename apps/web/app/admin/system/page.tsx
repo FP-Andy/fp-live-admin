@@ -140,10 +140,19 @@ function formatKst(value?: string | null) {
 }
 
 // 오늘이면 "오후 6:21", 다른 날이면 "12. 3. 오전 9:00" — 잠시 끄기 끝나는 시각 표시용.
+// 0시 정각은 "오전 12:00"이 낮 12시로 읽히므로 "오늘 밤 12시(자정)"처럼 앞날의 밤 12시로 쓴다.
 function formatKstShort(value?: string | null) {
   if (!value) return '-';
   const date = new Date(value);
   const day = (d: Date) => d.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' });
+  const hm = date.toLocaleTimeString('en-GB', { timeZone: 'Asia/Seoul', hour: '2-digit', minute: '2-digit' });
+  if (hm === '00:00') {
+    const eve = new Date(date.getTime() - 60_000);
+    const label = day(eve) === day(new Date())
+      ? '오늘'
+      : eve.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric' });
+    return `${label} 밤 12시(자정)`;
+  }
   const time = date.toLocaleTimeString('ko-KR', { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit' });
   return day(date) === day(new Date()) ? time : `${date.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'numeric', day: 'numeric' })} ${time}`;
 }
@@ -671,7 +680,7 @@ export default function SystemPage() {
                             style={{ minWidth: 240 }}
                             aria-label="자동 종료를 끄는 사유"
                           />
-                          {[['60', '1시간'], ['180', '3시간'], ['360', '6시간'], ['midnight', '오늘 자정까지']].map(([value, label]) => (
+                          {[['60', '1시간'], ['180', '3시간'], ['360', '6시간'], ['midnight', '오늘 밤 12시(자정)까지']].map(([value, label]) => (
                             <button key={value} type="button" className="btn-secondary" onClick={() => void setGpuHold(value)} disabled={Boolean(submittingAction)}>
                               {label}
                             </button>
