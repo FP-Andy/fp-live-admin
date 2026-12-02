@@ -146,6 +146,7 @@ from .fineplay_models import parse_manifest as fineplay_parse_manifest
 from . import fineplay_scrimmage
 from . import fineplay_append
 from . import fineplay_import
+from . import fineplay_lineup_fill
 from .fineplay_plan import (
     plan_from_manifest as fineplay_plan_from_manifest,
     prepare_payload as fineplay_prepare_payload,
@@ -5827,14 +5828,7 @@ def add_fpa_fineplay_lineup_player(
     # 포지션 슬롯이 없으므로 교체 명단으로 들어간다(선발 포메이션을 흐트러뜨리지 않게). 수기 추가 표시.
     lineup.append({"jerseyNumber": jersey, "name": name, "isSubstitute": True, "manualAdded": True})
 
-    if use_manifest:
-        manifest["lineup"] = lineup
-        metadata["manifest"] = manifest
-    else:
-        link["lineup"] = lineup
-        links[side] = link
-        metadata["links"] = links
-    update_job(db, job.id, job_metadata=metadata)
+    _store_job_lineup(db, job, side, lineup, use_manifest=use_manifest)
     _audit(
         db, "FINEPLAY_LINEUP_PLAYER_ADDED", "highlight_job",
         actor=user, target_id=job.id,
@@ -5842,6 +5836,69 @@ def add_fpa_fineplay_lineup_player(
     )
     db.commit()
     return {"ok": True, "side": side, "jerseyNumber": jersey, "name": name}
+
+
+def _store_job_lineup(db: Session, job: HighlightJob, side: str, lineup: list, *, use_manifest: bool) -> None:
+    """잡 라인업을 저장한다 — claim 잡의 우리 사이드는 manifest.lineup, 그 외는 links.{side}.lineup.
+
+    명단 탭 "선수 추가"와 '팀원 N' 채우기가 같이 쓴다(_fineplay_lineup_sides 가 읽는 자리와 1:1).
+    잡 하나를 그 매치의 모든 클립이 같이 쓰므로 여기 넣으면 어느 클립·어느 작업자에게도 같게 보인다."""
+    metadata = dict(job.job_metadata or {})
+    if use_manifest:
+        manifest = dict(metadata.get("manifest") or {})
+        manifest["lineup"] = lineup
+        metadata["manifest"] = manifest
+    else:
+        links = dict(metadata.get("links") or {})
+        link = dict(links.get(side) or {})
+        link["lineup"] = lineup
+        links[side] = link
+        metadata["links"] = links
+    update_job(db, job.id, job_metadata=metadata)
+
+
+@app.post("/api/highlight/fineplay-jobs/{job_id}/lineup/fill-members")
+def fill_fineplay_lineup_members(
+    job_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_superuser),
+):
+    """신청 팀 선발이 정원(11명)보다 적으면 모자란 만큼 '팀원 1, 팀원 2 …' 를 잡 라인업에 넣는다.
+
+    신청·태깅 화면이 작업을 열 때 부른다. 이미 찼으면 아무것도 안 바꾼다(여러 번 불러도 한 번).
+    등번호는 그 팀이 안 쓰는 번호에서 고르고, 잡 매니페스트에 저장해 모든 클립·작업자에게 같게 보인다.
+    FinePlay 로 보낼 때는 playerId 가 없어 실제 회원에 붙지 않는다(등번호만 — 미매칭). fineplay_lineup_fill 참고.
+    """
+    job = db.get(HighlightJob, job_id)
+    if not job or job.mode != "fineplay":
+        raise HTTPException(status_code=404, detail="FinePlay 작업을 찾을 수 없습니다.")
+    metadata = job.job_metadata or {}
+    manifest = metadata.get("manifest") or {}
+    our_side = str((metadata.get("fpa_link") or {}).get("our_side") or "home").strip().lower()
+    # 신청 매니페스트가 없는 작업(사전 작업 등)은 신청 팀 라인업이 따로 없다.
+    if not manifest.get("team"):
+        return {"ok": True, "side": our_side, "added": [], "starters": 0, "target": 0}
+    lineup = [e for e in (manifest.get("lineup") or []) if isinstance(e, dict)]
+    formation = str(manifest.get("formation") or "").strip()
+    added = fineplay_lineup_fill.plan_member_fill(lineup, formation)
+    target = fineplay_lineup_fill.starter_target(formation)
+    starters = sum(1 for e in lineup if fineplay_lineup_fill.is_starter(e))
+    if added:
+        _store_job_lineup(db, job, our_side, lineup + added, use_manifest=True)
+        _audit(
+            db, "FINEPLAY_LINEUP_MEMBERS_FILLED", "highlight_job",
+            actor=user, target_id=job.id,
+            details={"side": our_side, "starters": starters, "target": target,
+                     "added": [{"jersey": e["jerseyNumber"], "name": e["name"]} for e in added]},
+        )
+        db.commit()
+    return {
+        "ok": True,
+        "side": our_side,
+        "starters": starters,
+        "target": target,
+        "added": [{"jerseyNumber": e["jerseyNumber"], "name": e["name"]} for e in added],
+    }
 
 
 @app.put("/api/fpa/matches/{match_id}/logs", response_model=FpaSavedLogsResponse)
