@@ -2298,7 +2298,9 @@ export default function FineplayJobsPage() {
                   style={{ fontSize: 12, color: 'var(--muted, #999)' }}
                   title="신청 라인업이 모자라 채운 선수입니다. 이 작업의 모든 클립에 같은 등번호로 보입니다. FinePlay 로 보내면 회원에 붙지 않고 등번호만 갑니다."
                 >
-                  선발 {memberFill.starters}명이라 {memberFill.added.map((p) => `${p.name}(${p.jerseyNumber}번)`).join(' · ')} 추가
+                  선발 {memberFill.starters}명이라 {memberFill.added.length > 3
+                    ? `${memberFill.added[0].name}~${memberFill.added[memberFill.added.length - 1].name.replace(/^\D+/, '')}(등번호 ${memberFill.added.map((p) => p.jerseyNumber).join('·')})`
+                    : memberFill.added.map((p) => `${p.name}(${p.jerseyNumber}번)`).join(' · ')} 추가
                 </span>
               ) : null}
               <strong style={{ fontSize: 14 }}>
