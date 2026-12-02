@@ -39,6 +39,11 @@ KEEP_ACTION = "gpu_keep_using"
 SLACK_API = "https://slack.com/api/chat.postMessage"
 SIGNATURE_MAX_AGE = 300
 
+# 코트사이드 FPC 계정 이름(영문) → 일정 이름표(SCHEDULE_SLACK_MENTION_MAP_JSON)에 있는 사람 이름.
+# 이름표는 FLA 담당자 한글 이름으로 되어 있어, 영문 계정으로 일하는 코트사이드 작업자를 못 찾던 것을 잇는다.
+# (2026-12-02 승준 확인) 바뀌면 GPU_SLACK_NAME_ALIASES_JSON 으로 통째로 덮어쓴다.
+DEFAULT_NAME_ALIASES = {"jack": "이상준", "joseph": "변승준", "andy": "이용근", "jay": "임재형", "shawn": "백승민"}
+
 
 @dataclass(frozen=True)
 class SlackSettings:
@@ -48,6 +53,8 @@ class SlackSettings:
     quiet_end: int | None
     console_url: str
     mention_map: dict
+    name_aliases: dict = None
+    fallback_ids: tuple = ()
 
     @classmethod
     def from_env(cls) -> "SlackSettings":
@@ -61,8 +68,24 @@ class SlackSettings:
             quiet_start=start,
             quiet_end=end,
             console_url=origin + "/admin/system",
-            mention_map=parse_mention_map(os.getenv("SCHEDULE_SLACK_MENTION_MAP_JSON", "")),
+            mention_map=(mention := parse_mention_map(os.getenv("SCHEDULE_SLACK_MENTION_MAP_JSON", ""))),
+            name_aliases=parse_name_aliases(os.getenv("GPU_SLACK_NAME_ALIASES_JSON", "")),
+            # 작업자를 못 찾았을 때 대신 받을 사람(이름표 이름, 쉼표로 여럿). 기본은 승준.
+            fallback_ids=tuple(dict.fromkeys(
+                mention[name] for name in (n.strip() for n in os.getenv("GPU_SLACK_FALLBACK_NAMES", "변승준").split(","))
+                if name and name in mention
+            )),
         )
+
+
+def parse_name_aliases(raw: str) -> dict:
+    """``{"jack": "이상준"}`` — 비었거나 형식이 틀리면 기본값."""
+    try:
+        parsed = json.loads(raw) if raw.strip() else None
+    except json.JSONDecodeError:
+        parsed = None
+    source = parsed if isinstance(parsed, dict) else DEFAULT_NAME_ALIASES
+    return {str(k).strip().lower(): str(v).strip() for k, v in source.items() if str(k).strip() and str(v).strip()}
 
 
 def parse_quiet_hours(value: str) -> tuple[int | None, int | None]:
@@ -148,17 +171,29 @@ def _uuid(value: str):
     return uuid.UUID(str(value))
 
 
+def resolve_slack_id(settings: SlackSettings, *names: str) -> str | None:
+    """FPC 이름(또는 계정 ID) → 슬랙 ID. 이름표에 바로 있으면 그것, 없으면 별칭(영문 계정 → 한글 이름)으로."""
+    aliases = settings.name_aliases if settings.name_aliases is not None else parse_name_aliases("")
+    for raw in names:
+        name = (raw or "").strip()
+        if not name:
+            continue
+        found = settings.mention_map.get(name) or settings.mention_map.get(aliases.get(name.lower(), ""))
+        if found:
+            return found
+    return None
+
+
 def slack_targets(db: Session, state, now: datetime, settings: SlackSettings) -> list[str]:
     ids = target_user_ids(db, state, now)
-    if not ids:
-        return []
-    names = dict(db.execute(select(User.id, User.name).where(User.id.in_(ids))).all())
+    names = dict(db.execute(select(User.id, User.name).where(User.id.in_(ids))).all()) if ids else {}
     out: list[str] = []
     for ident in ids:
-        slack_id = settings.mention_map.get((names.get(ident) or "").strip())
+        slack_id = resolve_slack_id(settings, names.get(ident) or "", ident)
         if slack_id and slack_id not in out:
             out.append(slack_id)
-    return out
+    # 아무도 못 찾았으면(이름표에 없음·FPA 작업처럼 넣은 사람 기록 없음) 대체 수신자에게.
+    return out or list(settings.fallback_ids)
 
 
 def post_message(token: str, channel: str, text: str, blocks: list | None = None) -> dict:

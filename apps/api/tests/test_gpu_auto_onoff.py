@@ -26,7 +26,7 @@ from test_gpu_auto_stop import FakeLambda, REAL_CLIENT
 from app import gpu_auto_stop as gas
 from app import gpu_slack
 from app import main
-from app.models import AuditLog, BroadcastOverlayProject, CourtsideEditor, CourtsidePresence, HighlightJob, Match
+from app.models import AuditLog, BroadcastOverlayProject, CourtsideEditor, CourtsidePresence, HighlightJob, Match, User
 
 T0 = datetime(2026, 12, 3, 5, 0)  # 14:00 KST (낮)
 
@@ -463,6 +463,39 @@ class SlackTests(Base):
         self.assertEqual(self.fake.count("stop"), 1)
         self.assertEqual(self.slack.posts, [])
         self.assertEqual(len(self.notices), 2)  # 채널 예고·꺼짐은 그대로
+
+    def test_courtside_account_aliases_and_fallback(self):
+        team = json.dumps({"이상준": "<@ULEE>", "변승준": "<@UBYUN>", "백승민": "USHAWN"})
+        with patch.dict(os.environ, {"SCHEDULE_SLACK_MENTION_MAP_JSON": team, "GPU_SLACK_NAME_ALIASES_JSON": ""}):
+            settings = gpu_slack.SlackSettings.from_env()
+            self.assertEqual(gpu_slack.resolve_slack_id(settings, "jack"), "ULEE")      # 영문 계정 → 한글 이름표
+            self.assertEqual(gpu_slack.resolve_slack_id(settings, "Shawn"), "USHAWN")
+            self.assertEqual(gpu_slack.resolve_slack_id(settings, "이상준"), "ULEE")      # 이름표에 바로 있는 이름
+            self.assertIsNone(gpu_slack.resolve_slack_id(settings, "andy"))           # 이용근은 이름표에 없음
+            self.assertEqual(settings.fallback_ids, ("UBYUN",))                       # 기본 대체 수신자 = 승준
+        with patch.dict(os.environ, {"SCHEDULE_SLACK_MENTION_MAP_JSON": team,
+                                     "GPU_SLACK_NAME_ALIASES_JSON": json.dumps({"jack": "백승민"}),
+                                     "GPU_SLACK_FALLBACK_NAMES": "이상준, 없는사람"}):
+            settings = gpu_slack.SlackSettings.from_env()
+            self.assertEqual(gpu_slack.resolve_slack_id(settings, "jack"), "USHAWN")    # env 로 통째로 덮어씀
+            self.assertIsNone(gpu_slack.resolve_slack_id(settings, "joseph"))
+            self.assertEqual(settings.fallback_ids, ("ULEE",))
+
+    def test_fallback_only_when_nobody_found(self):
+        team = json.dumps({"변승준": "<@UBYUN>", "이상준": "<@ULEE>"})
+        with fixture.SessionLocal() as db:
+            db.add(User(id="jack", name="jack", role="OPERATOR"))
+            db.commit()
+        self.tick(0)
+        with patch.dict(os.environ, {"SCHEDULE_SLACK_MENTION_MAP_JSON": team}):
+            settings = gpu_slack.SlackSettings.from_env()
+            with fixture.SessionLocal() as db:
+                state = db.get(gas.GpuAutoStopState, gas.STATE_ID)
+                self.assertEqual(gpu_slack.slack_targets(db, state, self.at(40), settings), ["UBYUN"])  # 아무도 없음 → 승준
+            self.presence(41, user="jack", match=self.other)
+            with fixture.SessionLocal() as db:
+                state = db.get(gas.GpuAutoStopState, gas.STATE_ID)
+                self.assertEqual(gpu_slack.slack_targets(db, state, self.at(42), settings), ["ULEE"])   # 찾으면 대체 안 감
 
     def test_no_token_means_channel_only(self):
         with patch.dict(os.environ, {"GPU_SLACK_BOT_TOKEN": ""}):
