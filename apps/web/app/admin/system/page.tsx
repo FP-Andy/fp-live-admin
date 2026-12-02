@@ -141,6 +141,17 @@ function formatKst(value?: string | null) {
 
 // 오늘이면 "오후 6:21", 다른 날이면 "12. 3. 오전 9:00" — 잠시 끄기 끝나는 시각 표시용.
 // 0시 정각은 "오전 12:00"이 낮 12시로 읽히므로 "오늘 밤 12시(자정)"처럼 앞날의 밤 12시로 쓴다.
+// "HH:MM"(한국 시각) → 그 시각의 UTC ISO. 이미 지난 시각이면 다음 날 같은 시각.
+function kstTimeToIso(value: string): string | null {
+  const match = /^(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return null;
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Seoul', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(new Date());
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  let at = Date.UTC(get('year'), get('month') - 1, get('day'), Number(match[1]) - 9, Number(match[2]));
+  if (at <= Date.now()) at += 24 * 60 * 60 * 1000;
+  return new Date(at).toISOString();
+}
+
 function formatKstShort(value?: string | null) {
   if (!value) return '-';
   const date = new Date(value);
@@ -248,6 +259,7 @@ export default function SystemPage() {
   const [actionMessage, setActionMessage] = useState('');
   const [submittingAction, setSubmittingAction] = useState('');
   const [holdReason, setHoldReason] = useState('');
+  const [holdTime, setHoldTime] = useState('');
   // GPU 카드 안에서만 보이는 결과·오류(페이지 전체 오류 화면으로 바꾸지 않는다).
   const [gpuNotice, setGpuNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
   useEffect(() => {
@@ -363,7 +375,16 @@ export default function SystemPage() {
     setSubmittingAction('gpu-hold');
     setGpuNotice(null);
     try {
-      const body = choice === 'midnight' ? { untilMidnight: true, reason } : choice ? { minutes: Number(choice), reason } : {};
+      let body: Record<string, unknown> = {};
+      if (choice === 'midnight') body = { untilMidnight: true, reason };
+      else if (choice === 'time') {
+        const until = kstTimeToIso(holdTime);
+        if (!until) {
+          setGpuNotice({ kind: 'error', text: '끝낼 시각을 골라 주세요.' });
+          return;
+        }
+        body = { until, reason };
+      } else if (choice) body = { minutes: Number(choice), reason };
       const response = await apiFetch('/admin/gpu-auto-stop/hold', { method: 'POST', body: JSON.stringify(body) });
       if (!response.ok) {
         throw await errorFromResponse(response, '자동 종료 설정을 바꾸지 못했습니다.');
@@ -685,6 +706,16 @@ export default function SystemPage() {
                               {label}
                             </button>
                           ))}
+                          <span className="muted">또는</span>
+                          <input
+                            type="time"
+                            value={holdTime}
+                            onChange={(event) => setHoldTime(event.target.value)}
+                            aria-label="자동 종료를 끌 끝 시각(한국 시간)"
+                          />
+                          <button type="button" className="btn-secondary" onClick={() => void setGpuHold('time')} disabled={Boolean(submittingAction) || !holdTime}>
+                            이 시각까지
+                          </button>
                         </div>
                       )}
                       {gpuNotice ? (

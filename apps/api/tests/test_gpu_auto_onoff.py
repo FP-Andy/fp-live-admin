@@ -469,6 +469,16 @@ class HoldAndWorkOnlyTests(Base):
         self.every(42, 69)
         self.assertEqual(self.tick(70).decision, "warned")
 
+    def test_hold_until_chosen_time(self):
+        now = datetime(2026, 12, 2, 6, 0)  # 15:00 KST
+        with fixture.SessionLocal() as db:
+            state = gas.set_hold(db, now, minutes=None, until_midnight=False, reason="x", actor=None,
+                                 until=datetime(2026, 12, 2, 9, 30))  # 18:30 KST
+            self.assertEqual(state.hold_until, datetime(2026, 12, 2, 9, 30))
+            for bad in (now + timedelta(minutes=5), now + timedelta(hours=12, minutes=1)):
+                with self.assertRaises(ValueError):
+                    gas.set_hold(db, now, minutes=None, until_midnight=False, reason="x", actor=None, until=bad)
+
     def test_hold_length_is_capped_and_midnight_is_kst(self):
         now = datetime(2026, 12, 2, 10, 0)  # 19:00 KST
         self.assertEqual(gas.next_kst_midnight(now), datetime(2026, 12, 2, 15, 0))

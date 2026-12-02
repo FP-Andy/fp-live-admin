@@ -34,8 +34,10 @@ function BallIcon({ sport, ring, size = 14, faded = false }: { sport: 'FOOTBALL'
     <svg width={size} height={size} viewBox="0 0 20 20" aria-hidden="true" style={{ display: 'block', opacity: faded ? 0.5 : 1 }}>
       {sport === 'BASKETBALL' ? (
         <>
-          <circle cx="10" cy="10" r="8.6" fill="#E8772E" stroke={stroke} strokeWidth="2.2" />
-          <path d="M10 1.6v16.8M1.6 10h16.8M4.2 4.2c3 2.6 3 9 0 11.6M15.8 4.2c-3 2.6-3 9 0 11.6" fill="none" stroke="#1b1b1f" strokeWidth="1.1" />
+          {/* 공이 주황이라 홈(주황) 테두리가 묻히지 않게: 팀 색 바깥 고리 + 흰 틈 + 공. */}
+          <circle cx="10" cy="10" r="9" fill="#ffffff" stroke={stroke} strokeWidth="2" />
+          <circle cx="10" cy="10" r="6.4" fill="#C2571A" />
+          <path d="M10 3.6v12.8M3.6 10h12.8M5.6 5.6c2.2 2 2.2 6.8 0 8.8M14.4 5.6c-2.2 2-2.2 6.8 0 8.8" fill="none" stroke="#1b1b1f" strokeWidth="0.9" />
         </>
       ) : (
         <>
@@ -111,14 +113,7 @@ export default function HighlightBar({
               />
             ))
           : null}
-        {duration ? (
-          <div
-            style={{
-              position: 'absolute', left: pct(Math.min(current, duration)), top: 0, bottom: 0, width: 2,
-              background: 'var(--text, #eee)',
-            }}
-          />
-        ) : null}
+
         {/* 태그 — 종류를 색으로 가른다. 색은 태그 단추·목록 뱃지가 쓰는 그 색 그대로다.
             클립이 되는 태그는 **실제로 잘릴 구간**을 옅은 띠로 함께 깐다 — 점 하나만
             찍혀 있으면 얼마나 담기는지, 앞뒤 클립과 겹치는지 보이지 않는다. */}
@@ -181,6 +176,15 @@ export default function HighlightBar({
               );
             })
           : null}
+        {/* 재생 머리 — 눈금·공 위에 그린다(아래에 깔리면 득점 눈금 위에서 사라진다). */}
+        {duration ? (
+          <div
+            style={{
+              position: 'absolute', left: pct(Math.min(current, duration)), top: -2, bottom: -2, width: 2, marginLeft: -1,
+              background: 'var(--text, #eee)', boxShadow: '0 0 0 1px rgba(0, 0, 0, 0.75)', zIndex: 2, pointerEvents: 'none',
+            }}
+          />
+        ) : null}
       </div>
       {/* 색 범례 — 색만으로는 처음 보는 사람이 뭐가 뭔지 모른다. 태그가 있을 때만 띄운다. */}
       {marks.length ? (
@@ -193,11 +197,11 @@ export default function HighlightBar({
           ))}
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <BallIcon sport={sport} size={12} />
-            골
+            {sport === 'BASKETBALL' ? '득점' : '골'}
           </span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
             <BallIcon sport={sport} size={12} faded />
-            골(점수만)
+            {sport === 'BASKETBALL' ? '득점(점수만)' : '골(점수만)'}
           </span>
           <span style={{ marginLeft: 'auto' }}>옅은 띠 = 잘릴 구간</span>
         </div>

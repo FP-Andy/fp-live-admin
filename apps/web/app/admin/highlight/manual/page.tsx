@@ -1796,6 +1796,7 @@ export default function ManualHighlightPage() {
                 { color: '#FF7400', label: '홈' },
                 { color: '#2158E8', label: '원정' },
                 { color: SECTION_TAG_KIND.color, label: '구간' },
+                { color: SUBSTITUTION_TAG_KIND.color, label: '교체' },
               ]}
             />
 
