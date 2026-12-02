@@ -116,7 +116,8 @@ export default function GpuNotice() {
   );
   // 켜는 중은 작업을 막지 않게 오른쪽 아래 작은 알림으로만 보인다(위쪽 헤더 칩을 가리지 않게).
   if (view.kind === 'starting') {
-    return <div className="gpu-notice-corner" style={{ position: 'fixed', bottom: 16, right: 16, zIndex: 1000, maxWidth: 360 }}>{card}</div>;
+    // 누를 버튼이 없는 알림이라 클릭은 아래 화면으로 통과시킨다.
+    return <div className="gpu-notice-corner" style={{ position: 'fixed', bottom: 16, right: 16, zIndex: 1000, maxWidth: 360, pointerEvents: 'none' }}>{card}</div>;
   }
   return <div className="fcm-modal-backdrop" role="presentation">{card}</div>;
 }
