@@ -130,10 +130,10 @@ services:
       GPU_AUTO_STOP_STALE_HOURS: ${GPU_AUTO_STOP_STALE_HOURS:-12}
       GPU_AUTO_STOP_SLACK_WEBHOOK_URL: ${GPU_AUTO_STOP_SLACK_WEBHOOK_URL:-}
       # 끄기 예고·꺼짐 개인 DM(app/gpu_slack.py). 비밀값은 GitHub Secrets → Sync Server Env 로만 넣는다.
-      # 비워 두면 DM 없이 채널 알림만. 밤(KST) 시간대에는 DM 을 보내지 않는다.
+      # 비워 두면 DM 없이 채널 알림만. 밤에도 보낸다 — 생략하려면 QUIET_HOURS 에 23-08 처럼.
       GPU_SLACK_BOT_TOKEN: ${GPU_SLACK_BOT_TOKEN:-}
       GPU_SLACK_SIGNING_SECRET: ${GPU_SLACK_SIGNING_SECRET:-}
-      GPU_AUTO_STOP_QUIET_HOURS: ${GPU_AUTO_STOP_QUIET_HOURS:-23-08}
+      GPU_AUTO_STOP_QUIET_HOURS: ${GPU_AUTO_STOP_QUIET_HOURS:-}
       # 직원용 FLA 에이전트 API. 끄기: .env 에 AGENT_FLA_ENABLED=0(전체, 503) 또는 AGENT_FLA_WRITE_ENABLED=0(쓰기만) 후 api 재생성.
       # 스위치 기본 1(켜짐) — 빈 값은 코드에서 "꺼짐"으로 읽히므로 기본값을 비워 두면 안 된다.
       AGENT_FLA_ENABLED: ${AGENT_FLA_ENABLED:-1}
