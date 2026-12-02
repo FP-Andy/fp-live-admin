@@ -7901,6 +7901,37 @@ def set_gpu_auto_stop_skip_today(body: dict = Body(default={}), db: Session = De
     return {"ok": True, "gpu_auto_stop": gpu_auto_stop.status_payload(db, now, gpu_auto_stop.Settings.from_env())}
 
 
+@app.post("/api/admin/gpu-auto-stop/hold")
+def set_gpu_auto_stop_hold(body: dict = Body(default={}), db: Session = Depends(get_db), user: User = Depends(_require_superuser)):
+    # "자동 종료 잠시 끄기" — 긴 GPU 작업이나 화면 검토가 이어질 때 정한 시간 동안 끄지 않는다.
+    # 시간이 지나면 저절로 풀린다(최대 12시간). minutes·untilMidnight 둘 다 없으면 바로 푼다.
+    minutes = body.get("minutes")
+    until_midnight = body.get("untilMidnight") is True
+    reason = body.get("reason") or ""
+    if minutes is not None and (isinstance(minutes, bool) or not isinstance(minutes, int) or minutes <= 0):
+        raise HTTPException(status_code=400, detail="minutes 는 양의 정수로 보내 주세요.")
+    if not isinstance(reason, str):
+        raise HTTPException(status_code=400, detail="사유는 글자로 보내 주세요.")
+    turning_on = bool(minutes) or until_midnight
+    if turning_on and not reason.strip():
+        raise HTTPException(status_code=400, detail="어떤 작업 때문에 끄는지 사유를 적어 주세요.")
+    now = datetime.utcnow()
+    state = gpu_auto_stop.set_hold(db, now, minutes=minutes, until_midnight=until_midnight, reason=reason,
+                                   actor=user.name or user.id)
+    _audit(
+        db,
+        "GPU_AUTO_STOP_HOLD",
+        "system",
+        actor=user,
+        target_id=gpu_auto_stop.STATE_ID,
+        severity="INFO",
+        details={"on": turning_on, "until": state.hold_until.isoformat() + "Z" if state.hold_until else None,
+                 "reason": state.hold_reason},
+    )
+    db.commit()
+    return {"ok": True, "gpu_auto_stop": gpu_auto_stop.status_payload(db, now, gpu_auto_stop.Settings.from_env())}
+
+
 @app.get("/api/admin/media")
 def get_admin_media(db: Session = Depends(get_db), _user: User = Depends(_require_superuser)):
     rows = db.query(Match).order_by(desc(Match.created_at)).all()

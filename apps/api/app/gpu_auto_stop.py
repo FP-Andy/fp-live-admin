@@ -145,6 +145,11 @@ class Settings:
     # 자동 켜기를 쓸지. 끄기와 같은 스위치(enabled) 아래에서만 동작한다.
     auto_start: bool = True
     courtside_root: str = ""
+    # 화면 조작만으로도 GPU 를 켜 둘지. 기본 꺼짐(12-02 승준) — 코트사이드는 거의 모든 화면이 GPU 작업을
+    # 부를 수 있어 화면 목록으로는 못 가른다. 그래서 "실제 GPU 작업" 기준으로 켜 두고, 화면 조작은
+    # 꺼져 있을 때 켜는 이유로만 쓴다. GPU 작업 없이 30분이 지나면 예고가 뜨고, 계속 쓸 사람은
+    # [계속 사용] 또는 "자동 종료 잠시 끄기"(hold)로 이어 간다.
+    screen_keeps_on: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -163,6 +168,7 @@ class Settings:
             min_on_minutes=_int("GPU_AUTO_STOP_MIN_ON_MINUTES", 15, 0),
             manual_hold_minutes=_int("GPU_AUTO_START_MANUAL_HOLD_MINUTES", 10, 0),
             auto_start=_flag("GPU_AUTO_START_ENABLED", "1"),
+            screen_keeps_on=_flag("GPU_SCREEN_KEEPS_ON", "0"),
             courtside_root=(os.getenv("COURTSIDE_DATA_ROOT", "").strip() or COURTSIDE_DEFAULT_ROOT),
             screen_paths=tuple(value.strip() for value in os.getenv("GPU_SCREEN_PATH_PREFIXES", "").split(",")
                                if value.strip()) or DEFAULT_SCREEN_PATHS,
@@ -199,6 +205,10 @@ class GpuAutoStopState(Base):
     busy_reasons: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 끄기 예고 DM 을 받은 슬랙 사용자 ID(JSON 배열). 꺼짐 DM 을 같은 사람에게 보낸다.
     dm_targets: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # "자동 종료 잠시 끄기" — 이 시각까지 끄지 않는다. 시간이 지나면 저절로 풀린다(잊어도 계속 켜지지 않게).
+    hold_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    hold_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    hold_by: Mapped[str | None] = mapped_column(String, nullable=True)
 
 
 class GpuScreenActivity(Base):
@@ -223,6 +233,9 @@ NEW_COLUMNS = {
     "start_pending_reason": "TEXT",
     "busy_reasons": "TEXT",
     "dm_targets": "TEXT",
+    "hold_until": "TIMESTAMP",
+    "hold_reason": "TEXT",
+    "hold_by": "VARCHAR",
 }
 
 
@@ -586,12 +599,15 @@ def run_tick(
     state.start_pending_reason = None
 
     work = collect_gpu_work(db, now, settings, fpa_queue, courtside)
-    for seen in (work.last_finished_at, work.screen_at):
+    for seen in (work.last_finished_at, work.screen_at if settings.screen_keeps_on else None):
         if seen and (state.last_activity_at is None or seen > state.last_activity_at):
             state.last_activity_at = min(seen, now)
     reasons = work.reasons()
-    if work.screen_at and now - work.screen_at < timedelta(minutes=settings.idle_minutes):
+    if settings.screen_keeps_on and work.screen_at and now - work.screen_at < timedelta(minutes=settings.idle_minutes):
         reasons.append("화면 사용")
+    held = hold_active(state, now)
+    if held:
+        reasons.append(f"자동 종료 잠시 끔({state.hold_reason or '사유 없음'})")
     state.busy_reasons = ", ".join(reasons) or None
 
     def cancel_warning() -> bool:
@@ -630,6 +646,10 @@ def run_tick(
     if state.skip_date == kst_date(now):
         cancel_warning()
         return finish(TickResult("skipped_today", state=gpu_state, idle_minutes=idle_min, work=work.summary()))
+
+    if held:
+        cancel_warning()
+        return finish(TickResult("held", state=gpu_state, idle_minutes=idle_min, work=work.summary()))
 
     if state.last_start_requested_at and now - state.last_start_requested_at < timedelta(minutes=settings.min_on_minutes):
         return finish(TickResult("min_on_hold", state=gpu_state, idle_minutes=idle_min, work=work.summary()))
@@ -795,6 +815,42 @@ def set_skip_today(db: Session, now: datetime, skip: bool, actor: str | None) ->
     return state
 
 
+HOLD_MAX_MINUTES = 12 * 60
+
+
+def hold_active(state: GpuAutoStopState | None, now: datetime) -> bool:
+    return bool(state and state.hold_until and now < state.hold_until)
+
+
+def next_kst_midnight(now: datetime) -> datetime:
+    """UTC naive now → 다음 한국 0시(UTC naive)."""
+    kst = now + KST_OFFSET
+    return datetime(kst.year, kst.month, kst.day) + timedelta(days=1) - KST_OFFSET
+
+
+def set_hold(db: Session, now: datetime, *, minutes: int | None, until_midnight: bool, reason: str,
+             actor: str | None) -> GpuAutoStopState:
+    """자동 종료를 정해진 시간 동안 끈다. minutes 와 until_midnight 둘 다 없으면 푼다. 최대 12시간."""
+    state = load_state(db)
+    if until_midnight:
+        until = min(next_kst_midnight(now), now + timedelta(minutes=HOLD_MAX_MINUTES))
+    elif minutes:
+        until = now + timedelta(minutes=max(10, min(HOLD_MAX_MINUTES, int(minutes))))
+    else:
+        until = None
+    state.hold_until = until
+    state.hold_reason = ((reason or "").strip()[:200] or None) if until else None
+    state.hold_by = actor if until else None
+    if until:
+        state.warned_at = None
+        state.dm_targets = None
+    else:
+        # 풀 때는 지금부터 유휴를 다시 센다 — 풀자마자 예고가 뜨지 않게.
+        state.last_activity_at = now
+    state.updated_at = now
+    return state
+
+
 def status_payload(db: Session, now: datetime, settings: Settings) -> dict[str, Any]:
     state = db.get(GpuAutoStopState, STATE_ID)
 
@@ -818,6 +874,10 @@ def status_payload(db: Session, now: datetime, settings: Settings) -> dict[str, 
         "slack_configured": bool(settings.slack_webhook_url),
         "skip_today": bool(state and state.skip_date == kst_date(now)),
         "skip_by": state.skip_by if state and state.skip_date == kst_date(now) else None,
+        "hold_until": iso(state.hold_until) if hold_active(state, now) else None,
+        "hold_reason": state.hold_reason if hold_active(state, now) else None,
+        "hold_by": state.hold_by if hold_active(state, now) else None,
+        "screen_keeps_on": settings.screen_keeps_on,
         "last_state": state.last_state if state else None,
         "last_checked_at": iso(state.last_checked_at) if state else None,
         "next_check_at": iso(next_check),
@@ -935,4 +995,6 @@ def notice_payload(db: Session, now: datetime, settings: Settings) -> dict[str, 
         "stoppedAt": iso(state.last_stop_requested_at or state.last_manual_stop_at),
         "checkSeconds": settings.check_seconds,
         "screenPaths": list(settings.screen_paths),
+        "screenKeepsOn": settings.screen_keeps_on,
+        "holdUntil": iso(state.hold_until) if hold_active(state, now) else None,
     }

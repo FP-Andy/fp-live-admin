@@ -100,6 +100,9 @@ type GpuAutoStop = {
   slack_configured: boolean;
   skip_today: boolean;
   skip_by?: string | null;
+  hold_until?: string | null;
+  hold_reason?: string | null;
+  hold_by?: string | null;
   last_state?: string | null;
   last_checked_at?: string | null;
   last_activity_at?: string | null;
@@ -123,6 +126,7 @@ const GPU_AUTO_STOP_DECISIONS: Record<string, string> = {
   start_after_stop: '끄는 중 · 꺼지면 다시 켬',
   manual_hold: '손으로 끈 직후 · 자동 켜기 잠시 멈춤',
   skipped_today: '오늘은 자동 종료 안 함',
+  held: '자동 종료 잠시 끔',
   not_running: 'GPU 꺼짐',
   stopped: '자동으로 끔',
   stop_pending: '종료 요청 보냄',
@@ -225,6 +229,7 @@ export default function SystemPage() {
   const [error, setError] = useState('');
   const [actionMessage, setActionMessage] = useState('');
   const [submittingAction, setSubmittingAction] = useState('');
+  const [holdReason, setHoldReason] = useState('');
 
   const load = async () => {
     const [user, info] = await Promise.all([
@@ -314,6 +319,33 @@ export default function SystemPage() {
       }
       await load();
       setActionMessage(skip ? '오늘은 GPU를 자동으로 끄지 않습니다. 내일 0시(KST)에 다시 켜집니다.' : 'GPU 자동 종료를 다시 켰습니다.');
+    } catch (actionError) {
+      setError(errorMessage(actionError, '자동 종료 설정을 바꾸지 못했습니다.'));
+    } finally {
+      setSubmittingAction('');
+    }
+  };
+
+  // "자동 종료 잠시 끄기" — 정한 시간이 지나면 저절로 풀린다(끄고 잊어도 GPU 가 계속 켜져 있지 않게).
+  const setGpuHold = async (choice: string | null) => {
+    if (submittingAction) return;
+    const reason = holdReason.trim();
+    if (choice && !reason) {
+      setError('어떤 작업 때문에 끄는지 사유를 적어 주세요.');
+      return;
+    }
+    setSubmittingAction('gpu-hold');
+    setActionMessage('');
+    setError('');
+    try {
+      const body = choice === 'midnight' ? { untilMidnight: true, reason } : choice ? { minutes: Number(choice), reason } : {};
+      const response = await apiFetch('/admin/gpu-auto-stop/hold', { method: 'POST', body: JSON.stringify(body) });
+      if (!response.ok) {
+        throw await errorFromResponse(response, '자동 종료 설정을 바꾸지 못했습니다.');
+      }
+      await load();
+      if (choice) setHoldReason('');
+      setActionMessage(choice ? '정한 시간 동안 GPU를 자동으로 끄지 않습니다. 시간이 지나면 저절로 풀립니다.' : 'GPU 자동 종료를 다시 켰습니다.');
     } catch (actionError) {
       setError(errorMessage(actionError, '자동 종료 설정을 바꾸지 못했습니다.'));
     } finally {
@@ -602,15 +634,44 @@ export default function SystemPage() {
                         마지막 사용 {formatKst(autoStop.last_activity_at)} · 마지막 자동 종료 {formatKst(autoStop.last_stop_requested_at)} · 마지막 켜기 {formatKst(autoStop.last_start_requested_at)}
                       </div>
                       {autoStop.last_error ? <div className="muted">확인 필요: {autoStop.last_error}</div> : null}
-                      <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                        <input
-                          type="checkbox"
-                          checked={autoStop.skip_today}
-                          disabled={Boolean(submittingAction)}
-                          onChange={(event) => void setGpuAutoStopSkip(event.target.checked)}
-                        />
-                        오늘 자동 종료 안 함{autoStop.skip_today && autoStop.skip_by ? ` (${autoStop.skip_by})` : ''}
-                      </label>
+                      {autoStop.hold_until ? (
+                        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <strong>자동 종료 꺼짐 · {formatKst(autoStop.hold_until)}까지</strong>
+                          <span className="muted">{autoStop.hold_reason || '사유 없음'}{autoStop.hold_by ? ` · ${autoStop.hold_by}` : ''}</span>
+                          <button type="button" className="btn-secondary" onClick={() => void setGpuHold(null)} disabled={Boolean(submittingAction)}>
+                            {submittingAction === 'gpu-hold' ? '보내는 중…' : '지금 다시 켜기'}
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <span>자동 종료 잠시 끄기</span>
+                          <input
+                            type="text"
+                            value={holdReason}
+                            maxLength={200}
+                            placeholder="사유 (예: KBL 080 자세 일괄 작업)"
+                            onChange={(event) => setHoldReason(event.target.value)}
+                            style={{ minWidth: 240 }}
+                            aria-label="자동 종료를 끄는 사유"
+                          />
+                          {[['60', '1시간'], ['180', '3시간'], ['360', '6시간'], ['midnight', '오늘 자정까지']].map(([value, label]) => (
+                            <button key={value} type="button" className="btn-secondary" onClick={() => void setGpuHold(value)} disabled={Boolean(submittingAction)}>
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {autoStop.skip_today ? (
+                        <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                          <input
+                            type="checkbox"
+                            checked
+                            disabled={Boolean(submittingAction)}
+                            onChange={() => void setGpuAutoStopSkip(false)}
+                          />
+                          오늘 자동 종료 안 함{autoStop.skip_by ? ` (${autoStop.skip_by})` : ''} — 풀려면 체크 해제
+                        </label>
+                      ) : null}
                     </>
                   ) : null}
                 </div>
