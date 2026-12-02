@@ -5,6 +5,7 @@ import { createHighlightLog, readHighlightLog, logBlob, MAX_LOG_BYTES } from '..
 import { parseManualWork, storeManualWork, type SavedWork, type Tag, type TagKind, type CardSettings } from '../../../../lib/manual-draft';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import HighlightSubTabs from '../HighlightSubTabs';
+import HighlightBar from '../HighlightBar';
 import {
   BOARD_ASPECT, DEFAULT_SCOREBOARD, DEFAULT_WATERMARK, LOGO_SIZE_RANGE, MARK_RATIO, MARK_SRC,
   OverlayPlacer, POS_PRESETS, ScoreboardPreview, boardPlacement, markPlacement, readLogoDataUrl,
@@ -856,7 +857,8 @@ export default function ManualHighlightPage() {
     if (!sources.length) return;
     // 다른 데로 옮기면 태그 미리보기는 취소한다 — 그 구간을 벗어나기 때문.
     previewEndRef.current = null;
-    setPreviewTagId(null);
+    // '보고 있는 클립' 표시(previewTagId)는 여기서 지우지 않는다 — 재생 머리가 그 구간을
+    // 벗어날 때 onTimeUpdate 가 푼다(FHL 0.20.0 viewingTagId 와 같다).
     const { index, local } = locate(Math.max(0, Math.min(duration, t)));
     if (index !== activeIndex) {
       // 다른 원본이면 src 가 바뀐 뒤에야 옮길 수 있다. 재생 중이었으면 이어서 재생한다.
@@ -1738,6 +1740,17 @@ export default function ManualHighlightPage() {
                   previewEndRef.current = null;
                   v.pause();
                 }
+                // '보고 있는 클립' 표시는 재생 머리가 그 구간을 **벗어날 때** 푼다.
+                // 끝에서 멈춘 자리는 아직 구간 안이라 표시가 남는다 — 방금 무엇을 봤는지
+                // 알 수 있어야 한다.
+                if (previewTagId) {
+                  const seen = tags.find((t) => t.id === previewTagId);
+                  if (!seen) setPreviewTagId(null);
+                  else {
+                    const [s0, e0] = clipRange(seen);
+                    if (at < s0 - 0.25 || at > e0 + 0.25) setPreviewTagId(null);
+                  }
+                }
               }}
               onEnded={() => {
                 // 태그 미리보기 중이면 그 클립까지만 보여주고 멈춘다.
@@ -1756,70 +1769,34 @@ export default function ManualHighlightPage() {
               controls
             />
 
-            {/* 타임라인 — 찍은 지점을 한눈에 보고 클릭해서 이동 */}
-            <div
-              style={{
-                position: 'relative',
-                height: 26,
-                marginTop: 10,
-                background: 'var(--border-ghost, #2c2c32)',
-                borderRadius: 4,
-                cursor: 'pointer',
-              }}
-              onClick={(e) => {
-                if (!duration) return;
-                const rect = e.currentTarget.getBoundingClientRect();
-                seekTo(((e.clientX - rect.left) / rect.width) * duration);
-              }}
-            >
-              {/* 원본 경계 — 어디서 다음 영상으로 넘어가는지 눈에 보이게 */}
-              {duration && sources.length > 1
-                ? offsets.slice(1).map((off, i) => (
-                    <div
-                      key={`boundary-${i}`}
-                      title={`${i + 2}번째 영상 시작 (${fmt(off)})`}
-                      style={{
-                        position: 'absolute',
-                        left: `${(off / duration) * 100}%`,
-                        top: 0,
-                        bottom: 0,
-                        width: 1,
-                        background: 'var(--muted, #999)',
-                      }}
-                    />
-                  ))
-                : null}
-              {duration ? (
-                <div
-                  style={{
-                    position: 'absolute',
-                    left: `${(current / duration) * 100}%`,
-                    top: 0,
-                    bottom: 0,
-                    width: 2,
-                    background: 'var(--text, #eee)',
-                  }}
-                />
-              ) : null}
-              {duration
-                ? tags.map((tag) => (
-                    <div
-                      key={tag.id}
-                      title={fmt(tag.t)}
-                      style={{
-                        position: 'absolute',
-                        left: `${(tag.t / duration) * 100}%`,
-                        top: 3,
-                        bottom: 3,
-                        width: 3,
-                        marginLeft: -1,
-                        background: 'var(--accent, #3b82f6)',
-                        borderRadius: 2,
-                      }}
-                    />
-                  ))
-                : null}
-            </div>
+            {/* 하이라이트 바 — FHL 0.20.0 과 같은 모양(공용 컴포넌트). 홈·원정·구간을 색으로,
+                골은 굵은 눈금+동그라미로, 클립이 되는 태그는 잘릴 구간을 옅은 띠로 보인다. */}
+            <HighlightBar
+              duration={duration}
+              current={current}
+              onSeek={(t) => seekTo(t)}
+              viewingId={previewTagId}
+              boundaries={sources.length > 1
+                ? offsets.slice(1).map((off, i) => ({ at: off, title: `${i + 2}번째 영상 시작 (${fmt(off)})` }))
+                : []}
+              marks={tags.map((tag) => {
+                const spec = tag.kind ? KIND_BY_KEY.get(tag.kind) : undefined;
+                return {
+                  id: tag.id,
+                  t: tag.t,
+                  // 종류 없는 일반 태그는 FHL 처럼 홈 색으로 그린다.
+                  color: spec?.color ?? '#2F6FED',
+                  label: spec?.label ?? '일반',
+                  goal: !!spec?.goal,
+                  clip: makesClip(tag.kind) ? clipRange(tag) : null,
+                };
+              })}
+              legend={[
+                { color: '#2F6FED', label: '홈' },
+                { color: '#E8452F', label: '원정' },
+                { color: SECTION_TAG_KIND.color, label: '구간' },
+              ]}
+            />
 
             <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
               <button style={btn} onClick={togglePlay}>{playing ? '⏸ 정지' : '▶ 재생'}</button>

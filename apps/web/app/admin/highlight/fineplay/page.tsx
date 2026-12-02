@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import HighlightSubTabs from '../HighlightSubTabs';
+import HighlightBar from '../HighlightBar';
 import { ImportQueuePanel, ManifestRefreshDialog } from './ImportQueuePanel';
 import { API_BASE, apiJson } from '../../../../lib/api';
 import { errorDetail, errorFromBody, errorFromResponse, errorMessage, foldRaw, FpcError, jobErrorMessage, responseMessage, warnRaw } from '../../../../lib/error-messages';
@@ -2579,6 +2580,17 @@ export default function FineplayJobsPage() {
                 onTimeUpdate={(e) => {
                   const v = e.currentTarget;
                   setCurrent(v.currentTime);
+                  // '보고 있는 클립' 표시는 재생 머리가 그 구간을 ±0.25초 넘어 벗어나면 푼다
+                  // (끝에서 멈춘 뒤 다시 재생해 계속 흘러가는 경우). 스크럽은 onSeeking 이 푼다.
+                  if (previewTagId) {
+                    const seen = tags.find((t) => t.id === previewTagId);
+                    if (!seen || (seen.videoIdx ?? 0) !== activeVideoIdx) {
+                      if (!seen) setPreviewTagId(null);
+                    } else {
+                      const r = clipRangeOf(seen);
+                      if (v.currentTime < r.start - 0.25 || v.currentTime > r.end + 0.25) setPreviewTagId(null);
+                    }
+                  }
                   // 클립 미리보기 중이면 끝시간에서 멈춘다
                   const stop = stopAtRef.current;
                   if (stop !== null && v.currentTime >= stop) {
@@ -2607,7 +2619,34 @@ export default function FineplayJobsPage() {
                 onPlay={() => setPlaying(true)}
                 onPause={() => setPlaying(false)}
               />
-              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 10 }}>
+              {/* 하이라이트 바 — 수동 태깅·FHL 0.20.0 과 같은 모양(공용 컴포넌트).
+                  영상마다 타임라인이 0부터라 **지금 틀고 있는 영상의 태그만** 그린다.
+                  클립 추가 모드의 이미 만든 클립도 잠긴 태그(같은 영상 좌표)라 함께 보인다. */}
+              <HighlightBar
+                duration={duration}
+                current={current}
+                onSeek={(t) => seekTo(t)}
+                viewingId={previewTagId}
+                marks={tags
+                  .filter((tag) => (tag.videoIdx ?? 0) === activeVideoIdx)
+                  .map((tag) => {
+                    const r = clipRangeOf(tag);
+                    const side = tag.team === 'away' ? '원정' : '홈';
+                    return {
+                      id: tag.id,
+                      t: tag.t,
+                      color: tag.team === 'away' ? '#E8452F' : '#2F6FED',
+                      label: tag.scoreOnly ? `${side} 골(점수만)` : tag.goal ? `${side} 골` : `${side} 장면`,
+                      goal: !!(tag.goal || tag.scoreOnly),
+                      clip: tag.scoreOnly ? null : [r.start, r.end] as [number, number],
+                    };
+                  })}
+                legend={[
+                  { color: '#2F6FED', label: '홈' },
+                  { color: '#E8452F', label: '원정' },
+                ]}
+              />
+              <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
                 <button style={btn} onClick={togglePlay}>{playing ? '⏸ 정지' : '▶ 재생'}</button>
                 <label style={{ fontSize: 12, color: 'var(--muted, #999)', display: 'flex', alignItems: 'center', gap: 6 }}>
                   배속
