@@ -98,16 +98,21 @@ def measured_pc(event):
     return (None, delta) if isinstance(delta, (int, float)) and not isinstance(delta, bool) and -2 <= delta <= 2 else (None, None)
 
 
-def regional_press_pc(event):
-    """Read measured PC for the region of a Press event, without assigning it to a player."""
+def _verified_regional_press_pc(event):
     tags = event.get("pc_min_tags")
     value = event.get("press_pc_delta")
     if (event["event_type"] == "Press" and event.get("outcome") != "failure"
             and event.get("press_pc_region_verified") is True and event.get("pc_state") == "independent_frames"
             and event.get("pc_event_aligned") is True and type(tags) is int and tags >= 3
-            and positive(value) and value <= 2):
+            and type(value) in (int, float) and -2 <= value <= 2):
         return value
     return None
+
+
+def regional_press_pc(event):
+    """Read positive measured PC for a Press region, without assigning it to a player."""
+    value = _verified_regional_press_pc(event)
+    return value if positive(value) else None
 
 
 def opponent_epv_loss(event):
@@ -147,7 +152,7 @@ def attack_transition(event):
     return own_epv, DEFENSE_RETENTION.get(kind, DEFENSE_RETENTION_DEFAULT), "loose_ball_prior"
 
 
-def derive_actions(event, by_id):
+def derive_actions(event, by_id, *, nonpositive_models=None):
     """Produce at most one action per effect on an event, using observed evidence only."""
     event_type, outcome = event["event_type"], event.get("outcome")
     tags = (event.get("provenance") or {}).get("tags") or ()
@@ -171,20 +176,23 @@ def derive_actions(event, by_id):
         axis_context.add("press_escape")
 
     def emit(effect, basis, raw, *, evidence=None, link=None, denied_gain=None):
-        if positive(raw):
-            context = axis_context
-            if event_type == "Press" and effect == "S" and event.get("press_pc_region_verified") is True:
-                context = axis_context - {"front_press"}
-            actions.append({
-                "match_id": event["match_id"], "event_id": event["event_id"],
-                "code": f"{effect}-{KEYS.get(event_type, event_type.upper())}",
-                "basis": basis, "raw": raw, "outcome": outcome,
-                "evidence": evidence or basis, "linked_event_id": link and link["event_id"],
-                "legacy_score": event.get("legacy_score"), "xg": event.get("xg"),
-                "axis_context": sorted(context),
-                **({"chance_tag": True} if basis in CHANCE_BASES else {}),
-                **({DENIED_PROGRESSION: denied_gain} if denied_gain is not None else {}),
-            })
+        if not positive(raw):
+            if nonpositive_models is not None and type(raw) in (int, float) and (raw == 0 or positive(-raw)):
+                nonpositive_models.add(MODEL[basis])
+            return
+        context = axis_context
+        if event_type == "Press" and effect == "S" and event.get("press_pc_region_verified") is True:
+            context = axis_context - {"front_press"}
+        actions.append({
+            "match_id": event["match_id"], "event_id": event["event_id"],
+            "code": f"{effect}-{KEYS.get(event_type, event_type.upper())}",
+            "basis": basis, "raw": raw, "outcome": outcome,
+            "evidence": evidence or basis, "linked_event_id": link and link["event_id"],
+            "legacy_score": event.get("legacy_score"), "xg": event.get("xg"),
+            "axis_context": sorted(context),
+            **({"chance_tag": True} if basis in CHANCE_BASES else {}),
+            **({DENIED_PROGRESSION: denied_gain} if denied_gain is not None else {}),
+        })
 
     def emit_defensive_epv(basis, raw):
         denied = event.get(DENIED_PROGRESSION)
@@ -267,9 +275,10 @@ def derive_actions(event, by_id):
     if event_type in {"Catching", "Punching"}:
         emit_defensive_epv("claim_epv", event.get("claim_epv"))
 
-    if (regional_pc := regional_press_pc(event)) is not None and not failure:
+    regional_pc = _verified_regional_press_pc(event)
+    if regional_pc is not None and not failure:
         emit("S", "pc", regional_pc, evidence="press_region_control")
-    elif event_type in RECOVERY | LOOSE_SUPPORT and event.get("pc_same_point") is True and not failure:
+    if not positive(regional_pc) and event_type in RECOVERY | LOOSE_SUPPORT and event.get("pc_same_point") is True and not failure:
         evidence = "direct_control" if possession == "actor_controlled" else "opponent_control_reduced"
         if event_type not in LOOSE_SUPPORT:
             emit("S", "pc", pc_delta, evidence=evidence)

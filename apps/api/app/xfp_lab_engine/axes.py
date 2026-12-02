@@ -15,6 +15,8 @@ CATALOG_PATH = Path(__file__).with_name("xfp-v2-axis-catalog.json")
 POSITIONS = ("FW", "MF", "DF", "GK")
 FLOOR = 50
 CEILING = 100
+FIXED_TOTAL_WEIGHT = "fixed-total-weight"
+OBSERVED_WEIGHT = "observed-weight"
 SUPPORT = {"recovery_support", "space_created"}
 RELATED_GATES = {"controlled_play", "unconfirmed_own_buildup", "unconfirmed_gk_short_buildup"}
 
@@ -97,7 +99,7 @@ def _passes_related_gate(effect, gate, long_distance):
     return gate == "unconfirmed_own_buildup" and "own_buildup" not in context
 
 
-def _axis_result(axis, events, catalog):
+def _axis_result(axis, events, catalog, aggregation):
     weights = axis["core"] | axis["major"] | axis.get("position_evidence", {})
     general_codes = set(axis["general"])
     related_weights = axis.get("related", {})
@@ -177,8 +179,12 @@ def _axis_result(axis, events, catalog):
         elif strongest_general:
             general_by_clip[clip] += strongest_general / (CEILING - FLOOR)
 
-    coverage = sum(weights[code] for code in direct_by_code) / 100
-    direct_score = FLOOR + sum(mean(gains) * weights[code] / 100 for code, gains in direct_by_code.items())
+    observed_weight = sum(weights[code] for code in direct_by_code)
+    coverage = observed_weight / 100
+    weighted_gains = [mean(gains) * weights[code] for code, gains in direct_by_code.items()]
+    fixed_total_direct_score = FLOOR + sum(gain / 100 for gain in weighted_gains)
+    direct_score = (FLOOR + sum(weighted_gains) / observed_weight
+                    if aggregation == OBSERVED_WEIGHT and 0 < observed_weight < 100 else fixed_total_direct_score)
     carry_pc_bonus = sum(bonus * weights[code] / (100 * len(direct_by_code[code]))
                          for code, bonus in carry_pc_bonus_by_code.items())
     support_lift = min(catalog["indirectCap"], sum(support_by_result.values()))
@@ -196,7 +202,8 @@ def _axis_result(axis, events, catalog):
     return {
         "axis_id": axis["id"], "name": axis["name"],
         "score": round(min(CEILING, direct_score + support_lift + related_lift + general_lift + carry_pc_bonus), 2),
-        "direct_score": round(direct_score, 2), "direct_evidence": direct_count, "direct_coverage": coverage,
+        "direct_score": round(direct_score, 2), "fixed_total_direct_score": round(fixed_total_direct_score, 2),
+        "direct_evidence": direct_count, "direct_coverage": coverage,
         **({"carry_pc_bonus": round(carry_pc_bonus, 2)} if carry_axis else {}),
         "support_evidence": support_count, "support_lift": round(support_lift, 2), "general_lift": round(general_lift, 2),
         "related_events": related_count, "related_clips": len(related_by_clip), "related_lift": round(related_lift, 2),
@@ -213,10 +220,13 @@ def observed_display_score(base):
     return max(FLOOR + 1, floor(base + 0.5))
 
 
-def calculate_radar(position, effects, catalog, *, calibration=None, display_confidence=False):
+def calculate_radar(position, effects, catalog, *, calibration=None, display_confidence=False,
+                    aggregation=FIXED_TOTAL_WEIGHT):
     """Return six axis values for one position and one mapped player."""
     if position not in POSITIONS:
         raise ValueError(f"Unknown position group {position!r}")
+    if aggregation not in (FIXED_TOTAL_WEIGHT, OBSERVED_WEIGHT):
+        raise ValueError(f"Unknown axis aggregation {aggregation!r}")
     actors = {effect["actor_id"] for effect in effects if effect.get("actor_id") is not None}
     if len(actors) > 1:
         raise ValueError("Provide effects for one player at a time")
@@ -225,7 +235,7 @@ def calculate_radar(position, effects, catalog, *, calibration=None, display_con
     }
     events = _group_observations(effects, known_codes)
     axes = sorted((axis for axis in catalog["axes"] if axis["position"] == position), key=lambda axis: axis["id"])
-    results = [_axis_result(axis, events, catalog) for axis in axes]
+    results = [_axis_result(axis, events, catalog, aggregation) for axis in axes]
     if calibration is not None:
         for row in results:
             score, status = calibration.evaluate(row["axis_id"], row["score"], row["direct_evidence"], row["direct_coverage"])

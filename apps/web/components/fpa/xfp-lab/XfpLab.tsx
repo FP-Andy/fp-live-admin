@@ -397,6 +397,11 @@ function XfpLabWorkspace() {
           {' · '}액션 분포에만 포함된 이벤트 {displayCount(pinned.data.summary.eventOnlyCount)}건
         </p>}
         {tab === 'axis' && <p className="field-help">축 기준점 {catalog.benchmark.mean}점 · 직접 관측 {catalog.benchmark.minEvents}건 · 가중치 관측 범위 {Math.round(catalog.benchmark.minCoverage * 100)}%</p>}
+        {tab === 'axis' && replay?.baseline.axisAggregation === 'fixed-total-weight' &&
+          replay.candidate.axisAggregation === 'observed-weight' && <p className="field-help">
+            정본은 전체 가중치를 기준으로 합산합니다. 개선본은 직접 관측된 가중치로 나눠 점수를 계산합니다.
+            {replay.candidate.axisEvidenceVersion === 'event-local-v1' && ' 개선본은 이벤트에서 확인된 수비·압박·골키퍼 근거도 반영합니다.'}
+          </p>}
         {(replay?.diagnostics ?? pinned.data.snapshot?.diagnostics) && <details className={styles.diagnostics}>
           <summary>데이터 근거와 누락</summary>
           <pre>{JSON.stringify(replay?.diagnostics ?? pinned.data.snapshot?.diagnostics, null, 2)}</pre>

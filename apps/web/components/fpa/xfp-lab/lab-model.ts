@@ -165,6 +165,8 @@ export type LabEvidenceGroup = {
 export type LabVariant = {
   events: LabReplayEvent[]; profiles: LabProfile[]; benchmark?: Record<string, LabBenchmarkReadiness>;
   eventCount?: number; profileCount?: number; distributions?: LabDistributions;
+  axisAggregation?: 'fixed-total-weight' | 'observed-weight';
+  axisEvidenceVersion?: 'legacy' | 'event-local-v1';
   evidenceCoverage?: {
     byPosition: Record<string, LabEvidenceGroup>;
     byEventType: Record<string, LabEvidenceGroup>;

@@ -6,7 +6,7 @@ from collections import defaultdict
 from .actions import SHOT_OUTCOMES, event_key, positive, raw_to_percentile, score_at_rank
 from ..xfp_score import shot_placement_quality
 from .model_math import shot_preview_score
-from .axes import CEILING, calculate_radar, observed_display_score
+from .axes import CEILING, FIXED_TOTAL_WEIGHT, calculate_radar, observed_display_score
 
 
 CARRIES = {"Dribble", "Breakthrough"}
@@ -90,7 +90,8 @@ def _fpc_shot(effect, event, config, *, ordered):
     return {**effect, "effect_score": round(score)} if score is not None else effect
 
 
-def replay_fw1(effects, events, actor_id, catalog, config, *, goal_reference=None, use_ordered_shots=False):
+def replay_fw1(effects, events, actor_id, catalog, config, *, goal_reference=None, use_ordered_shots=False,
+               aggregation=FIXED_TOTAL_WEIGHT):
     """Compare FW1 for one player with the same tagged shots and the same evidence rules."""
     effects = [effect for effect in effects if effect.get("actor_id") == actor_id]
     by_event = {event_key(event): event for event in events}
@@ -119,7 +120,7 @@ def replay_fw1(effects, events, actor_id, catalog, config, *, goal_reference=Non
                 candidate_effects.append({**effect, "effect_score": score})
         elif event_key(effect) not in credited:
             candidate_effects.append(effect)
-    result = calculate_radar("FW", candidate_effects, catalog)[0]
+    result = calculate_radar("FW", candidate_effects, catalog, aggregation=aggregation)[0]
     setup = min(MAX_PREPARATION, sum(by_clip.values()), catalog["generalCap"] - result["general_lift"])
     generic = result["general_lift"]
     if baseline["general_lift"] > generic + setup:

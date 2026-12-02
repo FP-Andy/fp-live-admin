@@ -23,6 +23,13 @@ from .fpa import (
     _press_region_pitch_control,
     _reception_chance_xg,
 )
+from .xfp_lab_axis_evidence import (
+    PRESS_RECOVERIES,
+    PRESS_TRACKED_EVENTS,
+    location_context,
+    pressure_closers,
+    pressure_opponent_epv_drop,
+)
 from .xfp_lab_engine.distributions import DENSITY_STEP, score_density
 
 log = logging.getLogger(__name__)
@@ -258,7 +265,9 @@ def _original_geometry(row, scene, index, coordinates):
     half = str(row.get("Half") or "").strip() or parsed.get("half")
     if (row.get("Half") and parsed.get("half") and str(row["Half"]) != parsed["half"]) or half not in {"1H", "2H", "ET1", "ET2"}:
         half = None
-    end = _point(row.get("EndX"), row.get("EndY")) or parsed.get("end")
+    row_end, logged_end = _point(row.get("EndX"), row.get("EndY")), parsed.get("end")
+    end_conflict = bool(row_end and logged_end and dist(row_end, logged_end) > .025)
+    end = row_end or logged_end
     arrows = [a for a in _records(coordinates.get("passArrows")) if a.get("side") == "before" and a.get("rowIndex") == index]
     if len(arrows) == 1 and start is not None:
         a = arrows[0]
@@ -276,7 +285,7 @@ def _original_geometry(row, scene, index, coordinates):
     return {"start_xy": start, "end_xy": end, "attack_direction": direction, "half": half,
             "direction_source": "fpa_row" if direction and raw_direction else "bound_fpa_log" if direction else None,
             "original_time": _number(validation._parse_time(row.get("Time") or parsed.get("time")), 0, 86400),
-            "receiver_jersey": receiver, "logged_dual_state": parsed.get("dual")}
+            "receiver_jersey": receiver, "logged_dual_state": parsed.get("dual"), "axis_end_conflict": end_conflict}
 
 
 def _frame(dots, team):
@@ -297,27 +306,64 @@ def _frame(dots, team):
 
 def _event_frames(author_row, scene, logged_dual, team):
     """Bind a recorded pair to the exact event, preserving conflicts and older scene-only tags."""
-    frames = tuple(_frame(scene.get(name), team) for name in ("beforeDots", "afterDots"))
-    pairs = []
+    scene_pair = tuple(scene.get(name) for name in ("beforeDots", "afterDots"))
+    frames = tuple(_frame(dots, team) for dots in scene_pair)
+    pairs, tagged_pairs = [], []
     for value in (author_row.get("DualState"), logged_dual):
         if not value:
             continue
         state = _mapping(value if isinstance(value, dict) else _decode_dual_pitch_state(value))
         if state.get("schema") != "fpa_dual_pitch_state.v0.2" or _side(state.get("actor_team")) != team:
-            return frames, "invalid_event_dual_state"
-        pairs.append(tuple(_frame(state.get(name), team) for name in ("before", "after")))
+            return frames, "invalid_event_dual_state", ()
+        pair = tuple(state.get(name) for name in ("before", "after"))
+        tagged_pairs.append(pair)
+        pairs.append(tuple(_frame(dots, team) for dots in pair))
     if pairs:
         event_frames = pairs[0]
         if any(pair != event_frames for pair in pairs) or any(
             scene_frame and event_frame and scene_frame != event_frame
             for scene_frame, event_frame in zip(frames, event_frames)
         ):
-            return frames, "conflicting_dual_frames"
+            return frames, "conflicting_dual_frames", ()
         if all(event_frames):
-            return event_frames, "event_dual_state"
+            return event_frames, "event_dual_state", (*tagged_pairs, scene_pair)
     if str(author_row.get("PcEventAligned") or "").lower() == "true":
-        return frames, "event_alignment_marker"
-    return frames, "scene_frames"
+        return frames, "event_alignment_marker", (scene_pair,)
+    return frames, "scene_frames", ()
+
+
+def _numbered_team_positions(dots, team):
+    ids, locations = Counter(), Counter()
+    candidates = []
+    for dot in _records(dots):
+        if dot.get("ghost"):
+            continue
+        dot_id = str(dot.get("id") or "").strip()
+        if dot_id:
+            ids[dot_id] += 1
+        if _point_team_side(dot, team) != team:
+            continue
+        xy = _point(dot.get("meter_x"), dot.get("meter_y"))
+        if xy is not None:
+            xy = tuple(round(value, 2) for value in xy)
+            locations[xy] += 1
+        if jersey := validation._norm_jersey(dot.get("number")):
+            candidates.append((jersey, xy, dot_id, dot.get("needs_check") or dot.get("needsCheck")))
+
+    observed = defaultdict(list)
+    for jersey, xy, dot_id, uncertain in candidates:
+        ambiguous = locations[xy] != 1 or ids[dot_id] > 1
+        observed[jersey].append(None if uncertain or ambiguous else xy)
+    return observed
+
+
+def _verified_team_positions(tagged_pairs, frame_index, team):
+    numbered = [_numbered_team_positions(pair[frame_index], team) for pair in tagged_pairs]
+    if not numbered:
+        return {}
+    return {jersey: row[0] for jersey, row in numbered[0].items()
+            if len(row) == 1 and row[0] is not None
+            and all(not alternative or alternative.get(jersey) == row for alternative in numbered[1:])}
 
 
 def _tags(row):
@@ -405,10 +451,11 @@ def _event_links(collected, rows):
             continue
         coordinates = _mapping(dual.get("coordinates"))
         geometry = _original_geometry(details, scene, row_index - 1, coordinates)
-        frames, frame_source = _event_frames(details, scene, geometry.pop("logged_dual_state"), _side(row.get("teamSide")))
+        frames, frame_source, tagged_pairs = _event_frames(details, scene, geometry.pop("logged_dual_state"),
+                                                          _side(row.get("teamSide")))
         if all(frames):
             frame_rows[(row["clipId"], frames)].add((scene_index, row_index))
-        result[row["rowKey"]] = (details, scene, geometry, frames, frame_source)
+        result[row["rowKey"]] = (details, scene, geometry, frames, frame_source, tagged_pairs)
     return result, {key: len(rows) for key, rows in frame_rows.items()}
 
 
@@ -430,14 +477,15 @@ def _pressure_pc(frames, start, end, team):
     return _press_region_pitch_control(state, start if end is not None else None, end)
 
 
-def _observed_model_fields(event, row, reference, frame_uses, roster, diagnostics, include_frames):
+def _observed_model_fields(event, row, actor, reference, frame_uses, roster, diagnostics, include_frames):
     if reference is None:
         diagnostics["missing_bound_original_scene"] += 1
         return
-    author_row, _, geometry, frames, frame_source = reference
+    author_row, _, geometry, frames, frame_source, tagged_pairs = reference
     if str(author_row.get("Sport") or "FOOTBALL").upper() != "FOOTBALL":
         return
-    event["observation"] = {key: value for key, value in geometry.items() if key != "receiver_jersey"}
+    event["observation"] = {key: value for key, value in geometry.items()
+                            if key not in {"receiver_jersey", "axis_end_conflict"}}
     counted = {
         name: {side: sum(point[0] == side for point in frame) for side in ("home", "away")}
         for name, frame in zip(("before", "after"), frames)
@@ -543,6 +591,50 @@ def _observed_model_fields(event, row, reference, frame_uses, roster, diagnostic
         pc_state = "missing_model_coordinates"
     event.update(pc_state=pc_state, pc_min_tags=minimum if all(frames) else None)
     diagnostics["pc_" + pc_state] += 1
+    _candidate_axis_evidence(event, row, actor, geometry, explicit_stop, tagged_pairs, roster, diagnostics)
+
+
+def _candidate_axis_evidence(event, row, actor, geometry, explicit_stop, tagged_pairs, roster, diagnostics):
+    """Keep new attribution out of the original Lab calculation and published data."""
+    if event.get("outcome") == "failure" or not roster:
+        return
+    kind, team = event["event_type"], event["team"]
+    start, end = geometry["start_xy"], geometry["end_xy"]
+    conflict = geometry["axis_end_conflict"] or bool(explicit_stop and end and dist(explicit_stop, end) > .025)
+    if conflict:
+        diagnostics["candidate_axis_geometry_conflict"] += 1
+        return
+    context = location_context(event, actor.get("position"))
+    if kind == "Press" and event.get("press_actor_verified"):
+        context.add("verified_individual_press")
+    if kind == "Duel" and end is None:
+        # The original Duel mark identifies the contest point rather than a ball arrow.
+        end = start
+    if kind in PRESS_TRACKED_EVENTS and event.get("pc_state") == "independent_frames" and start and end:
+        before, after = (_verified_team_positions(tagged_pairs, index, team) for index in (0, 1))
+        closers = pressure_closers(before, after, start, end)
+        jersey = row.get("jersey")
+        if jersey in closers:
+            if len(closers) >= 2:
+                context.add("cooperative_defence")
+            if kind in PRESS_RECOVERIES:
+                context.add("press_sequence")
+            elif kind == "Press":
+                context.add("verified_individual_press")
+        if kind == "Press" and not jersey:
+            matched = [key for key in sorted(closers) if key in roster]
+            if matched:
+                event["candidate_press_attributions"] = [
+                    {"actor_id": roster[key]["actor_id"], "closed_m": closers[key], "closer_count": len(closers)}
+                    for key in matched
+                ]
+                event["candidate_press_epv_drop"] = pressure_opponent_epv_drop(start, end, geometry["attack_direction"])
+                direction = geometry["attack_direction"]
+                if direction:
+                    event["candidate_press_x_adj"] = FIELD_W - end[0] if direction == "left" else end[0]
+    if context:
+        event["candidate_axis_context"] = sorted(context)
+        diagnostics.update("candidate_axis_" + label for label in context)
 
 
 def _normalized_event(row, match_id, actor, mapping_source, reference, frames, roster, diagnostics, include_frames):
@@ -581,8 +673,34 @@ def _normalized_event(row, match_id, actor, mapping_source, reference, frames, r
         _block_evidence(event, reference[0] if reference else {}, current, diagnostics)
     if kind in CLAIMS and current.get("actionCode") == "S14":
         event["claim_epv"] = _number(current.get("epv"), 0, 1)
-    _observed_model_fields(event, row, reference, frames, roster, diagnostics, include_frames)
+    _observed_model_fields(event, row, actor, reference, frames, roster, diagnostics, include_frames)
     return event
+
+
+def _candidate_team_press_events(event):
+    if not event:
+        return []
+    attributions = event.pop("candidate_press_attributions", ())
+    epv = event.pop("candidate_press_epv_drop", None)
+    x = event.pop("candidate_press_x_adj", None)
+    if not attributions:
+        return []
+    base = {key: value for key, value in event.items() if key not in {"observation", "legacy_score"}}
+    if epv is not None and not all(base.get(field) is not None for field in ("opponent_epv_before", "opponent_epv_after")):
+        base.setdefault("opponent_epv_drop", epv)
+    if x is not None:
+        base["press_x_adj"] = x
+    result = []
+    for evidence in attributions:
+        context = {"verified_individual_press"}
+        if evidence["closer_count"] >= 2:
+            context.add("cooperative_defence")
+        result.append({**base, "actor_id": evidence["actor_id"], "profile_bound": True,
+                       "press_actor_verified": True, "axis_context": sorted(context),
+                       "candidate_press_attribution": {"basis": "event_bound_ball_path_closure",
+                                                        "closed_m": evidence["closed_m"],
+                                                        "closer_count": evidence["closer_count"]}})
+    return result
 
 
 def _sample_summary(all_available, requests, links, rows, profiles, events, radars):
@@ -821,7 +939,7 @@ def load_lab_source(db: Session, request_ids: list[int] | None, *, fetcher: vali
     flagged_ids = {action.id for group in collected.actions_by_clip.values() for action in group
                    if _mapping(action.extra).get("needsCheck")}
     row_key_counts = Counter(row["rowKey"] for row in rows)
-    actions, events = [], []
+    actions, events, axis_only = [], [], {}
     raw_event_indexes = {}
     for row in rows:
         scope_key = row["jobId"], row["side"]
@@ -837,6 +955,10 @@ def load_lab_source(db: Session, request_ids: list[int] | None, *, fetcher: vali
             actor, comparable = None, False
             diagnostics["fpc_actor_jersey_needs_check"] += 1
         bound = bool(actor)
+        raw_key = row.get("fpcActionId") or (row["jobId"], row.get("clipId"), row.get("seq"))
+        team_press = (row.get("baseAction") == "Press" and not row.get("jersey") and side
+                      and _side(row.get("teamSide")) == side and not uncertain and original is not None and jerseys
+                      and bool(row.get("fpcCurrent")) and row_key_counts[row["rowKey"]] == 1)
         independent = all_available and original is not None and bool(row.get("fpcCurrent"))
         if independent and match_id and not actor:
             actor = _event_only_actor(row, actor_key, uncertain=uncertain)
@@ -847,13 +969,12 @@ def load_lab_source(db: Session, request_ids: list[int] | None, *, fetcher: vali
             diagnostics["duplicate_action_key"] += 1
         elif actor and (comparable or row["join"] == "fpcOnly" or independent):
             candidate = _normalized_event(row, match_id, actor, source, original, frames,
-                                          jerseys if bound else {}, diagnostics, include_frames)
+                                          jerseys if bound or team_press else {}, diagnostics, include_frames)
             if candidate:
                 candidate["profile_bound"] = bound
                 if row.get("published") and not comparable:
                     candidate["legacy_score"] = None
                     diagnostics["fpc_event_without_comparable_published"] += 1
-                raw_key = row.get("fpcActionId") or (row["jobId"], row.get("clipId"), row.get("seq"))
                 duplicate = raw_event_indexes.get(raw_key) if all_available else None
                 if duplicate is None:
                     raw_event_indexes[raw_key] = len(events)
@@ -866,6 +987,18 @@ def load_lab_source(db: Session, request_ids: list[int] | None, *, fetcher: vali
                         candidate = None
         elif not actor:
             diagnostics["action_actor_unverified"] += 1
+        if team_press:
+            normalized_press = candidate
+            if normalized_press is None:
+                # Selected requests historically exclude team-only Press from action replay.
+                # Read it only for candidate axis attribution and keep existing action coverage unchanged.
+                anonymous_press = {"actor_id": None, "physical_match_key": None}
+                normalized_press = _normalized_event(row, match_id, anonymous_press, "original_fpc_team_press_event_only",
+                                                     original, frames, jerseys, Counter(), False)
+            attributions = _candidate_team_press_events(normalized_press)
+            diagnostics["candidate_axis_team_press_attributed" if attributions else "candidate_axis_team_press_unattributed"] += 1
+            for effect in attributions:
+                axis_only.setdefault((raw_key, match_id, effect["actor_id"]), effect)
         dual = _mapping(row.get("dual"))
         actions.append({"event_id": row["rowKey"], "match_id": match_id, "clip_id": row["clipKey"],
                         "actor_id": actor["actor_id"] if candidate and comparable else None, "requestId": row["requestId"],
@@ -873,6 +1006,8 @@ def load_lab_source(db: Session, request_ids: list[int] | None, *, fetcher: vali
                         "side": row["side"], "event_type": row.get("baseAction"), "join": row["join"],
                         "issues": row["issues"], "published": row.get("published"), "fpcCurrent": row.get("fpcCurrent"),
                         "video": {key: value for key, value in _mapping(row.get("video")).items() if key in VIDEO_FIELDS}})
+    diagnostics["candidate_axis_only_press_observations"] = len(axis_only)
     return {"events": events, "profiles": profiles, "requests": request_info,
+            "candidate_axis_only_events": list(axis_only.values()),
             "summary": _sample_summary(all_available, request_info, real_scopes, rows, profiles, events, radars),
             "published": {"events": actions, "profiles": radars}, "diagnostics": dict(diagnostics)}
