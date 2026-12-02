@@ -1,0 +1,249 @@
+[
+  {
+    "id": "1",
+    "eventType": "Pass",
+    "label": "패스(Pass)",
+    "documentedCode": "s/ss",
+    "tags": [
+      "Success",
+      "Fail",
+      "Key pass(K)",
+      "Assist(a)"
+    ],
+    "description": "성공 패스는 진영에 따라 EPV 전진(P1/P2)과 PC 소유(S1/S2)를 비교한다. 키패스·어시스트는 수신 지점의 xA(G2)도 비교한다. 실패 패스는 기록에 남긴다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc8040ae1ac8263b0ecb51"
+  },
+  {
+    "id": "2",
+    "eventType": "Cross",
+    "label": "크로스(Cross)",
+    "documentedCode": "c/cc",
+    "tags": [
+      "Success",
+      "Fail",
+      "Key pass(K)",
+      "Assist(a)"
+    ],
+    "description": "성공 크로스는 EPV 전진(P3)으로 평가한다. 기존 로직에서 키패스·어시스트 태그가 붙은 크로스가 패스로 분류돼 P2/G2를 탈 수 있다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc802d9650c2cbf764a5e0"
+  },
+  {
+    "id": "3",
+    "eventType": "Shot",
+    "label": "슈팅(Shot)",
+    "documentedCode": "d/dd/ddd/db",
+    "tags": [
+      "Blocked",
+      "On target",
+      "Goal"
+    ],
+    "description": "슛 위치의 xG가 대표 근거(G1)다. 빗나감·유효·골·막힘에 따라 결과를 구분하고, 골문 코스가 있으면 xGOT도 계산할 수 있다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc80a08fdfde3e8156c6f2"
+  },
+  {
+    "id": "4",
+    "eventType": "Dribble",
+    "label": "드리블(Dribble)",
+    "documentedCode": "r/rr",
+    "tags": [
+      "Success",
+      "Fail"
+    ],
+    "description": "공을 운반한 전진(EPV)과 소유(PC)를 비교한다. 실패 태그가 붙어도 기존 로직에서 양의 점수가 남을 수 있었다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc80d6a4bad96f53872520"
+  },
+  {
+    "id": "5",
+    "eventType": "Breakthrough",
+    "label": "돌파(Breakthrough)",
+    "documentedCode": "e/ee",
+    "tags": [
+      "Success",
+      "Fail"
+    ],
+    "description": "EPV 전진과 PC 소유를 비교한다. 드리블과 같은 점수 분류를 쓰며, 기존 로직에서는 실패 후에도 양의 점수가 남을 수 있었다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc8041a763de6852c25674"
+  },
+  {
+    "id": "6",
+    "eventType": "Penetration",
+    "label": "침투(Penetration)",
+    "documentedCode": "pn",
+    "tags": [],
+    "description": "무볼 이동의 출발·도착점으로 전진 가치(EPV, P6)를 계산한다. 기본 성공 태그만으로는 패스 수신이나 동료의 공간 창출이 확인되지 않는다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc80d79402cf6f2c6c4271"
+  },
+  {
+    "id": "7",
+    "eventType": "Touch",
+    "label": "터치(Touch)",
+    "documentedCode": "-",
+    "tags": [],
+    "description": "선수의 터치나 위치를 남기는 보조 이벤트다. 독립 xFP 점수는 부여하지 않는다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc80e59b99f476408ad7e7"
+  },
+  {
+    "id": "8",
+    "eventType": "Tackle",
+    "label": "태클(Tackle)",
+    "documentedCode": "aa",
+    "tags": [
+      "Success"
+    ],
+    "description": "상대 공격을 끊어 줄인 위협을 EPV 수비(S5/S7)로 평가한다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc809da259c00ff15a1ab6"
+  },
+  {
+    "id": "9",
+    "eventType": "Cutout",
+    "label": "차단(Cut out)",
+    "documentedCode": "w",
+    "tags": [
+      "Success"
+    ],
+    "description": "패스·크로스를 끊어 줄인 위협을 EPV 수비(S5/S7)로 평가한다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc807cb21bcffaab730490"
+  },
+  {
+    "id": "10",
+    "eventType": "Block",
+    "label": "블락(Block)",
+    "documentedCode": "qw",
+    "tags": [
+      "Success"
+    ],
+    "description": "현행 S5/S7은 qw를 상대 슛 블록으로 처리해 출발점의 상대 xG를 계산한다. 상대 패스·크로스 블록을 EPV로 평가하는 분기는 v2 설계다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc8060a507fbe369c32bbd"
+  },
+  {
+    "id": "11",
+    "eventType": "Clear",
+    "label": "클리어(Clear)",
+    "documentedCode": "ww",
+    "tags": [
+      "Success"
+    ],
+    "description": "위험 지역에서 공을 걷어내 줄인 위협을 EPV 수비(S5/S7)로 평가한다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc8003aa0ecfae00e01567"
+  },
+  {
+    "id": "12",
+    "eventType": "Intercept",
+    "label": "인터셉트(Intercept)",
+    "documentedCode": "q",
+    "tags": [
+      "Success"
+    ],
+    "description": "상대의 이동 중인 공을 가로채 줄인 위협을 EPV 수비(S5/S7)로 평가한다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc801499a5fab053e3e58c"
+  },
+  {
+    "id": "13",
+    "eventType": "Miss",
+    "label": "미스(Miss)",
+    "documentedCode": "m",
+    "tags": [
+      "Fail"
+    ],
+    "description": "공을 다루는 데 실패한 장면을 기록한다. 별도 xFP 점수는 부여하지 않는다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc8033bd5de2b236898dc6"
+  },
+  {
+    "id": "14",
+    "eventType": "Save",
+    "label": "세이브(Save)",
+    "documentedCode": "sv",
+    "tags": [
+      "Success"
+    ],
+    "description": "상대 슈팅을 막은 골키퍼 기여(S13)다. 골문 코스에서 계산한 xGOT가 주된 근거다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc80acbab8c9d3dab07a80"
+  },
+  {
+    "id": "15",
+    "eventType": "Punching",
+    "label": "펀치(Punch)",
+    "documentedCode": "v",
+    "tags": [
+      "Success"
+    ],
+    "description": "골키퍼가 크로스·코너킥 등을 쳐낸 공중 대응(S14)이다. 상대 킥 출발 지점의 위협과 처리 유형을 반영한다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc80a6ae1efbd86efb7d6a"
+  },
+  {
+    "id": "16",
+    "eventType": "Catching",
+    "label": "캐치(Catch)",
+    "documentedCode": "vv",
+    "tags": [
+      "Success"
+    ],
+    "description": "골키퍼가 크로스·코너킥 등을 잡은 공중 대응(S14)이다. 상대 킥 출발 지점의 위협과 처리 유형을 반영한다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc80649b77c73ca01a8d64"
+  },
+  {
+    "id": "17",
+    "eventType": "Acquisition",
+    "label": "획득(Aquisition)",
+    "documentedCode": "qq",
+    "tags": [
+      "Success"
+    ],
+    "description": "루즈볼을 확보한 선수를 주로 싱글 태깅으로 남긴다. 기존의 한 점 입력은 xFP를 계산할 근거가 제한적이다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc80088960e747d3036914"
+  },
+  {
+    "id": "18",
+    "eventType": "Duel",
+    "label": "경합(Duel)",
+    "documentedCode": "b/bb",
+    "tags": [
+      "Success",
+      "Fail"
+    ],
+    "description": "경합 승리는 EPV 수비 가치(S11/S12)로 평가한다. 패배도 결과로 저장한다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc803b91dbc2883b2459a3"
+  },
+  {
+    "id": "19",
+    "eventType": "Press",
+    "label": "압박(Press)",
+    "documentedCode": "pr",
+    "tags": [],
+    "description": "팀 단위 PC 변화(S9)를 평가한다. 관여 선수의 클립 점수에 배분할 수 있으며, 개인 6축 관측이 자동으로 생기지는 않는다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc804f88ddc4140f0827ab"
+  },
+  {
+    "id": "20",
+    "eventType": "Foul",
+    "label": "파울(Foul)",
+    "documentedCode": "f/ff",
+    "tags": [
+      "Success",
+      "Fail"
+    ],
+    "description": "범한 파울(f)은 기록에 남긴다. 얻어낸 파울(ff)은 지점의 EPV(S15)로 채점하며, 현재 공식 6축 가중치는 없다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc805e947cd48ba3cacfa0"
+  },
+  {
+    "id": "21",
+    "eventType": "Offside",
+    "label": "오프사이드(Offside)",
+    "documentedCode": "o",
+    "tags": [],
+    "description": "판정은 경기 기록에 남는다. 직접 xFP 점수는 부여하지 않는다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc806b93d1efbfcdf216e2"
+  },
+  {
+    "id": "22",
+    "eventType": "Throw In",
+    "label": "스로인(Throw-in)",
+    "documentedCode": "t/tt",
+    "tags": [
+      "Success",
+      "Fail"
+    ],
+    "description": "재개 이벤트로 기록하며 이후 소유 유지 또는 상실을 구분한다. 독립 xFP 점수는 부여하지 않는다.",
+    "url": "https://app.notion.com/p/422bdcb22ebc809781aed0f2f1fde758"
+  }
+]

@@ -216,6 +216,14 @@ const FUTSAL_FPA_ITEMS: NavItem[] = [
   ...FPA_ITEMS.slice(1),
 ];
 
+const XFP_LAB_ITEM: NavItem = {
+  href: '/admin/fpa/xfp-lab',
+  label: 'xFP Lab',
+  icon: '◇',
+  match: (pathname) => pathname.startsWith('/admin/fpa/xfp-lab'),
+  roles: ['SUPERADMIN'],
+};
+
 const FCM_ITEMS: NavItem[] = [
   {
     href: '/admin/fcm/match-status',
@@ -267,7 +275,7 @@ const FUTSAL_FCM_ITEMS: NavItem[] = [
 const NAV_SECTIONS: NavSection[] = [
   { id: 'FLA', label: 'FLA', items: FLA_ITEMS },
   { id: 'FHL', label: 'FHL', items: FHL_ITEMS },
-  { id: 'FPA', label: 'FPA', items: FPA_ITEMS },
+  { id: 'FPA', label: 'FPA', items: [...FPA_ITEMS, XFP_LAB_ITEM] },
   { id: 'FCM', label: 'FCM', items: FCM_ITEMS },
 ];
 
@@ -360,6 +368,9 @@ function getPageMeta(pathname: string) {
   if (pathname.startsWith('/admin/fpa/settings')) {
     return { product: 'FPA', eyebrow: 'Football Performance Analysis', title: '코드 안내' };
   }
+  if (pathname.startsWith('/admin/fpa/xfp-lab')) {
+    return { product: 'FPA', eyebrow: 'Football Performance Analysis', title: 'xFP Lab' };
+  }
   if (pathname.startsWith('/admin/fpa')) {
     return { product: 'FPA', eyebrow: 'Football Performance Analysis', title: 'FPA' };
   }
@@ -427,7 +438,7 @@ function AdminShellContent({ children }: { children: React.ReactNode }) {
       items = section.id === 'FLA' ? FUTSAL_FLA_ITEMS : section.id === 'FPA' ? FUTSAL_FPA_ITEMS : section.id === 'FCM' ? FUTSAL_FCM_ITEMS : [];
     } else if (section.id === 'FLA' && user?.role !== 'SUPERADMIN') {
       items = section.items.filter((item) => item.href === '/admin/dashboard');
-    } else if (section.id === 'FHL') {
+    } else if (section.id === 'FHL' || section.id === 'FPA') {
       items = section.items.filter((item) => !item.roles || (user?.role && item.roles.includes(user.role)));
     }
     return { ...section, items };

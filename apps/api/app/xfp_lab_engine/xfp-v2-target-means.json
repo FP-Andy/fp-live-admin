@@ -1,0 +1,19 @@
+{
+  "version": "action-v2-calibration-2",
+  "means": {
+    "G-SHOT": 73, "G-PASS": 80, "G-CROSS": 80,
+    "P-PASS": 71, "P-CROSS": 73, "P-DRIBBLE": 71, "P-BREAKTHROUGH": 77,
+    "P-PENETRATION": 73, "P-BE_FOULED": 66,
+    "P-INTERCEPT": 75, "P-TACKLE": 75, "P-CUTOUT": 64, "P-BLOCK": 64,
+    "S-PASS": 64, "S-CROSS": 66, "S-DRIBBLE": 67, "S-BREAKTHROUGH": 72,
+    "S-PENETRATION": 70,
+    "S-TACKLE": 75, "S-INTERCEPT": 75, "S-ACQUISITION": 73, "S-DUEL": 72,
+    "S-PRESS": 72, "S-CLEAR": 63, "S-CUTOUT": 65, "S-BLOCK": 62,
+    "S-CATCH": 75, "S-PUNCH": 64, "S-SAVE": 76,
+    "D-TACKLE": 75, "D-INTERCEPT": 75, "D-CUTOUT": 66, "D-CLEAR": 62,
+    "D-BLOCK": 60, "D-SAVE": 82, "D-CATCH": 73, "D-PUNCH": 69,
+    "D-PRESS": 69, "D-DUEL": 70
+  },
+  "shot_outcomes": {"blocked": 68, "off_target": 70, "on_target": 80, "goal": 90},
+  "verified_shot_block_cap": 88
+}

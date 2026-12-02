@@ -111,7 +111,7 @@ def backend_fetcher(client: Any) -> PublishedFetcher:
     return fetch
 
 
-def _fetch_published(targets: Iterable[str], fetcher: PublishedFetcher) -> dict[str, dict]:
+def _fetch_published(targets: Iterable[str], fetcher: PublishedFetcher, *, fresh: bool = False) -> dict[str, dict]:
     wanted = sorted({t.upper() for t in targets if t})
     now = time.monotonic()
     ttl = _cache_seconds()
@@ -120,7 +120,7 @@ def _fetch_published(targets: Iterable[str], fetcher: PublishedFetcher) -> dict[
     with _CACHE_LOCK:
         for t in wanted:
             cached = _CACHE.get(t)
-            if cached and now - cached[0] < ttl:
+            if not fresh and cached and now - cached[0] < ttl:
                 hit[t] = cached[1]
             else:
                 miss.append(t)
@@ -726,10 +726,11 @@ class Collected:
     actions_by_clip: dict[str, list[HighlightClipAction]]
 
 
-def collect(db: Session, f: Filters, fetcher: PublishedFetcher, *, with_coords: bool = False) -> Collected:
+def collect(db: Session, f: Filters, fetcher: PublishedFetcher, *, with_coords: bool = False,
+            fresh_published: bool = False) -> Collected:
     scopes = _load_scopes(db, f)
     targets = [s.target for s in scopes if s.target]
-    published = _fetch_published(targets, fetcher) if targets else {}
+    published = _fetch_published(targets, fetcher, fresh=fresh_published) if targets else {}
     for s in scopes:
         s.published = published.get(s.target.upper()) if s.target else None
     job_ids = sorted({s.job.id for s in scopes})

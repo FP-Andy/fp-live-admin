@@ -1,0 +1,124 @@
+"""Measured score summaries with shared bins and a reflected density curve."""
+
+from collections import Counter, defaultdict
+from functools import lru_cache
+from math import exp, fsum, sqrt
+
+
+BIN_WIDTH = 5
+BIN_EDGES = tuple(range(50, 101, BIN_WIDTH))
+SHAPE_MIN_COUNT = 20
+DENSITY_BANDWIDTH = 2
+DENSITY_STEP = 0.5
+DENSITY_SCORES = tuple(BIN_EDGES[0] + index * DENSITY_STEP
+                       for index in range(round((BIN_EDGES[-1] - BIN_EDGES[0]) / DENSITY_STEP) + 1))
+
+
+@lru_cache(maxsize=512)
+def _reflected_kernel(score, scores):
+    """Return a Gaussian and its mirrors at the two ends of the scoring scale."""
+    left_mirror, right_mirror = 2 * scores[0] - score, 2 * scores[-1] - score
+    return tuple(exp(-0.5 * ((x - score) / DENSITY_BANDWIDTH) ** 2)
+                 + exp(-0.5 * ((x - left_mirror) / DENSITY_BANDWIDTH) ** 2)
+                 + exp(-0.5 * ((x - right_mirror) / DENSITY_BANDWIDTH) ** 2)
+                 for x in scores)
+
+
+def score_density(values, *, scores=DENSITY_SCORES, missing_at_floor=0):
+    weighted_scores = Counter(values)
+    if missing_at_floor:
+        weighted_scores[scores[0]] += missing_at_floor
+    if not weighted_scores:
+        return []
+    density = [0.0] * len(scores)
+    for score, count in weighted_scores.items():
+        for i, height in enumerate(_reflected_kernel(score, scores)):
+            density[i] += count * height
+    # Trapezoidal area across the reported grid gives density per one score point.
+    area = DENSITY_STEP * (fsum(density) - 0.5 * (density[0] + density[-1]))
+    return [round(point / area, 8) for point in density]
+
+
+def _distribution(values, *, missing_at_floor=0):
+    """Measure a sample; any supplied unobserved floor values are counted separately upstream."""
+    count = len(values) + missing_at_floor
+    bins = [0] * (len(BIN_EDGES) - 1)
+    bins[0] = missing_at_floor
+    stats = {"count": count, "mean": None, "median": None, "stdev": None, "skew": None,
+             "kurtosis": None, "min": None, "max": None, "bins": bins, "density": []}
+    if not count:
+        return stats
+
+    lower = BIN_EDGES[0]
+    for score in values:
+        index = min(len(bins) - 1, int((score - lower) // BIN_WIDTH))
+        bins[index] += 1
+    average = (fsum(values) + missing_at_floor * lower) / count
+    deviations = [score - average for score in values]
+    floor_deviation = lower - average
+    spread = sqrt((fsum(delta**2 for delta in deviations) + missing_at_floor * floor_deviation**2) / count)
+    ordered = sorted(values)
+    left, right = (count - 1) // 2 - missing_at_floor, count // 2 - missing_at_floor
+    median = ((ordered[left] if left >= 0 else lower) + (ordered[right] if right >= 0 else lower)) / 2
+    stats.update(mean=round(average, 4), median=round(median, 4), stdev=round(spread, 4),
+                 min=round(ordered[0], 4) if ordered and not missing_at_floor else lower,
+                 max=round(ordered[-1], 4) if ordered else lower,
+                 density=score_density(values, missing_at_floor=missing_at_floor))
+    if count >= SHAPE_MIN_COUNT and spread:
+        def standardized_moment(power):
+            return round((fsum((delta / spread)**power for delta in deviations)
+                          + missing_at_floor * (floor_deviation / spread)**power) / count, 4)
+
+        stats.update(skew=standardized_moment(3), kurtosis=standardized_moment(4))
+    return stats
+
+
+class ReplayDistributions:
+    def __init__(self):
+        self.action_scores = defaultdict(list)
+        self.shot_scores = defaultdict(list)
+        self.axis_display = defaultdict(list)
+        self.axis_raw = defaultdict(list)
+        self.axis_unobserved = defaultdict(int)
+        self.axis_provisional = defaultdict(int)
+        self.axis_qualified = defaultdict(int)
+
+    def add_action(self, effect):
+        code = effect["code"]
+        self.action_scores[code].append(effect["effect_score"])
+        if code == "G-SHOT":
+            self.shot_scores[effect["outcome"]].append(effect["effect_score"])
+
+    def add_axis(self, row):
+        axis = row["axis_id"]
+        if row["direct_evidence"] == 0:
+            self.axis_unobserved[axis] += 1
+            return
+        self.axis_display[axis].append(row["display_score"])
+        self.axis_raw[axis].append(row["score"])
+        if row["status"] == "OBSERVED":
+            self.axis_qualified[axis] += 1
+        else:
+            self.axis_provisional[axis] += 1
+
+    def result(self, action_config, axes, axis_target):
+        actions = {code: {"targetMean": center, **_distribution(self.action_scores[code])}
+                   for code, center in action_config["means"].items()}
+        actions["G-SHOT"]["byOutcome"] = {
+            outcome: {"targetMean": center, **_distribution(self.shot_scores[outcome])}
+            for outcome, center in action_config["shot_outcomes"].items()
+        }
+        axis_distributions = {}
+        for axis in axes:
+            axis_id = axis["id"]
+            observed = self.axis_display[axis_id]
+            missing = self.axis_unobserved[axis_id]
+            axis_distributions[axis_id] = {
+                "targetMean": axis_target, "observedCount": len(observed), "unobservedCount": missing,
+                "provisionalCount": self.axis_provisional[axis_id], "qualifiedCount": self.axis_qualified[axis_id],
+                "observed": _distribution(observed), "rawObserved": _distribution(self.axis_raw[axis_id]),
+                "withUnobservedAs50": _distribution(observed, missing_at_floor=missing),
+            }
+        return {"binEdges": list(BIN_EDGES), "densityScores": list(DENSITY_SCORES),
+                "densityBandwidth": DENSITY_BANDWIDTH, "densityMethod": "reflected_gaussian",
+                "actions": actions, "axes": axis_distributions}

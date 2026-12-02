@@ -1,0 +1,295 @@
+"""Small normalized match fixtures for the isolated Lab stages."""
+
+from copy import deepcopy
+from unittest import TestCase
+
+from app.xfp_lab_engine import catalog, compare
+from app.xfp_lab_engine.distributions import _distribution
+from app.xfp_lab_engine.replay import _role_scores
+
+
+def event(identifier="pass", kind="Pass", actor="attacker", match="match", **values):
+    return {"event_id": identifier, "event_type": kind, "actor_id": actor, "match_id": match,
+            "clip_id": "clip", "team": "home", "outcome": "success", **values}
+
+
+def profile(actor="attacker", match="match", player="verified-player", **values):
+    return {"actor_id": actor, "match_id": match, "player_key": player,
+            "position": "FW", "lineup_position": "CENTRAL_FORWARD", **values}
+
+
+class XfpLabEngineTest(TestCase):
+    def test_catalog_returns_versioned_detached_definitions(self):
+        definitions = catalog()
+        documented = definitions["events"]
+        self.assertTrue(all(row["source"] == "NOTION" for row in documented))
+        self.assertEqual([row["id"] for row in documented], [str(i) for i in range(1, 23)])
+        self.assertEqual([row["eventType"] for row in definitions["runtimeEvents"]], ["Be Fouled", "Sprint"])
+        cutout = next(row for row in documented if row["eventType"] == "Cutout")
+        self.assertEqual((cutout["id"], cutout["documentedCode"], cutout["taggingCodes"]), ("9", "w", ["ww"]))
+        self.assertEqual([len(definitions[key]) for key in ("actions", "axes", "roles", "valueModels")], [39, 24, 30, 3])
+        for row in definitions["axes"] + definitions["roles"]:
+            self.assertEqual(sum(row["weights"].values()), 100)
+        cutout["tags"].clear()
+        self.assertIn("Success", catalog()["events"][8]["tags"])
+
+    def test_drawn_foul_links_to_formal_foul_but_scores_only_for_be_fouled(self):
+        definitions = catalog()
+        action = next(row for row in definitions["actions"] if row["id"] == "P-BE_FOULED")
+        foul = next(row for row in definitions["events"] if row["id"] == action["eventId"])
+        self.assertEqual((foul["id"], foul["eventType"], foul["taggingCodes"]), ("20", "Foul", ["f", "ff"]))
+        self.assertEqual(foul["actionIds"], [action["id"]])
+        self.assertEqual(action["eventType"], "Be Fouled")
+        source = {"events": [event("f", "Foul", restart_epv_delta=.015),
+                             event("ff", "Be Fouled", restart_epv_delta=.015)], "profiles": [profile()]}
+        committed, earned = compare(source)["baseline"]["events"]
+        self.assertIsNone(committed["score"])
+        self.assertEqual(earned["primary"], "P-BE_FOULED")
+
+    def test_event_definition_changes_are_candidate_only_and_exclude_runtime_aliases(self):
+        saved = catalog()["events"][0]
+        edited_pass = {key: saved[key] for key in ("name", "eventType", "documentedCode", "tags", "description")}
+        edited_pass["name"] = "후보 패스"
+        new_event = {"name": "별도 기록", "eventType": "New Observation", "documentedCode": "test",
+                     "tags": ["Success"], "description": "초안의 신규 정의"}
+        source = {"events": [event("pass", epv_delta=.020), event("foul", "Be Fouled", restart_epv_delta=.015),
+                             event("throw", "ThrowIn")], "profiles": [profile()]}
+        before = deepcopy(source)
+        result = compare(source, {"eventDefinitions": {"1": edited_pass, "20": None, "22": None,
+                                                       "draft-new-event": new_event}})
+        old, new = result["baseline"], result["candidate"]
+        self.assertEqual(old["eventDefinitions"][0]["name"], saved["name"])
+        self.assertEqual(new["eventDefinitions"][0]["name"], edited_pass["name"])
+        self.assertEqual(new["eventDefinitions"][-1]["id"], "draft-new-event")
+        self.assertEqual(new["eventDefinitions"][-1]["actionIds"], [])
+        self.assertFalse({"20", "22"} & {row["id"] for row in new["eventDefinitions"]})
+        self.assertEqual(old["events"][0]["score"], new["events"][0]["score"])
+        self.assertEqual(old["events"][1]["primary"], "P-BE_FOULED")
+        self.assertEqual([row["catalogStatus"] for row in new["events"][1:]], ["EXCLUDED_BY_DRAFT"] * 2)
+        self.assertTrue(all(row["score"] is None for row in new["events"][1:]))
+        self.assertEqual(new["distributions"]["actions"]["P-BE_FOULED"]["count"], 0)
+        self.assertEqual(source, before)
+
+    def test_event_definition_rejects_runtime_duplicates_and_fixed_type_changes(self):
+        fields = {"name": "테스트", "eventType": "Throw In", "documentedCode": "", "tags": [], "description": ""}
+        source = {"events": [], "profiles": []}
+        for event_id, invalid in (("draft-conflict", fields), ("10", fields), ("FPC-Sprint", None),
+                                  ("draft-duplicate", {**fields, "eventType": "Interception"})):
+            with self.subTest(event_id=event_id), self.assertRaises(ValueError):
+                compare(source, {"eventDefinitions": {event_id: invalid}})
+
+    def test_event_shows_all_evidenced_models_and_matched_published_value(self):
+        passed = event(epv_delta=.020, pc_min_tags=4, pc_before=-.1, pc_after=.2,
+                       chance_tag=True, reception_xg=.2, video={"consoleUrl": "/admin/clip"})
+        published = {"event_id": "pass", "match_id": "match", "clip_id": "clip", "actor_id": "attacker",
+                     "join": "matched", "requestId": 7, "published": {"actionCode": "P2", "xfpScore": 76}}
+        source = {"events": [passed], "profiles": [profile()], "published": {"events": [published]}}
+        original = deepcopy(source)
+        result = compare(source, {"actionMeans": {"P-PASS": 90}})
+        old, new = (result[side]["events"][0] for side in ("baseline", "candidate"))
+        self.assertEqual({row["modelId"] for row in old["effects"]}, {"PC", "EPV", "xG"})
+        self.assertFalse(old["missingEvidence"])
+        self.assertEqual(new["primary"], "P-PASS")
+        self.assertLessEqual(len(new["secondary"]), 2)
+        self.assertEqual(new["published"], published["published"])
+        self.assertEqual(new["requestId"], 7)
+        self.assertEqual(new["video"], passed["video"])
+        new["published"]["xfpScore"] = 10
+        new["video"]["consoleUrl"] = "edited"
+        self.assertEqual(source, original)
+
+    def test_one_weighted_event_gets_51_and_missing_effects_stay_unscored(self):
+        source = {"events": [event(epv_delta=.015), event("touch", "Touch")], "profiles": [profile()]}
+        changes = {"axisWeights": {"FW2": {"P-PASS": 1, "G-PASS": 99}}}
+        result = compare(source, changes)["candidate"]
+        axis = result["profiles"][0]["axes"][1]
+        self.assertEqual(axis["evidenceCount"], 1)
+        self.assertAlmostEqual(axis["coverage"], .01)
+        self.assertEqual(axis["displayScore"], 51)
+        self.assertTrue(axis["provisional"])
+        self.assertFalse(axis["benchmarkEligible"])
+        self.assertIsNone(result["profiles"][0]["axes"][0]["displayScore"])
+        self.assertIsNone(result["events"][1]["score"])
+        self.assertIn({"modelId": "PC", "reason": "INSUFFICIENT_PC_TAGS"}, result["events"][0]["missingEvidence"])
+
+    def test_distributions_score_all_rows_and_preserve_the_unobserved_axis_count(self):
+        source = {"events": [event("first", epv_delta=.02), event("second", actor="winger", epv_delta=.03)],
+                  "profiles": [profile(), profile("winger"), profile("unobserved")]}
+        changed = {"actionMeans": {"P-PASS": 75}}
+        full = compare(source, changed)
+        compact = compare(source, changed, detail_limit=1)
+        for name in ("baseline", "candidate"):
+            variant = compact[name]
+            self.assertTrue(variant["detailLimited"])
+            self.assertEqual((variant["eventCount"], variant["scoredEventCount"], variant["profileCount"]), (2, 2, 3))
+            self.assertEqual((len(variant["events"]), len(variant["profiles"])), (1, 1))
+            self.assertEqual(variant["distributions"], full[name]["distributions"])
+            self.assertEqual(variant["evidenceCoverage"], full[name]["evidenceCoverage"])
+            distributions = variant["distributions"]
+            self.assertEqual(distributions["densityScores"], [50 + i / 2 for i in range(101)])
+            self.assertEqual(distributions["densityBandwidth"], 2)
+            self.assertEqual(distributions["densityMethod"], "reflected_gaussian")
+            fw2 = distributions["axes"]["FW2"]
+            self.assertEqual((fw2["observedCount"], fw2["unobservedCount"], fw2["provisionalCount"]), (2, 1, 2))
+            self.assertEqual(fw2["withUnobservedAs50"]["count"], 3)
+            self.assertLess(fw2["withUnobservedAs50"]["mean"], fw2["observed"]["mean"])
+            self.assertGreater(fw2["withUnobservedAs50"]["density"][0], fw2["observed"]["density"][0])
+        actions = compact["candidate"]["distributions"]["actions"]
+        self.assertEqual((actions["P-PASS"]["targetMean"], actions["P-PASS"]["count"]), (75, 2))
+        self.assertIsNone(actions["G-SHOT"]["mean"])
+
+    def test_coverage_separates_models_positions_and_qualified_axes_over_the_full_scope(self):
+        neutral = event("neutral", epv_delta=.02, pc_min_tags=4, pc_before=-.1, pc_after=-.1,
+                        pc_preservation_verified=True, pc_state="independent_frames", pc_event_aligned=True)
+        tackle = event("tackle", "Tackle", actor="defender", opponent_epv_drop=.02,
+                       opponent_epv_gain_denied=.01, pc_min_tags=4, pc_before=-.1, pc_after=.2,
+                       pc_state="independent_frames", pc_event_aligned=True, pc_same_point=True)
+        cutout = event("cutout", "Cutout", actor="defender", opponent_epv_at_stop=.025)
+        save = event("save", "Save", actor="keeper", xgot=.3)
+        regional = event("press", "Press", actor="team", pc_min_tags=4, pc_state="independent_frames",
+                         pc_event_aligned=True, press_pc_region_verified=True, press_pc_delta=.11, pc_same_point=False)
+        source = {"events": [neutral, tackle, cutout, save, regional], "profiles": [profile(),
+                  profile("midfielder", position="MF"), profile("defender", position="DF"),
+                  profile("keeper", position="GK")]}
+        variant = compare(source, detail_limit=0)["baseline"]
+        self.assertEqual(set(variant["distributions"]["axes"]), {f"{p}{i}" for p in ("FW", "MF", "DF", "GK") for i in range(1, 7)})
+        coverage = variant["evidenceCoverage"]
+        cohorts = coverage["byPosition"]
+        for position in ("FW", "MF", "DF", "GK"):
+            row = cohorts[position]
+            self.assertEqual(row["profileCount"], 1)
+            self.assertEqual(row["axisIds"], [f"{position}{i}" for i in range(1, 7)])
+            self.assertEqual(row["observedAxisCount"] + row["unobservedAxisCount"], 6)
+        self.assertEqual(cohorts["MF"]["unobservedAxisCount"], 6)
+        self.assertEqual(cohorts["FW"]["models"]["PC"]["preservedEventCount"], 1)
+        self.assertEqual(cohorts["FW"]["models"]["PC"]["scoredEventCount"], 0)
+        self.assertEqual(cohorts["DF"]["models"]["EPV"]["scoredEventCount"], 2)
+        self.assertEqual(cohorts["DF"]["models"]["EPV"]["basisCounts"], {"opponent_epv_drop": 1,
+                         "opponent_epv_at_stop": 1, "opponent_epv_gain_denied": 1})
+        self.assertEqual(cohorts["UNASSIGNED"]["models"]["PC"]["scoredEventCount"], 1)
+        self.assertEqual(coverage["byEventType"]["Press"]["models"]["PC"]["primaryEventCount"], 1)
+        self.assertEqual(cohorts["GK"]["models"]["xG"]["basisCounts"], {"save_xgot": 1})
+
+    def test_shared_pc_and_failed_movement_do_not_score_and_press_needs_verified_region(self):
+        pc = {"pc_min_tags": 4, "pc_before": -.2, "pc_after": .3}
+        shared = event("shared", epv_delta=.02, pc_state="shared_frames", **pc)
+        failed = event("failed", outcome="failure", epv_delta=.02, pc_state="independent_frames", **pc)
+        press = event("press", "Press", pc_min_tags=4, pc_state="independent_frames", pc_event_aligned=True,
+                      press_pc_region_verified=True, press_pc_delta=.12, pc_same_point=False)
+        unaligned = {**press, "event_id": "unaligned", "pc_event_aligned": False}
+        source = {"events": [shared, failed, press, unaligned], "profiles": [profile()]}
+        result = compare(source)["baseline"]
+        self.assertEqual([row["primary"] for row in result["events"]], ["P-PASS", None, "S-PRESS", None])
+        self.assertEqual(result["events"][2]["effects"][0]["evidence"], "press_region_control")
+        self.assertEqual(result["profiles"][0]["axes"][5]["evidenceCount"], 0)
+        passed = result["evidenceCoverage"]["byEventType"]["Pass"]["models"]["PC"]
+        self.assertEqual(passed["unscoredReasons"], {"SHARED_FRAME_SOURCE": 1, "OUTCOME_OR_MODEL_INPUT_INELIGIBLE": 1})
+
+    def test_score_bins_and_shape_preserve_boundaries(self):
+        chart = _distribution([50, 54.999, 55, 59.999, 100], missing_at_floor=1)
+        self.assertEqual(chart["bins"], [3, 2, 0, 0, 0, 0, 0, 0, 0, 1])
+        self.assertEqual(chart["median"], 54.9995)
+        self.assertIsNone(chart["skew"])
+        symmetric = _distribution([65, 85] * 10)
+        self.assertEqual((symmetric["mean"], symmetric["median"], symmetric["stdev"]), (75, 75, 10))
+        self.assertEqual((symmetric["skew"], symmetric["kurtosis"]), (0, 1))
+
+    def test_density_uses_exact_scores_inside_histogram_bins(self):
+        lower = _distribution([66, 66])
+        upper = _distribution([69, 69])
+        self.assertEqual(lower["bins"], upper["bins"])
+        for stats, expected_index in ((lower, 32), (upper, 38)):
+            points = stats["density"]
+            self.assertEqual(points.index(max(points)), expected_index)
+            self.assertAlmostEqual(sum((left + right) / 4 for left, right in zip(points, points[1:])), 1, places=6)
+
+    def test_density_reflects_boundaries_and_keeps_empty_samples_empty(self):
+        floor = _distribution([], missing_at_floor=3)["density"]
+        ceiling = _distribution([100])["density"]
+        self.assertEqual(floor, ceiling[::-1])
+        self.assertEqual(floor[0], max(floor))
+        self.assertAlmostEqual(sum((left + right) / 4 for left, right in zip(floor, floor[1:])), 1, places=6)
+        self.assertEqual(_distribution([])["density"], [])
+
+    def test_axis_edit_adds_known_action_and_role_edit_uses_new_weight(self):
+        source = {"events": [event(epv_delta=.020)], "profiles": [profile()]}
+        central_role = "FW-complete-forward"
+        changes = {"axisWeights": {"FW1": {"P-PASS": 100}}, "roleWeights": {central_role: {"FW1": 100}}}
+        result = compare(source, changes)
+        old, new = (result[side]["profiles"][0] for side in ("baseline", "candidate"))
+        self.assertIsNone(old["axes"][0]["displayScore"])
+        self.assertGreater(new["axes"][0]["displayScore"], 51)
+        self.assertEqual(new["ovrRole"]["id"], central_role)
+        self.assertEqual(new["ovr"], new["axes"][0]["displayScore"])
+
+    def test_role_definition_edits_are_candidate_only_and_keep_role_identity(self):
+        source = {"events": [event("shot", "Shot", outcome="goal", xg=.15)], "profiles": [profile()]}
+        original = compare(source)["baseline"]["profiles"][0]
+        original_role = original["representativeRole"]
+        role_id = original_role["id"]
+        updates = {"name": "  개선본 공격수  ", "description": "  공격수 역할 설명  "}
+        result = compare(source, {"roleDefinitions": {role_id: updates}})
+        old = result["baseline"]["profiles"][0]
+        new = result["candidate"]["profiles"][0]
+        self.assertEqual(old, original)
+        self.assertEqual((new["representativeRole"]["id"], new["role"]), (role_id, "개선본 공격수"))
+        self.assertEqual(new["representativeRole"]["description"], "공격수 역할 설명")
+        self.assertEqual((new["axes"], new["ovr"], new["ovrRole"]["id"]), (old["axes"], old["ovr"], old["ovrRole"]["id"]))
+        official = next(role for role in result["baseline"]["roleDefinitions"] if role["id"] == role_id)
+        candidate = next(role for role in result["candidate"]["roleDefinitions"] if role["id"] == role_id)
+        self.assertEqual(candidate, {**official, "name": "개선본 공격수", "description": "공격수 역할 설명"})
+        self.assertEqual(next(role for role in catalog()["roles"] if role["id"] == role_id), official)
+        for bad in ({"made-up-role": updates}, {role_id: {**updates, "position": "MF"}},
+                    {role_id: {**updates, "name": " "}}, {role_id: {**updates, "description": "a" * 1201}}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                compare(source, {"roleDefinitions": bad})
+
+    def test_draft_rejects_unknown_and_invalid_settings(self):
+        source = {"events": [], "profiles": []}
+        for change in (None, {}, {"axisWeights": {"FW2": catalog()["axes"][1]["weights"]}}):
+            result = compare(source, change)
+            self.assertEqual(result["baseline"], result["candidate"])
+        for change in ({"actionMeans": {"G-SHOT": 74}}, {"actionMeans": {"P-PASS": True}},
+                       {"axisWeights": {"FW2": {"P-PASS": 99}}}, {"axisWeights": {"FW2": {"imaginary": 100}}},
+                       {"roleWeights": {"FW-complete-forward": {"MF1": 100}}}, {"axisWeight": {}}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                compare(source, change)
+
+    def test_fw1_orders_shots_and_can_change_means(self):
+        shot = event("shot", "Shot", outcome="on_target", xg=.12, xgot=.18)
+        source = {"events": [shot], "profiles": [profile()]}
+        result = compare(source, {"actionMeans": {"G-SHOT": 69}})
+        base, draft = (result[variant]["profiles"][0]["axes"][0] for variant in ("baseline", "candidate"))
+        self.assertEqual(base["evidenceCount"], 1)
+        self.assertEqual(base["displayScore"], round(base["rawScore"]))
+        self.assertEqual(base["displayScore"] - draft["displayScore"], 4)
+
+    def test_benchmark_threshold_counts_stable_players_once(self):
+        profiles = [profile(actor=f"actor-{i}", player=f"player-{min(i, 18)}") for i in range(20)]
+        shots = [event(f"shot-{i}-{j}", "Shot", actor=f"actor-{i}", outcome="on_target", xg=.1)
+                 for i in range(20) for j in range(5)]
+        source = {"events": shots, "profiles": profiles}
+        first = compare(source)["baseline"]
+        self.assertEqual(first["benchmark"]["FW1"], {"qualifiedPlayers": 19, "distinctQualifiedScores": 1,
+                                                      "readyToFit": False, "referenceApplied": False})
+        self.assertTrue(first["profiles"][0]["axes"][0]["benchmarkEligible"])
+        profiles[-1]["player_key"] = "player-19"
+        flat = compare(source)["baseline"]["benchmark"]["FW1"]
+        self.assertFalse(flat["readyToFit"])
+        for shot in shots[-5:]:
+            shot["xg"] = .40
+        second = compare(source)["baseline"]["benchmark"]["FW1"]
+        self.assertEqual(second, {"qualifiedPlayers": 20, "distinctQualifiedScores": 2,
+                                  "readyToFit": True, "referenceApplied": False})
+
+    def test_representative_can_differ_from_ovr_and_respects_lineup(self):
+        axes = [{"axis_id": "FW1", "direct_score": 68.91, "direct_coverage": .61},
+                {"axis_id": "FW2", "direct_score": 62.0, "direct_coverage": .8}]
+        roles = [{"id": "A", "name": "A", "position": "FW", "weights": {"FW1": 100},
+                  "lineupPositions": ["CENTRAL_FORWARD"]},
+                 {"id": "B", "name": "B", "position": "FW", "weights": {"FW2": 100},
+                  "lineupPositions": ["WIDE_FORWARD"]}]
+        representative, ovr, _ = _role_scores(axes, roles, "FW", None)
+        self.assertEqual((representative["id"], ovr["id"]), ("B", "A"))
+        representative, ovr, _ = _role_scores(axes, roles, "FW", "CENTRAL_FORWARD")
+        self.assertEqual((representative["id"], ovr["id"]), ("A", "A"))

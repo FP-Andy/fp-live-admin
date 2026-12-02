@@ -1,0 +1,743 @@
+'use client';
+
+import Link from 'next/link';
+import { useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
+import { ConsoleEmpty } from '../../ConsoleTools';
+import { histogram, LabDistribution, peakDensityPercent, type AxisHistogram } from './LabDistribution';
+import {
+  axisOverviewHref, LAB_AXIS_POSITIONS, labAxisPosition, labHref, mean, profileKey, publishedAxisFor, publishedProfileFor, roleDefinitionError, targetRange,
+  type EventDraft, type LabEventDefinition, type LabAction, type LabAxis, type LabCatalog, type LabChanges, type LabDefinition, type LabProfile, type LabRole,
+  type LabAxisPosition, type LabReplay, type LabReplayEvent, type LabVariant, type PublishedProfile, type RoleDraft,
+} from './lab-model';
+import styles from './lab.module.css';
+
+const format = (value?: number | null, digits = 1) =>
+  value == null || !Number.isFinite(value) ? '—' : new Intl.NumberFormat('ko-KR', { maximumFractionDigits: digits }).format(value);
+const diff = (before?: number | null, after?: number | null) =>
+  before == null || after == null ? '—' : `${after > before ? '+' : ''}${format(after - before)}`;
+const percent = (ratio?: number) => ratio == null ? '—' : `${format(ratio * 100)}%`;
+const statuses: Record<string, string> = {
+  OBSERVED: '관측 충족', NEEDS_EVIDENCE: '근거 부족', UNOBSERVED: '미관측',
+};
+const locations: Record<string, string> = {
+  CENTRAL_FORWARD: '중앙 공격수', WIDE_FORWARD: '측면 공격수', MIDFIELDER: '미드필더',
+  CENTRAL_DEFENDER: '중앙 수비수', WIDE_DEFENDER: '측면 수비수', GOALKEEPER: '골키퍼',
+};
+const shotOutcomes: Record<string, string> = { goal: '득점', on_target: '유효 슛', off_target: '빗나간 슛', blocked: '차단된 슛' };
+const status = (value?: string) => value ? statuses[value] ?? value : '—';
+const location = (name?: string | null) => name ? locations[name] ?? name.replace(/_/g, ' ') : '위치 미확인';
+const profileLabel = (profile: LabProfile) => `${profile.label ?? profile.actorId} · ${profile.requestId != null ? `#${profile.requestId}` : profile.matchId}`;
+const positionEvidenceNames: Record<string, string> = { RECEPTION_POSITION: '수신 위치', SHOT_POSITION: '슛 준비 위치' };
+
+function Select({ label, value, onChange, children }: {
+  label: string; value: string; onChange: (value: string) => void; children: ReactNode;
+}) {
+  return <label className="field-stack">
+    <span className="field-label">{label}</span>
+    <select value={value} onChange={event => onChange(event.target.value)}>{children}</select>
+  </label>;
+}
+
+function Table({ caption, headers, children }: { caption: string; headers: string[]; children: ReactNode }) {
+  return <div className={styles.tableScroll}>
+    <table className={`console-reference-table ${styles.table}`}>
+      <caption className={styles.srOnly}>{caption}</caption>
+      <thead><tr>{headers.map(header => <th key={header} scope="col">{header}</th>)}</tr></thead>
+      <tbody>{children}</tbody>
+    </table>
+  </div>;
+}
+
+function Panel({ title, tools, children }: { title: string; tools?: ReactNode; children: ReactNode }) {
+  return <section className={`card card-panel ${styles.section}`}>
+    <div className={styles.heading}><h2>{title}</h2>{tools}</div>
+    {children}
+  </section>;
+}
+
+function Explanation({ item }: { item?: LabDefinition }) {
+  return item?.description ? <p className={styles.description}>{item.description}</p> : null;
+}
+
+function PairValue({ before, after }: { before?: number | null; after?: number | null }) {
+  return <strong className={styles.pairValue}>{format(before)} <span aria-hidden="true">→</span> {format(after)}</strong>;
+}
+
+type DetailTab = 'event' | 'action' | 'axis' | 'role';
+type PanelProps = { catalog: LabCatalog; replay: LabReplay | null; detailId: string | null };
+const sectionNames = { event: '이벤트', action: '액션', axis: '축', role: '역할' };
+
+function BackToList({ tab }: { tab: DetailTab }) {
+  return <Link className="btn-secondary" href={labHref(tab)}>{sectionNames[tab]} 목록</Link>;
+}
+
+function DefinitionNotFound({ tab }: { tab: DetailTab }) {
+  return <ConsoleEmpty title="이 정의를 찾을 수 없습니다."><BackToList tab={tab} /></ConsoleEmpty>;
+}
+
+function DefinitionLink({ tab, id, children }: { tab: DetailTab; id: string; children: ReactNode }) {
+  return <Link className={styles.catalogLink} href={labHref(tab, id)}>{children}</Link>;
+}
+
+type EventPanelProps = Pick<PanelProps, 'catalog' | 'detailId'> & {
+  changes: LabChanges; onEventChange: (id: string, edit?: EventDraft | null) => void;
+  readOnly: boolean; navigate: (id?: string) => void;
+};
+
+const blankEvent: EventDraft = { name: '', eventType: '', documentedCode: '', tags: [], description: '' };
+const modelEventKey = (value: string) => {
+  const token = value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return token === 'gain' ? 'acquisition' : token === 'interception' ? 'intercept' : token;
+};
+
+function EventEditor({ item, catalog, onSave, onCancel }: {
+  item?: LabEventDefinition; catalog: LabCatalog; onSave: (value: EventDraft) => void; onCancel: () => void;
+}) {
+  const [fields, setFields] = useState<EventDraft>(item ? {
+    name: item.name, eventType: item.eventType, documentedCode: item.documentedCode ?? '',
+    tags: item.tags ?? [], description: item.description,
+  } : blankEvent);
+  const [tagText, setTagText] = useState(fields.tags.join(', '));
+  const [error, setError] = useState('');
+  const update = (field: keyof Omit<EventDraft, 'tags'>, value: string) => setFields(old => ({ ...old, [field]: value }));
+
+  return <form className={styles.inset} onSubmit={event => {
+    event.preventDefault();
+    const value = { name: fields.name.trim(), eventType: fields.eventType.trim(),
+      description: fields.description.trim(), documentedCode: fields.documentedCode.trim(),
+      tags: [...new Set(tagText.split(',').map(tag => tag.trim()).filter(Boolean))] };
+    if (!value.name || !value.eventType || !value.description) {
+      setError('이벤트 이름, 유형, 설명을 입력하세요.');
+      return;
+    }
+    if (!item && ([...catalog.events, ...(catalog.runtimeEvents ?? [])].some(
+      row => modelEventKey(row.eventType) === modelEventKey(value.eventType),
+    ) || !/^[A-Za-z][A-Za-z0-9 _-]*$/.test(value.eventType))) {
+      setError('유형은 중복되지 않는 영문으로 시작하고 영문·숫자·공백·하이픈·밑줄만 쓸 수 있습니다.');
+      return;
+    }
+    if (value.tags.length > 20 || value.tags.some(tag => tag.length > 64)) {
+      setError('태그는 최대 20개, 한 태그는 64자 이내로 입력하세요.');
+      return;
+    }
+    onSave(value);
+  }}>
+    <div className={styles.eventFields}>
+      <label className="field-stack"><span className="field-label">이벤트 이름</span>
+        <input required maxLength={120} value={fields.name} onChange={event => update('name', event.target.value)} />
+      </label>
+      <label className="field-stack"><span className="field-label">이벤트 유형</span>
+        <input required maxLength={64} readOnly={!!item} value={fields.eventType} placeholder="예: Recovery Sprint"
+          onChange={event => update('eventType', event.target.value)} />
+      </label>
+      <label className="field-stack"><span className="field-label">기록 코드</span>
+        <input maxLength={64} value={fields.documentedCode} onChange={event => update('documentedCode', event.target.value)} />
+      </label>
+      <label className="field-stack"><span className="field-label">결과 태그 (쉼표로 구분)</span>
+        <input value={tagText} onChange={event => setTagText(event.target.value)} />
+      </label>
+    </div>
+    <label className="field-stack"><span className="field-label">이벤트 설명</span>
+      <textarea required rows={4} maxLength={1200} value={fields.description}
+        onChange={event => update('description', event.target.value)} />
+    </label>
+    <p className="field-help">이름, 설명, 기록 코드와 태그는 이 브라우저의 개선본에 저장됩니다. 계산은 기존 이벤트 유형과 연결된 액션 규칙을 따릅니다.</p>
+    {error && <p className={styles.warning} role="alert">{error}</p>}
+    <div className={styles.controls}>
+      <button type="submit" className="primary">개선본에 저장</button>
+      <button type="button" onClick={onCancel}>취소</button>
+    </div>
+  </form>;
+}
+
+export function EventPanel({ catalog, detailId, changes, onEventChange: setEvent, readOnly, navigate }: EventPanelProps) {
+  const [editing, setEditing] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  const definitions = changes.eventDefinitions ?? {};
+  const originals = new Map(catalog.events.map(item => [item.id, item]));
+  const active = readOnly ? catalog.events : [
+    ...catalog.events.flatMap(item => {
+      const edit = definitions[item.id];
+      return edit === null ? [] : [{ ...item, ...edit }];
+    }),
+    ...Object.entries(definitions).flatMap(([id, edit]) =>
+      id.startsWith('draft-') && edit ? [{ id, actionIds: [], taggingCodes: [], ...edit }] : []),
+  ];
+  const removed = catalog.events.filter(item => definitions[item.id] === null);
+  if (detailId === 'new' && !readOnly) return <Panel title="이벤트 추가" tools={<BackToList tab="event" />}>
+    <p className={styles.description}>새 이벤트 정의를 개선본에 추가합니다. 새 유형에 연결된 채점 액션이 있을 때 점수를 계산합니다.</p>
+    <EventEditor catalog={{ ...catalog, events: [...catalog.events, ...active.filter(item => !originals.has(item.id))] }} onCancel={() => navigate()}
+      onSave={value => {
+        const id = 'draft-' + crypto.randomUUID();
+        setEvent(id, value);
+        navigate(id);
+      }} />
+  </Panel>;
+
+  if (!detailId) return <Panel title={`이벤트 정의 ${active.length}종`}
+    tools={!readOnly && <Link className="btn-secondary" href={labHref('event', 'new')}>이벤트 추가</Link>}>
+    <Table caption="이벤트 정의 목록" headers={['이벤트', '기록 코드', '결과 태그', '연결 액션']}>
+      {active.map(item => <tr key={item.id} className={styles.catalogRow}>
+        <th scope="row"><DefinitionLink tab="event" id={item.id}>{item.name}</DefinitionLink>
+          {!readOnly && definitions[item.id] && <small className={styles.draftLabel}>{originals.has(item.id) ? '수정' : '추가'}</small>}
+        </th>
+        <td><code>{item.documentedCode || '—'}</code></td>
+        <td>{item.tags?.join(' · ') || '—'}</td>
+        <td>{item.actionIds.length}개</td>
+      </tr>)}
+    </Table>
+    {!readOnly && removed.length > 0 && <details className={styles.diagnostics}>
+      <summary>삭제한 이벤트 {removed.length}종</summary>
+      {removed.map(item => <div key={item.id} className={styles.heading}>
+        <span>{item.name}</span><button type="button" onClick={() => setEvent(item.id)}>복원</button>
+      </div>)}
+    </details>}
+  </Panel>;
+
+  const item = active.find(event => event.id === detailId);
+  if (!item) return <DefinitionNotFound tab="event" />;
+  if (!readOnly && editing === item.id) return <Panel title={`${item.name} 수정`} tools={<BackToList tab="event" />}>
+    <EventEditor key={item.id} item={item} catalog={catalog} onCancel={() => setEditing(null)}
+      onSave={value => { setEvent(item.id, value); setEditing(null); }} />
+  </Panel>;
+
+  const actions = catalog.actions.filter(action => item.actionIds.includes(action.id));
+  return <Panel title={item.name} tools={<BackToList tab="event" />}>
+    <dl className={styles.metrics}>
+      <div><dt>이벤트 유형</dt><dd>{item.eventType}</dd></div>
+      <div><dt>정의의 기록 코드</dt><dd><code>{item.documentedCode || '—'}</code></dd></div>
+      <div><dt>현재 FPA 입력 코드</dt><dd><code>{item.taggingCodes?.join(' · ') || '—'}</code></dd></div>
+      <div><dt>결과 태그</dt><dd>{item.tags?.join(' · ') || '—'}</dd></div>
+    </dl>
+    <Explanation item={item} />
+    {!readOnly && <div className={styles.controls}>
+      <button type="button" onClick={() => { setConfirmDelete(null); setEditing(item.id); }}>이벤트 수정</button>
+      <button type="button" onClick={() => setConfirmDelete(item.id)}>이벤트 삭제</button>
+      {originals.has(item.id) && definitions[item.id] && <button type="button" onClick={() => setEvent(item.id)}>정본 값으로 되돌리기</button>}
+    </div>}
+    {!readOnly && confirmDelete === item.id && <div className={styles.inset}>
+      <p className={styles.warning}>이 이벤트의 점수와 연결 액션 {actions.length}종이 개선본 재계산에서 제외됩니다.</p>
+      <div className={styles.controls}>
+        <button type="button" onClick={() => {
+          setEvent(item.id, originals.has(item.id) ? null : undefined);
+          setConfirmDelete(null);
+          navigate();
+        }}>개선본에서 삭제</button>
+        <button type="button" onClick={() => setConfirmDelete(null)}>취소</button>
+      </div>
+    </div>}
+    {actions.length ? <Table caption="이벤트에 연결된 액션" headers={['연결 액션', '가치 모델', '목표 평균']}>
+      {actions.map(action => <tr key={action.id} className={styles.catalogRow}>
+        <th scope="row"><DefinitionLink tab="action" id={action.id}>{action.name} <code>{action.id}</code></DefinitionLink></th>
+        <td>{action.modelIds.join(' · ')}</td><td>{format(action.targetMean)}점</td>
+      </tr>)}
+    </Table> : <p className="field-help">연결된 채점 액션이 없습니다.</p>}
+  </Panel>;
+}
+
+function actionScores(events: LabReplayEvent[] | undefined, actionId: string, effectType: 'effects' | 'axisOnlyEffects', outcome?: string) {
+  return (events ?? []).flatMap(event => !outcome || event.outcome === outcome
+    ? (event[effectType] ?? []).filter(effect => effect.actionId === actionId).map(effect => effect.score)
+    : []);
+}
+
+type EditableProps = PanelProps & {
+  changes: LabChanges;
+  setChanges: Dispatch<SetStateAction<LabChanges>>;
+  comparisonControls?: ReactNode;
+  readOnly?: boolean;
+};
+
+export function ActionPanel(props: EditableProps) {
+  const { catalog, detailId } = props;
+  if (!detailId) return <Panel title={`액션 정의 ${catalog.actions.length}종`}>
+    <Table caption="액션 정의 목록" headers={['액션', '연결 이벤트', '가치 모델', '목표 평균']}>
+      {catalog.actions.map(item => <tr key={item.id} className={styles.catalogRow}>
+        <th scope="row"><DefinitionLink tab="action" id={item.id}>{item.name} <code>{item.id}</code></DefinitionLink></th>
+        <td>{catalog.events.find(event => event.id === item.eventId)?.name ?? item.eventType}</td>
+        <td>{item.modelIds.join(' · ')}</td><td>{format(item.targetMean)}점</td>
+      </tr>)}
+    </Table>
+  </Panel>;
+  const item = catalog.actions.find(action => action.id === detailId);
+  return item ? <ActionDetail key={item.id} {...props} item={item} /> : <DefinitionNotFound tab="action" />;
+}
+
+function ActionDetail({ catalog, replay, changes, setChanges, comparisonControls, readOnly, item }: EditableProps & { item: LabAction }) {
+  const [outcome, setOutcome] = useState('');
+  const event = catalog.events.find(entry => entry.id === item.eventId);
+  const eventEdit = readOnly ? undefined : changes.eventDefinitions?.[item.eventId];
+  const summary = (variant?: LabVariant) => {
+    const stats = variant?.distributions?.actions[item.id];
+    return (outcome ? stats?.byOutcome?.[outcome] : stats) ?? histogram(actionScores(variant?.events, item.id, 'effects', outcome));
+  };
+  const before = summary(replay?.baseline);
+  const after = summary(replay?.candidate);
+  const candidateStats = replay?.candidate.distributions?.actions[item.id];
+  const candidateTarget = outcome ? candidateStats?.byOutcome?.[outcome]?.targetMean : candidateStats?.targetMean;
+  const axisOnlyBefore = actionScores(replay?.baseline.events, item.id, 'axisOnlyEffects');
+  const axisOnlyAfter = actionScores(replay?.candidate.events, item.id, 'axisOnlyEffects');
+  const eventsLimited = replay?.candidate.eventCount != null && replay.candidate.eventCount > replay.candidate.events.length;
+  const { min, max } = targetRange(item);
+  const value = readOnly ? item.targetMean : changes.actionMeans?.[item.id] ?? item.targetMean;
+  const edit = (next: number) => setChanges(old => {
+    const actionMeans = { ...old.actionMeans };
+    if (next === item.targetMean) delete actionMeans[item.id];
+    else actionMeans[item.id] = next;
+    return { ...old, actionMeans };
+  });
+
+  return <Panel title={item.name} tools={<BackToList tab="action" />}>
+    {!readOnly && <div className={styles.controls}>
+      <label className="field-stack"><span className="field-label">목표 평균</span>
+        <input type="number" min={min} max={max} step="0.1" value={value} onChange={event => edit(Number(event.target.value))} />
+      </label>
+      {value !== item.targetMean && <button type="button" onClick={() => edit(item.targetMean)}>이 평균 되돌리기</button>}
+    </div>}
+    <Explanation item={item} />
+    <dl className={styles.metrics}>
+      <div><dt>연결 이벤트</dt><dd>
+        {eventEdit === null ? `${event?.name ?? item.eventType} · 개선본에서 제외`
+          : event ? <Link href={labHref('event', event.id)}>{eventEdit?.name ?? event.name}</Link> : item.eventType}
+      </dd></div>
+      <div><dt>가치 모델</dt><dd>{item.modelIds.join(' · ')}</dd></div>
+      <div><dt>기준 목표 평균</dt><dd>{format(item.targetMean)}점</dd></div>
+    </dl>
+    {item.outcomeMeans && <div className={styles.tokenList} aria-label={readOnly ? '결과별 기준 목표 평균' : '결과별 후보 목표 평균'}>
+      {Object.entries(item.outcomeMeans).map(([outcome, base]) => <span key={outcome}>
+        {shotOutcomes[outcome] ?? outcome} {format(base + value - item.targetMean)}점
+      </span>)}
+    </div>}
+    {comparisonControls}
+    {replay && <>
+      {item.outcomeMeans && <div className={styles.controls}>
+        <Select label="슛 결과" value={outcome} onChange={setOutcome}>
+          <option value="">전체 결과</option>
+          {Object.keys(item.outcomeMeans).map(key => <option key={key} value={key}>{shotOutcomes[key] ?? key}</option>)}
+        </Select>
+      </div>}
+      <LabDistribution title={`${item.name} 점수 분포${outcome ? ` · ${shotOutcomes[outcome] ?? outcome}` : ''}`} unit="효과"
+        before={before} after={after} edges={replay.candidate.distributions?.binEdges ?? replay.baseline.distributions?.binEdges}
+        densityScores={replay.candidate.distributions?.densityScores ?? replay.baseline.distributions?.densityScores}
+        candidateTarget={candidateTarget} />
+      {!outcome && !!(axisOnlyBefore.length || axisOnlyAfter.length) && <dl className={styles.metrics}>
+        <div><dt>{eventsLimited ? '상세 응답 내 ' : ''}축 전용 효과 평균 전 → 후</dt>
+          <dd><PairValue before={mean(axisOnlyBefore)} after={mean(axisOnlyAfter)} /> <small className="field-help">{axisOnlyAfter.length}건</small></dd>
+        </div>
+      </dl>}
+    </>}
+  </Panel>;
+}
+
+function AxisComparison({ baseline, candidate, published, readiness, minPlayers }: {
+  baseline?: LabProfile; candidate: LabProfile; published?: PublishedProfile;
+  readiness?: LabVariant['benchmark']; minPlayers: number;
+}) {
+  const baselineById = new Map(baseline?.axes.map(axis => [axis.id, axis]) ?? []);
+  const publishedById = new Map(candidate.axes.map(axis => [axis.id, publishedAxisFor(published, axis)]));
+  const joinedPublished = new Set(publishedById.values());
+  const unmatched = published?.radar.filter(axis => !joinedPublished.has(axis)) ?? [];
+  const radarAverage = (profile?: LabProfile) => mean(profile?.axes.map(axis => axis.displayScore ?? 50) ?? []);
+  return <div className={styles.inset}>
+    <div className={styles.heading}>
+      <h3>선수 6축 비교</h3>
+      <div className={styles.legend}><span>기준</span><span>후보</span></div>
+    </div>
+    <div className={styles.controls}>
+      <strong>6축 평균</strong> <PairValue before={radarAverage(baseline)} after={radarAverage(candidate)} />
+      <small className="field-help">미관측 축은 평균 계산에 50점으로 반영</small>
+    </div>
+    <div className={styles.bars}>
+      {candidate.axes.map(axis => {
+        const left = baselineById.get(axis.id)?.displayScore;
+        const right = axis.displayScore;
+        return <div className={styles.barRow} key={axis.id}>
+          <strong>{axis.name}</strong>
+          <div className={styles.tracks} aria-hidden="true">
+            <div><i style={{ width: `${left ?? 0}%` }} /></div>
+            <div><i style={{ width: `${right ?? 0}%` }} /></div>
+          </div>
+          <PairValue before={left} after={right} />
+        </div>;
+      })}
+    </div>
+    <Table caption="요청 레이더와 Lab 6축 비교" headers={['축', 'FinePlay 신청 레이더', 'Lab 원점수 전 → 후', '직접 관측 전 → 후', '가중치 관측 범위 전 → 후', '후보 상태']}>
+      {candidate.axes.map(axis => {
+        const before = baselineById.get(axis.id);
+        const official = publishedById.get(axis.id);
+        return <tr key={axis.id}>
+          <th scope="row">{axis.name}</th>
+          <td>{official ? <>{format(official.score)}점 · {official.evidenceCount ?? '—'}건 · {status(official.status)}</> : '—'}</td>
+          <td><PairValue before={before?.rawScore} after={axis.rawScore} /></td>
+          <td>{before?.evidenceCount ?? '—'} → {axis.evidenceCount}건</td>
+          <td>{percent(before?.coverage)} → {percent(axis.coverage)}</td>
+          <td>{axis.evidenceCount > 0 && axis.evidenceCount < 5 ? '잠정' : status(axis.status)}
+            {readiness?.[axis.id] && <small className="field-help">
+            {' · 기준표 표본 '}{readiness[axis.id].qualifiedPlayers}/{minPlayers}명
+          </small>}</td>
+        </tr>;
+      })}
+    </Table>
+    <p className="field-help">기준표 표본은 관측 조건을 충족한 고유 선수 수입니다. Lab 비교에 기준표 보정을 적용하지 않습니다.</p>
+    {!published?.radar.length && <p className="field-help">선택한 선수와 연결된 FinePlay 신청 레이더가 없습니다.</p>}
+    {!!unmatched.length && <Table caption="별도로 표시한 FinePlay 신청 레이더" headers={['연결되지 않은 FinePlay 축', '점수', '관측', '상태']}>
+      {unmatched.map((axis, index) => <tr key={`${axis.axisId ?? axis.axis}-${index}`}>
+        <th scope="row">{axis.axis ?? axis.axisId ?? '—'}</th><td>{format(axis.score)}</td>
+        <td>{axis.evidenceCount ?? '—'}</td><td>{status(axis.status)}</td>
+      </tr>)}
+    </Table>}
+  </div>;
+}
+
+const axisPositionLabels: Record<LabAxisPosition, string> = { FW: '공격수', MF: '미드필더', DF: '수비수', GK: '골키퍼' };
+type AxisCohort = 'observed' | 'withUnobservedAs50';
+
+function AxisCohortControl({ cohort, setCohort }: { cohort: AxisCohort; setCohort: (cohort: AxisCohort) => void }) {
+  return <Select label="분포에 포함할 표본" value={cohort} onChange={value => setCohort(value === 'withUnobservedAs50' ? value : 'observed')}>
+    <option value="observed">직접 관측 선수–경기</option>
+    <option value="withUnobservedAs50">미관측 선수–경기 포함 (50점)</option>
+  </Select>;
+}
+
+function axisDistribution(variant: LabVariant, axisId: string, targetMean: number): AxisHistogram | null {
+  const summary = variant.distributions?.axes[axisId];
+  if (summary) return summary;
+  if (variant.profileCount != null && variant.profileCount > variant.profiles.length) return null;
+  const rows = variant.profiles.flatMap(profile => profile.axes.filter(item => item.id === axisId));
+  const observed = rows.flatMap(item => item.displayScore == null ? [] : [item.displayScore]);
+  const qualifiedCount = rows.filter(item => item.displayScore != null && item.status === 'OBSERVED').length;
+  return {
+    targetMean, observedCount: observed.length, unobservedCount: rows.length - observed.length,
+    provisionalCount: observed.length - qualifiedCount, qualifiedCount,
+    observed: histogram(observed), withUnobservedAs50: histogram(rows.map(item => item.displayScore ?? 50)),
+    rawObserved: histogram(rows.flatMap(item => item.displayScore == null || item.rawScore == null ? [] : [item.rawScore])),
+  };
+}
+
+function AxisOverview({ catalog, replay, comparisonControls, position }: Pick<EditableProps, 'catalog' | 'replay' | 'comparisonControls'> & { position: LabAxisPosition }) {
+  const [cohort, setCohort] = useState<AxisCohort>('observed');
+  const cards = catalog.axes.filter(axis => axis.position === position).map(axis => ({ axis,
+    before: replay ? axisDistribution(replay.baseline, axis.id, catalog.benchmark.mean) : null,
+    after: replay ? axisDistribution(replay.candidate, axis.id, catalog.benchmark.mean) : null,
+  }));
+  const axesName = axisPositionLabels[position];
+  const firstSummary = cards.find(card => card.after)?.after;
+  const profileCount = firstSummary ? firstSummary.observedCount + firstSummary.unobservedCount : null;
+  const edges = replay?.candidate.distributions?.binEdges ?? replay?.baseline.distributions?.binEdges;
+  const densityScores = replay?.candidate.distributions?.densityScores ?? replay?.baseline.distributions?.densityScores;
+  const maxDensityPercent = peakDensityPercent(cards.flatMap(({ before, after }) => [before?.[cohort], after?.[cohort]]), edges, densityScores);
+  const baseEvidence = replay?.baseline.evidenceCoverage?.byPosition[position]?.models;
+  const candidateEvidence = replay?.candidate.evidenceCoverage?.byPosition[position]?.models;
+
+  return <Panel title="포지션별 6축 분포">
+    <nav className={styles.axisPositionNav} aria-label="포지션 선택">
+      {LAB_AXIS_POSITIONS.map(option => <Link className="btn-secondary" key={option} href={axisOverviewHref(option)}
+        aria-current={position === option ? 'page' : undefined}>{axisPositionLabels[option]} <small>{option}</small></Link>)}
+    </nav>
+    {comparisonControls}
+    <section id="xfp-lab-distribution" className={styles.section} aria-label={`${axesName} 6축 분포`}>
+      <div className={styles.heading}>
+        <div>
+          <h3>{axesName} · {cards.length}축</h3>
+          {profileCount != null && <p className={styles.description}>선수–경기 {format(profileCount, 0)}건 · 가로축 점수 · 세로축 확률밀도 (%/점)</p>}
+        </div>
+        {replay && <AxisCohortControl cohort={cohort} setCohort={setCohort} />}
+      </div>
+      {!replay && <p className="field-help">실경기 표본을 불러오면 이 포지션의 6축 점수 분포가 표시됩니다.</p>}
+      {baseEvidence && candidateEvidence && <dl className={styles.metrics}>
+        <div><dt>PC 채점 이벤트</dt><dd><PairValue before={baseEvidence.PC.scoredEventCount} after={candidateEvidence.PC.scoredEventCount} /></dd></div>
+        <div><dt>상대 EPV · 개입 위치 추정</dt><dd><PairValue before={baseEvidence.EPV.basisCounts.opponent_epv_at_stop ?? 0}
+          after={candidateEvidence.EPV.basisCounts.opponent_epv_at_stop ?? 0} /></dd></div>
+        <div><dt>상대 EPV · 전진 차단</dt><dd><PairValue before={baseEvidence.EPV.basisCounts.opponent_epv_gain_denied ?? 0}
+          after={candidateEvidence.EPV.basisCounts.opponent_epv_gain_denied ?? 0} /></dd></div>
+        <div><dt>상대 EPV · 전후 모델값 감소</dt><dd><PairValue before={baseEvidence.EPV.basisCounts.opponent_epv_drop ?? 0}
+          after={candidateEvidence.EPV.basisCounts.opponent_epv_drop ?? 0} /></dd></div>
+      </dl>}
+      <div className={styles.axisOverviewGrid}>
+        {cards.map(({ axis, before, after }) => {
+          const title = `${axis.id} · ${axis.name}`;
+          const href = labHref('axis', axis.id);
+          return <article className={styles.axisOverviewItem} key={axis.id}>
+            {before && after ? <>
+              <LabDistribution id={null} compact title={title} titleHref={href} unit="선수–경기" before={before[cohort]} after={after[cohort]}
+                edges={edges} densityScores={densityScores} maxDensityPercent={maxDensityPercent}
+                candidateTarget={after.targetMean} referenceLabel="축 기준점" />
+              <p className="field-help">직접 관측 {format(before.observedCount, 0)} → {format(after.observedCount, 0)}건
+                {' · '}미관측 {format(before.unobservedCount, 0)} → {format(after.unobservedCount, 0)}건</p>
+            </> : <div className={styles.inset}>
+              <h3><Link href={href}>{title}</Link></h3>
+              <p className={styles.description}>{replay ? '이 축의 전체 분포를 확인할 수 없습니다.' : axis.description}</p>
+            </div>}
+          </article>;
+        })}
+      </div>
+    </section>
+    <details className={styles.diagnostics}>
+      <summary>전체 {catalog.axes.length}축 정의</summary>
+      <Table caption="축 정의 목록" headers={['축', '포지션', '정의', '직접 반영 항목']}>
+        {catalog.axes.map(axis => <tr key={axis.id} className={styles.catalogRow}>
+          <th scope="row"><DefinitionLink tab="axis" id={axis.id}><code>{axis.id}</code> {axis.name}</DefinitionLink></th>
+          <td>{axis.position}</td><td>{axis.description}</td><td>{Object.keys(axis.weights).length}개</td>
+        </tr>)}
+      </Table>
+    </details>
+  </Panel>;
+}
+
+export function AxisPanel(props: EditableProps & { position: LabAxisPosition }) {
+  const { catalog, detailId } = props;
+  if (!detailId) return <AxisOverview {...props} />;
+  const axis = catalog.axes.find(item => item.id === detailId);
+  return axis ? <AxisDetail key={axis.id} {...props} axis={axis} /> : <DefinitionNotFound tab="axis" />;
+}
+
+function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, readOnly, axis }: EditableProps & { axis: LabAxis }) {
+  const [profileId, setProfileId] = useState('');
+  const [actionToAdd, setActionToAdd] = useState('');
+  const [cohort, setCohort] = useState<AxisCohort>('observed');
+  const weights = readOnly ? axis.weights : changes.axisWeights?.[axis.id] ?? axis.weights;
+  const options = catalog.actions.filter(action => !(action.id in weights));
+  const candidateProfiles = (replay?.candidate.profiles ?? []).filter(profile => profile.position === axis.position);
+  const candidate = candidateProfiles.find(profile => profileKey(profile) === profileId) ?? candidateProfiles[0];
+  const baseline = replay?.baseline.profiles.find(profile => candidate && profileKey(profile) === profileKey(candidate));
+  const profilesLimited = replay?.candidate.profileCount != null && replay.candidate.profileCount > replay.candidate.profiles.length;
+  const total = Object.values(weights).reduce((sum, weight) => sum + weight, 0);
+  const position = labAxisPosition(axis.position);
+  const before = replay ? axisDistribution(replay.baseline, axis.id, catalog.benchmark.mean) : null;
+  const after = replay ? axisDistribution(replay.candidate, axis.id, catalog.benchmark.mean) : null;
+
+  const edit = (values?: Record<string, number>) => setChanges(old => {
+    const axisWeights = { ...old.axisWeights };
+    if (values) axisWeights[axis.id] = values;
+    else delete axisWeights[axis.id];
+    return { ...old, axisWeights };
+  });
+
+  return <Panel title={`${axis.id} · ${axis.name}`} tools={<Link className="btn-secondary" href={axisOverviewHref(position)}>{axisPositionLabels[position]} 6축 분포</Link>}>
+    <Explanation item={axis} />
+    <div className={styles.inset}>
+      <div className={styles.heading}><h3>직접 반영 가중치</h3>
+        {!readOnly && <span className={Math.abs(total - 100) <= 1e-8 ? styles.good : styles.warning}>합계 {format(total, 2)}%</span>}
+      </div>
+      <Table caption="축 가중치" headers={readOnly ? ['액션 또는 위치 근거', '가중치'] : ['액션 또는 위치 근거', '기준', '후보 (%)', '제거']}>
+        {Object.entries(weights).map(([id, value]) => {
+          const actionName = catalog.actions.find(action => action.id === id)?.name ?? positionEvidenceNames[id] ?? id;
+          return <tr key={id}>
+            <th scope="row">{actionName} <code>{id}</code></th><td>{format(axis.weights[id] ?? 0)}%</td>
+            {!readOnly && <><td><input className={styles.weight} type="number" aria-label={`${actionName} 가중치`} value={value}
+              min="0" max="100" step="0.1" onChange={event => edit({ ...weights, [id]: Number(event.target.value) })} /></td>
+            <td><button type="button" aria-label={`${actionName} 제거`} onClick={() => {
+              const next = { ...weights };
+              delete next[id];
+              edit(next);
+            }}>제거</button></td></>}
+          </tr>;
+        })}
+      </Table>
+      {!readOnly && <><div className={styles.controls}>
+        <Select label="연결할 기존 액션" value={actionToAdd} onChange={setActionToAdd}>
+          <option value="">액션 선택</option>
+          {options.map(action => <option key={action.id} value={action.id}>{action.name} · {action.id}</option>)}
+          {Object.keys(axis.weights).filter(id => !(id in weights) && !catalog.actions.some(action => action.id === id))
+            .map(id => <option key={id} value={id}>{positionEvidenceNames[id] ?? id}</option>)}
+        </Select>
+        <button type="button" disabled={!actionToAdd || actionToAdd in weights} onClick={() => {
+          edit({ ...weights, [actionToAdd]: 0 });
+          setActionToAdd('');
+        }}>추가</button>
+        {changes.axisWeights?.[axis.id] && <button type="button" onClick={() => edit()}>이 축 되돌리기</button>}
+      </div>
+      <p className="field-help">가중치 합계가 100%일 때 재계산할 수 있습니다.</p></>}
+    </div>
+    {comparisonControls}
+    {replay && before && after && <>
+      <div className={styles.controls}>
+        <AxisCohortControl cohort={cohort} setCohort={setCohort} />
+      </div>
+      <dl className={styles.metrics}>
+        <div><dt>직접 관측</dt><dd>{before.observedCount} → {after.observedCount}</dd></div>
+        <div><dt>미관측</dt><dd>{before.unobservedCount} → {after.unobservedCount}</dd></div>
+        <div><dt>관측 조건 충족</dt><dd>{before.qualifiedCount} → {after.qualifiedCount}</dd></div>
+        <div><dt>직접 관측 · 조건 미충족</dt><dd>{before.provisionalCount} → {after.provisionalCount}</dd></div>
+      </dl>
+      <LabDistribution title={`${axis.name} 점수 분포`} unit="선수-경기" before={before[cohort]} after={after[cohort]}
+        edges={replay.candidate.distributions?.binEdges ?? replay.baseline.distributions?.binEdges}
+        densityScores={replay.candidate.distributions?.densityScores ?? replay.baseline.distributions?.densityScores}
+        candidateTarget={after.targetMean} referenceLabel="축 기준점" />
+    </>}
+    {replay && !(before && after) && <div id="xfp-lab-distribution">
+      <ConsoleEmpty title="이 축의 전체 분포를 확인할 수 없습니다." />
+    </div>}
+    {profilesLimited && <p className="field-help">아래 선수별 비교는 상세 응답에 포함된 일부 표본을 보여줍니다.</p>}
+    {candidate && <div className={styles.controls}>
+      <Select label="비교 선수" value={profileKey(candidate)} onChange={setProfileId}>
+        {candidateProfiles.map(profile => <option key={profileKey(profile)} value={profileKey(profile)}>
+          {profileLabel(profile)} · {location(profile.lineupPosition)}
+        </option>)}
+      </Select>
+    </div>}
+    {candidate ? <AxisComparison baseline={baseline} candidate={candidate} published={publishedProfileFor(replay, candidate)}
+      readiness={replay?.candidate.benchmark} minPlayers={catalog.benchmark.minPlayers} />
+      : <ConsoleEmpty title={replay
+        ? profilesLimited ? '상세 응답에 이 포지션의 선수 표본이 없습니다.' : `${axis.position} 비교 선수의 포지션 근거가 없습니다.`
+        : '표본을 불러오면 6축을 비교할 수 있습니다.'} />}
+    {candidateProfiles.length > 0 && <RoleComparison profiles={candidateProfiles} baselineProfiles={replay?.baseline.profiles ?? []} />}
+  </Panel>;
+}
+
+function lineupGroup(profile: LabProfile) {
+  const value = profile.lineupPosition?.toUpperCase() ?? '';
+  if (/CENT(RAL|ER|RE)/.test(value)) return '중앙';
+  if (/WIDE/.test(value)) return '측면';
+  return '기타 / 미확인';
+}
+
+export function RolePanel(props: EditableProps) {
+  const { catalog, detailId, changes, readOnly } = props;
+  if (!detailId) return <Panel title={`역할 정의 ${catalog.roles.length}종`}>
+    <Table caption="역할 정의 목록" headers={['역할', '포지션', '라인업 위치', '설명']}>
+      {catalog.roles.map(role => {
+        const definition = readOnly ? role : changes.roleDefinitions?.[role.id] ?? role;
+        return <tr key={role.id} className={styles.catalogRow}>
+          <th scope="row"><DefinitionLink tab="role" id={role.id}>{definition.name}</DefinitionLink></th>
+          <td>{role.position}</td><td>{role.lineupPositions.map(location).join(' · ') || '—'}</td>
+          <td>{definition.description || '—'}</td>
+        </tr>;
+      })}
+    </Table>
+  </Panel>;
+  const role = catalog.roles.find(item => item.id === detailId);
+  return role ? <RoleDetail key={role.id} {...props} role={role} /> : <DefinitionNotFound tab="role" />;
+}
+
+function RoleDefinitionEditor({ definition, onSave, onCancel }: { definition: RoleDraft; onSave: (next: RoleDraft) => void; onCancel: () => void }) {
+  const [name, setName] = useState(definition.name);
+  const [description, setDescription] = useState(definition.description);
+  const [error, setError] = useState<string | null>(null);
+  return <form className={styles.inset} onSubmit={event => {
+    event.preventDefault();
+    const next = { name: name.trim(), description: description.trim() };
+    const validation = roleDefinitionError(next);
+    if (validation) setError(validation);
+    else onSave(next);
+  }}>
+    <label className="field-stack"><span className="field-label">역할 이름</span>
+      <input required value={name} onChange={event => setName(event.target.value)} />
+    </label>
+    <label className="field-stack"><span className="field-label">역할 설명</span>
+      <textarea rows={3} value={description} onChange={event => setDescription(event.target.value)} />
+    </label>
+    {error && <p className={styles.warning} role="alert">{error}</p>}
+    <div className={styles.controls}>
+      <button type="submit" className="primary">개선본에 저장</button>
+      <button type="button" onClick={onCancel}>취소</button>
+    </div>
+  </form>;
+}
+
+function RoleDetail({ catalog, role, replay, changes, setChanges, comparisonControls, readOnly }: EditableProps & { role: LabRole }) {
+  const [editing, setEditing] = useState(false);
+  const definition = readOnly ? role : { ...role, ...changes.roleDefinitions?.[role.id] };
+  const weights = readOnly ? role.weights : changes.roleWeights?.[role.id] ?? role.weights;
+  const total = Object.values(weights).reduce((sum, weight) => sum + weight, 0);
+  const profiles = (replay?.candidate.profiles ?? []).filter(profile => profile.position === role.position);
+  const profilesLimited = replay?.candidate.profileCount != null && replay.candidate.profileCount > replay.candidate.profiles.length;
+  const edit = (next: Record<string, number> = role.weights) => setChanges(old => {
+    const roleWeights = { ...old.roleWeights };
+    if (Object.entries(role.weights).every(([axis, weight]) => next[axis] === weight)) delete roleWeights[role.id];
+    else roleWeights[role.id] = next;
+    return { ...old, roleWeights };
+  });
+  const editDefinition = (next?: RoleDraft) => {
+    setChanges(old => {
+      const roleDefinitions = { ...old.roleDefinitions };
+      if (!next || next.name === role.name && next.description === role.description) delete roleDefinitions[role.id];
+      else roleDefinitions[role.id] = next;
+      return { ...old, roleDefinitions };
+    });
+    setEditing(false);
+  };
+  return <Panel title={definition.name} tools={<BackToList tab="role" />}>
+    <Explanation item={definition} />
+    {!readOnly && (editing
+      ? <RoleDefinitionEditor definition={definition} onSave={editDefinition} onCancel={() => setEditing(false)} />
+      : <div className={styles.controls}>
+        <button type="button" onClick={() => setEditing(true)}>역할 정의 수정</button>
+        {changes.roleDefinitions?.[role.id] && <button type="button" onClick={() => editDefinition()}>정본 정의로 되돌리기</button>}
+      </div>)}
+    <p className="field-help">포지션 {role.position}</p>
+    {role.lineupPositions.length ? <p className="field-help">라인업 위치 {role.lineupPositions.map(location).join(' · ')}</p> : null}
+    <div className={styles.inset}>
+      <div className={styles.heading}><h3>연결 축 가중치</h3>
+        {!readOnly && <span className={Math.abs(total - 100) <= 1e-8 ? styles.good : styles.warning}>합계 {format(total, 2)}%</span>}
+      </div>
+      <Table caption="역할의 축 가중치" headers={readOnly ? ['연결 축', '가중치'] : ['연결 축', '기준', '후보 (%)']}>
+        {Object.entries(role.weights).map(([id, weight]) => {
+          const name = catalog.axes.find(axis => axis.id === id)?.name ?? id;
+          return <tr key={id}>
+            <th scope="row"><Link href={labHref('axis', id)}><code>{id}</code> {name}</Link></th>
+            <td>{format(weight)}%</td>
+            {!readOnly && <td><input className={styles.weight} type="number" aria-label={`${name} 역할 가중치`}
+              min="0" max="100" step="0.1" value={weights[id] ?? 0}
+              onChange={event => edit({ ...weights, [id]: Number(event.target.value) })} /></td>}
+          </tr>;
+        })}
+      </Table>
+      {!readOnly && <p className="field-help">0%인 축은 이 역할 점수 계산에서 빠집니다. 합계가 100%일 때 재계산할 수 있습니다.</p>}
+      {!readOnly && changes.roleWeights?.[role.id] && <div className={styles.controls}>
+        <button type="button" onClick={() => edit()}>이 가중치 되돌리기</button>
+      </div>}
+    </div>
+    {comparisonControls}
+    {profilesLimited && <p className="field-help">역할과 OVR 비교는 상세 응답에 포함된 일부 선수–경기 표본을 사용합니다.</p>}
+    {profiles.length > 0
+      ? <RoleComparison profiles={profiles} baselineProfiles={replay?.baseline.profiles ?? []} role={role} />
+      : <ConsoleEmpty title={replay
+        ? profilesLimited ? '상세 응답에 이 포지션의 선수 표본이 없습니다.' : `${role.position} 비교 선수의 포지션 근거가 없습니다.`
+        : '표본을 불러오면 역할과 OVR을 비교할 수 있습니다.'} />}
+  </Panel>;
+}
+
+function RoleComparison({ profiles, baselineProfiles, role }: { profiles: LabProfile[]; baselineProfiles: LabProfile[]; role?: LabRole }) {
+  const baseline = new Map(baselineProfiles.map(profile => [profileKey(profile), profile]));
+  return <details className={styles.diagnostics} open={role ? true : undefined}>
+    <summary>{role ? '같은 표본의 역할 점수와 선수 OVR' : '같은 표본의 선수 OVR'}</summary>
+      <Table caption="라인업 위치별 OVR 비교" headers={['라인업 위치', '선수', '평균 OVR 전', '평균 OVR 후', '변화']}>
+        {['중앙', '측면', '기타 / 미확인'].map(group => {
+          const members = profiles.filter(profile => lineupGroup(profile) === group && profile.ovr != null && baseline.get(profileKey(profile))?.ovr != null);
+          const from = mean(members.map(profile => baseline.get(profileKey(profile))?.ovr));
+          const to = mean(members.map(profile => profile.ovr));
+          return <tr key={group}><th scope="row">{group}</th><td>{members.length}</td><td>{format(from)}</td><td>{format(to)}</td><td>{diff(from, to)}</td></tr>;
+        })}
+      </Table>
+      <Table caption="선수별 대표 역할 및 OVR" headers={['선수 · 신청', '라인업 위치',
+        ...(role ? ['이 역할 점수 전 → 후', '이 역할 관측 범위 전 → 후'] : []),
+        '대표 역할 전', '대표 역할 후', 'OVR 전 → 후', 'OVR 산출 역할', '변화']}>
+        {profiles.map(profile => {
+          const prior = baseline.get(profileKey(profile));
+          const fromRole = role ? prior?.roleOptions?.find(option => option.id === role.id) : undefined;
+          const toRole = role ? profile.roleOptions?.find(option => option.id === role.id) : undefined;
+          return <tr key={profileKey(profile)}>
+            <th scope="row">{profileLabel(profile)}</th><td>{location(profile.lineupPosition)}</td>
+            {role && <><td><PairValue before={fromRole?.ovrScore} after={toRole?.ovrScore} /></td>
+              <td>{percent(fromRole?.coverage)} → {percent(toRole?.coverage)}</td></>}
+            <td>{prior?.role ?? '—'}</td><td>{profile.role ?? '—'}</td>
+            <td><PairValue before={prior?.ovr} after={profile.ovr} /></td>
+            <td>{profile.ovrRole?.name ?? '—'}{profile.ovrRole ? ` · ${percent(profile.ovrRole.coverage)}` : ''}</td>
+            <td>{diff(prior?.ovr, profile.ovr)}</td>
+          </tr>;
+        })}
+      </Table>
+  </details>;
+}
+
+export function ValueModelPanel({ catalog }: Pick<PanelProps, 'catalog'>) {
+  return <Panel title="가치 모델">
+    <Table caption="가치 모델 정의" headers={['모델', '기대효과', '연결 액션']}>
+      {catalog.valueModels.map(model => <tr key={model.id}>
+        <th scope="row">{model.name}</th><td>{model.description}</td>
+        <td>{catalog.actions.filter(action => action.modelIds.includes(model.id)).length}개</td>
+      </tr>)}
+    </Table>
+  </Panel>;
+}

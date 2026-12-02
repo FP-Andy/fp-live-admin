@@ -1,0 +1,286 @@
+"""Compare deterministic v2 replays of the same normalized FinePlay snapshot."""
+
+from collections import Counter, defaultdict
+from copy import deepcopy
+from math import floor
+
+from .actions import (MODEL, PC_UNAVAILABLE_REASONS, choose_event_scores, derive_actions, event_key, event_links, measured_pc, positive,
+                      score_action, score_front_supplement)
+from .axes import FLOOR, POSITIONS, calculate_radar
+from .catalog import catalog, definitions_for_draft, event_type_key, events_for_draft
+from .distributions import ReplayDistributions
+from .evidence import EvidenceCoverage
+from .fw1 import replay_fw1
+from .fw3 import position_effects
+from .fw5 import link_effect
+
+
+def _role_scores(axes, roles, position, lineup_position):
+    by_id = {axis["axis_id"]: axis for axis in axes}
+    choices = []
+    position_roles = [role for role in roles if role["position"] == position]
+    allowed = {role["id"] for role in position_roles if lineup_position in role["lineupPositions"]}
+    for role in position_roles:
+        weights = role["weights"]
+        coverage = round(sum(weight * by_id[key]["direct_coverage"] / 100 for key, weight in weights.items()), 10)
+        if coverage == 0:
+            continue
+        tier = 2 if coverage >= .60 else 1 if coverage >= .40 else 0
+        # A direct axis score has already filled unobserved action weights with 50.
+        filled = sum(weight * by_id[key]["direct_score"] / 100 for key, weight in weights.items())
+        observed = filled - FLOOR * (1 - coverage)
+        choices.append({"id": role["id"], "name": role["name"], "description": role.get("description", ""),
+                        "coverage": coverage, "tier": tier,
+                        "selectionScore": round(observed, 8), "ovrScore": round(filled, 8)})
+    ovr = max(choices, key=lambda role: (role["tier"], role["ovrScore"]), default=None)
+    representative = max((role for role in choices if not allowed or role["id"] in allowed),
+                         key=lambda role: (role["tier"], role["selectionScore"]), default=None)
+    return representative, ovr, choices
+
+
+def _missing_evidence(event, expected, observed, pc_preserved):
+    relevant = expected.get(event["event_type"], set())
+    present = {MODEL[effect["basis"]] for effect in observed}
+    if pc_preserved:
+        present.add("PC")
+    # A block uses opposing xG or opposing EPV for the same defensive effect.
+    if event["event_type"] == "Block":
+        is_shot = event.get("incoming_type") == "shot" or "xG" in present
+        relevant = relevant - ({"EPV"} if is_shot else {"xG"})
+    missing = []
+    for model in sorted(relevant - present):
+        reason = "MODEL_INPUT_UNAVAILABLE"
+        if event.get("outcome") == "failure":
+            reason = "OUTCOME_OR_MODEL_INPUT_INELIGIBLE"
+        elif model == "PC":
+            tags = event.get("pc_min_tags")
+            _, delta = measured_pc(event)
+            if pc_reason := PC_UNAVAILABLE_REASONS.get(event.get("pc_state")):
+                reason = pc_reason
+            elif event.get("pc_event_aligned") is False:
+                reason = "EVENT_ATTRIBUTION_UNVERIFIED"
+            elif type(tags) is not int or tags < 3:
+                reason = "INSUFFICIENT_PC_TAGS"
+            elif delta is not None and not positive(delta):
+                reason = "NO_POSITIVE_VALUE"
+            elif delta is not None:
+                reason = "EVENT_ATTRIBUTION_UNVERIFIED"
+        elif model == "xG" and event["event_type"] in {"Pass", "Cross"} and event.get("chance_tag") is not True:
+            reason = "CHANCE_TAG_REQUIRED"
+        missing.append({"modelId": model, "reason": reason})
+    return missing
+
+
+def _effect_result(effect):
+    basis = effect.get("basis")
+    result = {"actionId": effect["code"], "modelId": MODEL.get(basis), "basis": basis,
+              "raw": effect.get("raw"), "score": effect["effect_score"], "evidence": effect.get("evidence"),
+              "rank": effect.get("rank"), "rankSource": effect.get("rank_source"), "center": effect.get("center"),
+              "linkedEventId": effect.get("linked_event_id"), "sourceEventId": effect.get("source_event_id"),
+              "context": effect.get("axis_context", [])}
+    if "transition_control_source" in effect:
+        result["transitionControl"] = {"value": effect["transition_control"],
+                                       "source": effect["transition_control_source"],
+                                       "ownEpvAtIntervention": effect["own_epv_at_intervention"]}
+    return result
+
+
+def _player_key(profile):
+    return profile.get("player_id") or profile.get("player_key") or profile.get("stable_account")
+
+
+def _published_events(source):
+    links, repeated = {}, set()
+    for row in source.get("published", {}).get("events", []):
+        if row.get("join") != "matched":
+            continue
+        key = tuple(row.get(field) for field in ("match_id", "event_id", "clip_id", "actor_id"))
+        if not all(key):
+            continue
+        if key in links:
+            repeated.add(key)
+        else:
+            links[key] = row
+    return {key: row for key, row in links.items() if key not in repeated}
+
+
+def _play(source, lookup, published_events, definitions, public, event_definitions, excluded, detail_limit):
+    config, axes, roles = definitions
+    raw_events = source["events"]
+    active_events = ([event for event in raw_events if event_type_key(event["event_type"]) not in excluded]
+                     if excluded else raw_events)
+    active_lookup = event_links(active_events) if excluded else lookup
+    detailed_events = raw_events if detail_limit is None else raw_events[:detail_limit]
+    event_detail_keys = {event_key(event) for event in detailed_events}
+    distributions = ReplayDistributions()
+    effects = [score_action(effect, config, {}) for event in active_events for effect in derive_actions(event, active_lookup)]
+    summaries = {event_key(row): row for row in choose_event_scores(effects, active_lookup)}
+    expected = defaultdict(set)
+    for action in public["actions"]:
+        expected[action["eventType"]].update(action["modelIds"])
+    event_effects = defaultdict(list)
+    profiles = {}
+    for row in source["profiles"]:
+        key = row["match_id"], row["actor_id"]
+        if key in profiles or row["position"] not in POSITIONS or not all(key):
+            raise ValueError(f"Duplicate or invalid profile mapping {key!r}")
+        profiles[key] = (row, [])
+
+    for effect in effects:
+        distributions.add_action(effect)
+        key = event_key(effect)
+        event = lookup[key]
+        event_effects[key].append(effect)
+        profile = profiles.get((event["match_id"], event.get("actor_id")))
+        if profile is not None:
+            profile[1].append({**effect, "actor_id": event["actor_id"], "clip_id": event["clip_id"],
+                               "pass_distance_m": event.get("pass_distance_m"),
+                               "support_credit": summaries[key]["linked_support_credit"].get(effect["code"])})
+
+    supplemental = defaultdict(list)
+    for event in active_events:
+        key = event["match_id"], event.get("actor_id")
+        profile = profiles.get(key)
+        if profile is not None and profile[0]["position"] == "FW":
+            for effect in (link_effect(event), score_front_supplement(event, config)):
+                if effect is not None:
+                    profile[1].append(effect)
+                    if event_key(event) in event_detail_keys:
+                        supplemental[event_key(event)].append(effect)
+    for effect in position_effects(active_events):
+        profile = profiles.get((effect["match_id"], effect["actor_id"]))
+        if profile is not None and profile[0]["position"] == "FW":
+            profile[1].append(effect)
+            key = effect["match_id"], effect["source_event_id"]
+            if key in event_detail_keys:
+                supplemental[key].append(effect)
+
+    displayed_profiles = []
+    qualified_players = defaultdict(set)
+    qualified_scores = defaultdict(set)
+    events_by_match = defaultdict(list)
+    for event in active_events:
+        events_by_match[event["match_id"]].append(event)
+    for (match, actor), (profile, observed) in profiles.items():
+        position = profile["position"]
+        lineup = profile.get("lineup_position")
+        radar = calculate_radar(position, observed, axes, display_confidence=True)
+        if position == "FW":
+            radar[0] = replay_fw1(observed, events_by_match[match], actor, axes, config, use_ordered_shots=True)["after"]
+        include_details = detail_limit is None or len(displayed_profiles) < detail_limit
+        display_axes = []
+        player = _player_key(profile)
+        for axis in radar:
+            distributions.add_axis(axis)
+            axis_id = axis["axis_id"]
+            eligible = axis["status"] == "OBSERVED"
+            count = axis["direct_evidence"]
+            if eligible and player is not None:
+                qualified_players[axis_id].add(player)
+                qualified_scores[axis_id].add(axis["score"])
+            if include_details:
+                display_axes.append({"id": axis_id, "name": axis["name"], "rawScore": axis["score"],
+                                     "directScore": axis["direct_score"], "displayScore": axis.get("display_score"),
+                                     "evidenceCount": count, "coverage": axis["direct_coverage"],
+                                     "status": axis["status"], "provisional": count > 0 and not eligible,
+                                     "benchmarkEligible": eligible, "relatedLift": axis["related_lift"],
+                                     "generalLift": axis["general_lift"], "supportLift": axis["support_lift"]})
+        if not include_details:
+            continue
+        representative, ovr, role_options = _role_scores(radar, roles, position, lineup)
+        displayed_profiles.append({"matchId": match, "actorId": actor, "position": position,
+                                   "lineupPosition": lineup, "requestId": profile.get("request_id"),
+                                   "label": profile.get("label") or profile.get("display_name"),
+                                   "axes": display_axes, "role": representative and representative["name"],
+                                   "representativeRole": representative, "roleOptions": role_options,
+                                   "ovrRole": ovr, "ovr": floor(ovr["ovrScore"] + .5) if ovr is not None else None})
+
+    benchmark = {}
+    for axis in axes["axes"]:
+        axis_id = axis["id"]
+        players, distinct_scores = len(qualified_players[axis_id]), len(qualified_scores[axis_id])
+        benchmark[axis_id] = {"qualifiedPlayers": players, "distinctQualifiedScores": distinct_scores,
+                              "readyToFit": players >= public["benchmark"]["minPlayers"] and distinct_scores > 1,
+                              "referenceApplied": False}
+    for profile in displayed_profiles:
+        for row in profile["axes"]:
+            row["benchmarkReady"] = benchmark[row["id"]]["readyToFit"]
+
+    evidence = EvidenceCoverage(tuple(model["id"] for model in public["valueModels"]))
+    missing_by_event = {}
+    for event in active_events:
+        key = event_key(event)
+        observed = event_effects.get(key, ())
+        summary = summaries.get(key, {})
+        missing = _missing_evidence(event, expected, observed, summary.get("pc_preserved", False))
+        profile = profiles.get((event["match_id"], event.get("actor_id")))
+        evidence.add_event(event["event_type"], profile[0]["position"] if profile else None, observed, summary, missing)
+        if key in event_detail_keys:
+            missing_by_event[key] = missing
+
+    displayed_events = []
+    for event in detailed_events:
+        key = event_key(event)
+        observed = event_effects[key]
+        summary = summaries.get(key, {})
+        preserved = summary.get("pc_preserved", False)
+        published = published_events.get((*key, event.get("clip_id"), event.get("actor_id")), {})
+        removed = bool(excluded) and event_type_key(event["event_type"]) in excluded
+        displayed_events.append({"eventId": event["event_id"], "matchId": event["match_id"], "clipId": event.get("clip_id"),
+                                 "actorId": event.get("actor_id"), "eventType": event["event_type"], "team": event.get("team"),
+                                 "requestId": event.get("request_id") or published.get("requestId"),
+                                 "outcome": event.get("outcome"),
+                                 "primary": summary.get("primary"), "secondary": summary.get("secondary", []),
+                                 "baseScore": summary.get("base_score"), "bonus": summary.get("bonus"), "score": summary.get("score"),
+                                 "pcPreserved": preserved, "effects": [_effect_result(effect) for effect in observed],
+                                 "axisOnlyEffects": [_effect_result(effect) for effect in supplemental[key]],
+                                 "missingEvidence": missing_by_event.get(key, []),
+                                 **({"catalogStatus": "EXCLUDED_BY_DRAFT"} if removed else {}),
+                                 "video": deepcopy(event.get("video")),
+                                 "published": deepcopy(published.get("published"))})
+    score_distributions = distributions.result(config, axes["axes"], public["benchmark"]["mean"])
+    profile_counts = Counter(profile["position"] for profile, _ in profiles.values())
+    evidence_coverage = evidence.result(POSITIONS, profile_counts, score_distributions["axes"],
+                                        excluded_count=len(raw_events) - len(active_events))
+    return {"events": displayed_events, "profiles": displayed_profiles, "benchmark": benchmark,
+            "eventCount": len(raw_events), "scoredEventCount": len(summaries), "profileCount": len(profiles),
+            "detailLimited": len(displayed_events) < len(raw_events) or len(displayed_profiles) < len(profiles),
+            "eventDefinitions": deepcopy(event_definitions), "roleDefinitions": deepcopy(roles),
+            "distributions": score_distributions, "evidenceCoverage": evidence_coverage}
+
+
+def _published_details(source, variant, detail_limit):
+    published = source.get("published", {})
+    if detail_limit is None:
+        return deepcopy(published)
+    detailed_events = {(event["matchId"], event["eventId"]) for event in variant["events"]}
+    detailed_profiles = {(profile["matchId"], profile["actorId"]) for profile in variant["profiles"]}
+    return deepcopy({**published,
+                     "events": [row for row in published.get("events", [])
+                                if (row.get("match_id"), row.get("event_id")) in detailed_events],
+                     "profiles": [row for row in published.get("profiles", [])
+                                  if (row.get("match_id"), row.get("actor_id")) in detailed_profiles]})
+
+
+def compare(source, changes=None, *, detail_limit=None):
+    """Return baseline and draft scored against the same snapshot, without any writes."""
+    if detail_limit is not None and (type(detail_limit) is not int or detail_limit < 0):
+        raise ValueError("detail_limit must be a nonnegative integer")
+    public = catalog()
+    lookup = event_links(source["events"])
+    published_events = _published_events(source)
+    draft = {} if changes is None else changes
+    defaults = definitions_for_draft({})
+    candidate_definitions = definitions_for_draft(draft)
+    events, excluded = events_for_draft(public, draft)
+    baseline = _play(source, lookup, published_events, defaults, public,
+                     public["events"], set(), detail_limit)
+    if candidate_definitions != defaults or excluded:
+        candidate = _play(source, lookup, published_events, candidate_definitions, public, events, excluded, detail_limit)
+    else:
+        candidate = deepcopy(baseline)
+        candidate["eventDefinitions"] = deepcopy(events)
+    return {"version": public["version"], "actionVersion": public["actionVersion"],
+            "requests": deepcopy(source.get("requests", [])), "published": _published_details(source, baseline, detail_limit),
+            "diagnostics": deepcopy(source.get("diagnostics", {})), "baseline": baseline,
+            "candidate": candidate}
