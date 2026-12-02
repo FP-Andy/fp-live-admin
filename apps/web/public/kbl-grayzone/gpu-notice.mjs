@@ -15,7 +15,7 @@ const INPUT_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'wheel', 'scroll'
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 export const GPU_NOTICE_TEXT = {
-  warning: (minutes, clock) => `${minutes}분 동안 사용이 없어 ${clock} 뒤 GPU를 끕니다.`,
+  warning: (minutes, clock) => `${minutes}분 동안 GPU 작업이 없어 ${clock} 뒤 GPU를 끕니다. 곧 GPU를 쓸 거면 [계속 사용]을 눌러 주세요.`,
   // 끄는 중에는 GPU 에 작업을 보낼 수 없다 — 코트사이드 작업은 실패로 남고 '이어받기'로 다시 돈다.
   stopping: 'GPU를 끄는 중입니다. 다 꺼지면 자동으로 다시 켭니다. 그 사이 넣은 코트사이드 작업은 다시 켜진 뒤 \'이어받기\'를 눌러 주세요.',
   stopped: 'GPU를 껐습니다. 작업하면 다시 켜집니다(약 1분).',
@@ -83,7 +83,9 @@ export function startGpuNotice(options) {
     if (document.visibilityState !== 'visible') return;
     const first = lastInput === null || Date.now() - lastInput > HEARTBEAT_MS;
     lastInput = Date.now();
-    if (status && status.phase === 'warning' && !keepBusy) void keep();  // 예고 중 조작 = 계속 사용
+    // 예고 중 조작으로 자동 취소하지 않는다(12-02 승준) — GPU 작업 없이 화면만 보고 있으면 끄는 게 목적이라
+    // [계속 사용]을 직접 눌러야 이어 간다. 서버가 화면 조작으로 켜 두는 설정(GPU_SCREEN_KEEPS_ON=1)일 때만 예전처럼.
+    if (status && status.phase === 'warning' && status.screenKeepsOn && !keepBusy) void keep();
     else if (first) void heartbeat();
   };
   INPUT_EVENTS.forEach((name) => window.addEventListener(name, onInput, { capture: true, passive: true }));

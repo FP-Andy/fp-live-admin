@@ -177,6 +177,12 @@ def _hold_lock(path, ready, release):
 
 
 class ScreenTests(Base):
+    """화면 조작으로 켜 두는 옛 방식(GPU_SCREEN_KEEPS_ON=1). 기본은 꺼짐 — 아래 HoldAndWorkOnlyTests."""
+
+    def setUp(self):
+        super().setUp()
+        self.settings = gas.Settings(**{**self.settings.__dict__, "screen_keeps_on": True})
+
     def test_courtside_screen_activity_alone_keeps_gpu_on(self):
         self.tick(0)
         for minute in range(0, 60, 10):
@@ -205,6 +211,7 @@ class ScreenTests(Base):
 
 class WarnStopTests(Base):
     def test_warning_then_activity_cancels_then_stop_once_with_two_notices(self):
+        self.settings = gas.Settings(**{**self.settings.__dict__, "screen_keeps_on": True})
         self.every(0, 29)
         self.assertEqual(self.tick(30).decision, "warned")
         self.assertEqual(self.tick(32).decision, "warning")
@@ -407,6 +414,70 @@ class SchemaTests(Base):
         self.assertTrue(set(gas.NEW_COLUMNS) <= columns)
         self.assertEqual(gas.ensure_schema(engine), [])  # 두 번째는 아무것도 안 함
         self.assertEqual(self.state().last_state, "stopping")
+
+
+class HoldAndWorkOnlyTests(Base):
+    """기본(12-02): 화면을 보고만 있으면 켜 두지 않는다. GPU 작업·[계속 사용]·자동 종료 잠시 끄기로만 이어 간다."""
+
+    def test_screen_activity_alone_does_not_keep_gpu_on(self):
+        self.tick(0)
+        for minute in range(0, 25, 5):
+            self.screen(minute)
+            self.every(minute + 1, minute + 5)
+        self.screen(27)
+        self.every(26, 29)
+        self.assertEqual(self.tick(30).decision, "warned")       # 화면은 계속 썼지만 GPU 작업이 없었음
+        self.screen(31)
+        self.assertEqual(self.tick(32).decision, "warning")      # 화면 조작으로는 예고가 풀리지 않음
+        self.assertTrue(self.tick(35).stopped)
+
+    def test_screen_activity_still_starts_gpu_when_off(self):
+        self.fake.state = "stopped"
+        self.tick(0)
+        self.screen(1)
+        self.assertTrue(self.tick(2).started)
+
+    def test_hold_keeps_gpu_on_then_expires_by_itself(self):
+        self.tick(0)
+        with fixture.SessionLocal() as db:
+            gas.set_hold(db, self.at(1), minutes=60, until_midnight=False, reason="KBL 080 자세 일괄", actor="승준")
+            db.commit()
+        self.every(2, 60)
+        self.assertEqual(self.fake.count("stop"), 0)
+        self.assertEqual(self.tick(60).decision, "held")
+        self.assertIn("자동 종료 잠시 끔(KBL 080 자세 일괄)", self.state().busy_reasons)
+        with fixture.SessionLocal() as db:
+            payload = gas.status_payload(db, self.at(60), self.settings)
+        self.assertEqual(payload["hold_reason"], "KBL 080 자세 일괄")
+        self.assertEqual(payload["hold_by"], "승준")
+        self.assertEqual(self.tick(61).decision, "warned")        # 61분에 풀림 → 이미 30분 넘게 놀았으니 예고
+        self.assertTrue(self.tick(66).stopped)
+
+    def test_hold_clears_warning_and_release_restarts_idle_clock(self):
+        self.every(0, 30)
+        self.assertIsNotNone(self.state().warned_at)
+        with fixture.SessionLocal() as db:
+            gas.set_hold(db, self.at(31), minutes=None, until_midnight=True, reason="밤샘 작업", actor="승준")
+            db.commit()
+        self.assertIsNone(self.state().warned_at)
+        self.assertEqual(self.tick(32).decision, "held")
+        with fixture.SessionLocal() as db:
+            gas.set_hold(db, self.at(40), minutes=None, until_midnight=False, reason="", actor="승준")
+            db.commit()
+        self.assertIsNone(self.state().hold_until)
+        self.assertIsNone(self.state().hold_reason)
+        self.assertEqual(self.tick(41).decision, "idle_waiting")  # 푼 시각부터 다시 30분
+        self.every(42, 69)
+        self.assertEqual(self.tick(70).decision, "warned")
+
+    def test_hold_length_is_capped_and_midnight_is_kst(self):
+        now = datetime(2026, 12, 2, 10, 0)  # 19:00 KST
+        self.assertEqual(gas.next_kst_midnight(now), datetime(2026, 12, 2, 15, 0))
+        with fixture.SessionLocal() as db:
+            state = gas.set_hold(db, now, minutes=99999, until_midnight=False, reason="x", actor=None)
+            self.assertEqual(state.hold_until, now + timedelta(hours=12))
+            state = gas.set_hold(db, now, minutes=1, until_midnight=False, reason="x", actor=None)
+            self.assertEqual(state.hold_until, now + timedelta(minutes=10))
 
 
 class SlackTests(Base):
