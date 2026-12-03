@@ -8,10 +8,13 @@ import { ConsoleEmpty } from '../../ConsoleTools';
 import ErrorNotice from '../../ErrorNotice';
 import { useSportContext } from '../../SportContext';
 import { LabDistribution } from './LabDistribution';
+import { LabEvidenceDiagnostics } from './LabEvidenceDiagnostics';
 import { ActionPanel, AxisPanel, EventPanel, RolePanel, ValueModelPanel } from './LabPanels';
+import { LabVersions } from './LabVersions';
 import {
   axisOverviewHref, labAxisPosition, labHref, MAX_LAB_REQUESTS, normalizeChanges, parseRequestIds, readDraft, validateChanges,
-  type EventDraft, type Fixture, type FixturePage, type LabCatalog, type LabChanges, type LabPublished, type LabReplay, type LabScope, type LabSource,
+  type EventDraft, type Fixture, type FixturePage, type LabCatalog, type LabChanges, type LabPublished, type LabReplay,
+  type LabSavedVersion, type LabScope, type LabSource,
 } from './lab-model';
 import styles from './lab.module.css';
 
@@ -53,6 +56,7 @@ function XfpLabWorkspace() {
   const [requestInput, setRequestInput] = useState('');
   const [scopeMode, setScopeMode] = useState<LabScope>('all');
   const [readOnly, setReadOnly] = useState(false);
+  const [showVersions, setShowVersions] = useState(false);
   const [draftFeedback, setDraftFeedback] = useState('');
   const [changes, setChanges] = useState<LabChanges>({});
   const [pinned, setPinned] = useState<Pinned | null>(null);
@@ -84,6 +88,7 @@ function XfpLabWorkspace() {
           const draft = readDraft(window.localStorage.getItem(key));
           if (draft) {
             setRequestInput(draft.requestIds.join(', '));
+            if (draft.scope) setScopeMode(draft.scope);
             setChanges(draft.changes);
             setFeedback('이 브라우저에 저장한 초안을 불러왔습니다.');
           }
@@ -116,6 +121,7 @@ function XfpLabWorkspace() {
   const scopeChanged = pinned != null && (pinned.scope !== scopeMode ||
     scopeMode === 'selected' && requestIds?.join(',') !== pinned.requestIds.join(','));
   const replay = comparison?.data ?? null;
+  const diagnostics = replay?.diagnostics ?? pinned?.data.snapshot?.diagnostics;
   const loadingFixtures = fixtureStatus === 'loading';
   const hasFixturePanel = catalog != null && (
     tab === 'action' && catalog.actions.some(item => item.id === detailId) ||
@@ -242,8 +248,8 @@ function XfpLabWorkspace() {
     if (!draftKey || validation) return;
     setDraftFeedback('');
     try {
-      window.localStorage.setItem(draftKey, JSON.stringify({ requestIds: requestIds ?? [], changes: draft }));
-      setDraftFeedback('개선본을 이 브라우저에 저장했습니다.');
+      window.localStorage.setItem(draftKey, JSON.stringify({ scope: scopeMode, requestIds: requestIds ?? [], changes: draft }));
+      setDraftFeedback('초안을 이 브라우저에 저장했습니다.');
     } catch {
       setDraftFeedback('이 브라우저에서 개선본을 저장할 수 없습니다.');
     }
@@ -254,7 +260,7 @@ function XfpLabWorkspace() {
     try {
       window.localStorage.removeItem(draftKey);
       setChanges({});
-      setDraftFeedback('개선본을 정본 값으로 되돌렸습니다.');
+      setDraftFeedback('개선본의 편집 설정을 초기화했습니다.');
     } catch {
       setDraftFeedback('이 브라우저에서 저장한 개선본을 지울 수 없습니다.');
     }
@@ -268,13 +274,27 @@ function XfpLabWorkspace() {
     try {
       const previous = readDraft(window.localStorage.getItem(draftKey));
       window.localStorage.setItem(draftKey, JSON.stringify({
+        scope: previous?.scope ?? scopeMode,
         requestIds: previous?.requestIds ?? requestIds ?? [],
         changes: { ...previous?.changes, eventDefinitions },
       }));
-      setDraftFeedback('이벤트 정의를 이 브라우저의 개선본에 저장했습니다.');
+      setDraftFeedback('이벤트 정의를 이 브라우저의 초안에 저장했습니다.');
     } catch {
       setDraftFeedback('이벤트 정의를 화면에 반영했습니다. 이 브라우저에 저장할 수 없습니다.');
     }
+  };
+
+  const loadVersion = (version: LabSavedVersion) => {
+    setChanges(version.changes);
+    setScopeMode(version.scope);
+    setRequestInput(version.requestIds.join(', '));
+    setPinned(null);
+    setComparison(null);
+    setFeedback('');
+    setError('');
+    setShowVersions(false);
+    const differentCatalog = version.catalogVersion !== catalog?.version || version.actionVersion !== catalog?.actionVersion;
+    setDraftFeedback(`‘${version.name}’을(를) 불러왔습니다.${differentCatalog ? ' 저장 당시와 현재 xFP 정의 버전이 다릅니다.' : ''}`);
   };
 
   if (denied) return <ConsoleEmpty title="xFP Lab은 관리자 계정에서 사용할 수 있습니다." />;
@@ -374,7 +394,7 @@ function XfpLabWorkspace() {
           {busy === 'replay' ? '계산 중…' : '고정 표본 재계산'}
         </button>
         {replay && (tab === 'action' || tab === 'axis') &&
-          <a className="btn-secondary" href="#xfp-lab-distribution">분포 그래프 보기 ↓</a>}
+          <a className="btn-secondary" href="#xfp-lab-distribution">{tab === 'axis' && !detailId ? '6축 요약 보기 ↓' : '분포 그래프 보기 ↓'}</a>}
       </div>
       {comparisonStale && <p className={styles.warning}>아래 결과는 직전 계산입니다. 초안을 반영하려면 재계산하세요.</p>}
       {scopeChanged && <p className={styles.warning}>선택한 경기 범위가 현재 고정 표본과 다릅니다. 표본을 불러오면 교체됩니다.</p>}
@@ -402,10 +422,7 @@ function XfpLabWorkspace() {
             정본은 전체 가중치를 기준으로 합산합니다. 개선본은 직접 관측된 가중치로 나눠 점수를 계산합니다.
             {replay.candidate.axisEvidenceVersion === 'event-local-v1' && ' 개선본은 이벤트에서 확인된 수비·압박·골키퍼 근거도 반영합니다.'}
           </p>}
-        {(replay?.diagnostics ?? pinned.data.snapshot?.diagnostics) && <details className={styles.diagnostics}>
-          <summary>데이터 근거와 누락</summary>
-          <pre>{JSON.stringify(replay?.diagnostics ?? pinned.data.snapshot?.diagnostics, null, 2)}</pre>
-        </details>}
+        {diagnostics && <LabEvidenceDiagnostics diagnostics={diagnostics} />}
       </>}
     </section>
   </>;
@@ -419,12 +436,16 @@ function XfpLabWorkspace() {
       </div>
       <span className={styles.description}>{readOnly ? '기준 설정 열람' : `변경 ${changeCount}건`}</span>
       {!readOnly && <div className={styles.controls}>
-        <button type="button" onClick={saveDraft} disabled={!draftKey || !!validation || !!busy}>이 브라우저에 개선본 저장</button>
+        <button type="button" aria-expanded={showVersions} aria-controls="xfp-lab-saved-versions"
+          onClick={() => setShowVersions(open => !open)}>FPC에 저장·불러오기</button>
+        <button type="button" onClick={saveDraft} disabled={!draftKey || !!validation || !!busy}>이 브라우저에 초안 저장</button>
         <button type="button" onClick={resetDraft} disabled={!draftKey || !changeCount || !!busy}>개선본 초기화</button>
       </div>}
       {draftFeedback && <p className="field-help" role="status">{draftFeedback}</p>}
       {validation && <p className={styles.warning} role="status">{validation}</p>}
     </div>
+    {!readOnly && showVersions && <LabVersions scope={scopeMode} requestIds={requestIds} changes={draft}
+      canSave={validation == null} comparing={busy != null} onLoad={loadVersion} />}
     <nav className={styles.tabs} aria-label="xFP Lab 탭">
       {TABS.map(item => <button type="button" key={item.id} aria-pressed={tab === item.id} onClick={() => selectTab(item.id)}>
         {item.label}<small>{item.english}</small>

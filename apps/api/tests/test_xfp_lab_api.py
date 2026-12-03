@@ -8,10 +8,13 @@ from unittest.mock import patch
 import test_match_write_access  # noqa: F401  (isolated DB configuration)
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
 from app import xfp_lab_api as api
 from app.auth import require_session_user
-from app.models import User
+from app.models import User, XfpLabVersion
 
 
 class XfpLabApiTest(unittest.TestCase):
@@ -59,6 +62,42 @@ class XfpLabApiTest(unittest.TestCase):
         self.actor = User(id="admin", name="Admin", role="SUPERADMIN")
         self.assertEqual(self.client.get("/api/fpa/xfp-lab/source?request_ids=474,-1").status_code, 422)
         self.load_source.assert_not_called()
+
+    def test_version_can_be_saved_and_loaded_by_lab_administrators_only(self):
+        engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
+        self.addCleanup(engine.dispose)
+        XfpLabVersion.__table__.create(engine)
+
+        def session():
+            with Session(engine) as db:
+                yield db
+
+        self.app.dependency_overrides[api.get_db] = session
+        route = "/api/fpa/xfp-lab/versions"
+        settings = {"scope": "selected", "requestIds": [474, 470, 474], "changes": {"actionMeans": {"P-PASS": 78}}}
+        request = {"name": "  패스 실험 1  ", **settings}
+        self.assertEqual(self.client.get(route).status_code, 401)
+        self.actor = User(id="operator", name="Operator", role="OPERATOR")
+        self.assertEqual(self.client.post(route, json=request).status_code, 403)
+        self.actor = User(id="admin", name="Admin", role="SUPERADMIN")
+        self.assertEqual(self.client.post(route, json={**request, "scope": "all"}).status_code, 422)
+        self.assertEqual(self.client.post(route, json={**request, "requestIds": [True]}).status_code, 422)
+        self.assertEqual(self.client.post(route, json={**request, "changes": {"actionMeans": {"P-PASS": 101}}}).status_code, 422)
+        self.assertEqual(self.client.post(route, json={**request, "snapshot": self.source}).status_code, 422)
+        saved = self.client.post(route, json=request)
+        self.assertEqual(saved.status_code, 201, saved.text)
+        self.assertEqual(saved.headers["Cache-Control"], "no-store")
+        metadata = saved.json()
+        self.assertEqual(metadata["name"], "패스 실험 1")
+        self.assertEqual(metadata["requestIds"], [470, 474])
+        self.assertEqual(metadata["authorName"], "Admin")
+        self.assertNotIn("changes", metadata)
+        self.actor = User(id="other-admin", name="Other", role="SUPERADMIN")
+        self.assertEqual(self.client.get(route).json(), {"versions": [metadata], "nextBefore": None})
+        self.assertEqual(self.client.get(f"{route}/{metadata['id']}").json(), {**metadata, "changes": settings["changes"]})
+        self.assertEqual(self.client.get(f"{route}/{metadata['id'] + 1}").status_code, 404)
+        self.load_source.assert_not_called()
+        self.replay.assert_not_called()
 
     def test_signed_snapshot_replays_without_reloading_and_handles_browser_numbers(self):
         self.actor = User(id="admin", name="Admin", role="SUPERADMIN")

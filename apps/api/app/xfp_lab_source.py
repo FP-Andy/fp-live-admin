@@ -30,6 +30,7 @@ from .xfp_lab_axis_evidence import (
     pressure_closers,
     pressure_opponent_epv_drop,
 )
+from .xfp_lab_engine.actions import measured_pc, positive
 from .xfp_lab_engine.distributions import DENSITY_STEP, score_density
 
 log = logging.getLogger(__name__)
@@ -164,8 +165,19 @@ def _roster(scope, official, match_id, physical_match_key, actor_key, diagnostic
     for player in raw_lineup:
         account = _account(player)
         position = _submitted_position(player.get("positionSlot"), formation)
-        if not account or accounts[account] != 1 or player.get("manualAdded") or player.get("isUnknown") or not position:
+        if player.get("manualAdded") or player.get("isUnknown"):
+            unresolved = "manual_or_unknown"
+        elif not account:
+            unresolved = "no_account"
+        elif accounts[account] != 1:
+            unresolved = "ambiguous_account"
+        elif not position:
+            unresolved = "no_position"
+        else:
+            unresolved = None
+        if unresolved:
             diagnostics["lineup_member_unresolved"] += 1
+            diagnostics["lineup_unresolved_" + unresolved] += 1
             continue
         slot, group = position
         key = actor_key(account)
@@ -176,24 +188,36 @@ def _roster(scope, official, match_id, physical_match_key, actor_key, diagnostic
         original_jerseys[account] = validation._norm_jersey(player.get("jerseyNumber"))
 
     raw_mappings = official.get("mappings")
+    jersey_issues = {}
     if isinstance(raw_mappings, list):
         mappings = list(_records(raw_mappings))
         all_jerseys = Counter(validation._norm_jersey(entry.get("sourceJersey")) for entry in mappings)
-        by_jersey = {jersey: roster[account]
-                     for entry in mappings
-                     if (jersey := validation._norm_jersey(entry.get("sourceJersey"))) and all_jerseys[jersey] == 1
-                     and (account := _account(entry)) in roster and entry.get("status") in {"AUTO", "CONFIRMED"}
-                     and not entry.get("needsReview")}
+        by_jersey = {}
+        for entry in mappings:
+            jersey = validation._norm_jersey(entry.get("sourceJersey"))
+            if not jersey:
+                continue
+            account = _account(entry)
+            if all_jerseys[jersey] != 1:
+                jersey_issues[jersey] = "jersey_mapping_ambiguous"
+            elif account is None or entry.get("status") not in {"AUTO", "CONFIRMED"} or entry.get("needsReview"):
+                jersey_issues[jersey] = "jersey_mapping_needs_review"
+            elif account not in roster:
+                jersey_issues[jersey] = "mapped_player_without_position"
+            else:
+                by_jersey[jersey] = roster[account]
         mapping_source = "fineplay_mapping"
     else:
         all_jerseys = Counter(validation._norm_jersey(entry.get("jerseyNumber")) for entry in raw_lineup)
         by_jersey = {jersey: roster[account] for account, jersey in original_jerseys.items()
                      if jersey and all_jerseys[jersey] == 1}
+        jersey_issues = {jersey: "jersey_mapping_ambiguous" if count > 1 else "mapped_player_without_position"
+                         for jersey, count in all_jerseys.items() if jersey and jersey not in by_jersey}
         mapping_source = source
     if own_side is None:
         by_jersey = {}
         diagnostics["roster_team_side_missing"] += 1
-    return roster, by_jersey, own_side, mapping_source
+    return roster, by_jersey, own_side, mapping_source, jersey_issues
 
 
 def _published_radar(official, roster, diagnostics):
@@ -590,19 +614,29 @@ def _observed_model_fields(event, row, actor, reference, frame_uses, roster, dia
     elif aligned and all(frames):
         pc_state = "missing_model_coordinates"
     event.update(pc_state=pc_state, pc_min_tags=minimum if all(frames) else None)
+    if pc_state == "shared_frames" and frames[0] == frames[1]:
+        event["pc_evidence_issue"] = "unchanged_frames"
+    elif pc_state == "unverified_event_alignment" and frame_source in {"invalid_event_dual_state", "conflicting_dual_frames"}:
+        event["pc_evidence_issue"] = frame_source
     diagnostics["pc_" + pc_state] += 1
     _candidate_axis_evidence(event, row, actor, geometry, explicit_stop, tagged_pairs, roster, diagnostics)
 
 
 def _candidate_axis_evidence(event, row, actor, geometry, explicit_stop, tagged_pairs, roster, diagnostics):
     """Keep new attribution out of the original Lab calculation and published data."""
-    if event.get("outcome") == "failure" or not roster:
-        return
     kind, team = event["event_type"], event["team"]
+    jersey = row.get("jersey")
+    team_press = kind == "Press" and not jersey and roster
+    if event.get("outcome") == "failure" or not roster:
+        if team_press:
+            event["candidate_team_press_issue"] = "failed_or_conflicting_event"
+        return
     start, end = geometry["start_xy"], geometry["end_xy"]
     conflict = geometry["axis_end_conflict"] or bool(explicit_stop and end and dist(explicit_stop, end) > .025)
     if conflict:
         diagnostics["candidate_axis_geometry_conflict"] += 1
+        if team_press:
+            event["candidate_team_press_issue"] = "geometry_conflict"
         return
     context = location_context(event, actor.get("position"))
     if kind == "Press" and event.get("press_actor_verified"):
@@ -613,7 +647,6 @@ def _candidate_axis_evidence(event, row, actor, geometry, explicit_stop, tagged_
     if kind in PRESS_TRACKED_EVENTS and event.get("pc_state") == "independent_frames" and start and end:
         before, after = (_verified_team_positions(tagged_pairs, index, team) for index in (0, 1))
         closers = pressure_closers(before, after, start, end)
-        jersey = row.get("jersey")
         if jersey in closers:
             if len(closers) >= 2:
                 context.add("cooperative_defence")
@@ -621,7 +654,7 @@ def _candidate_axis_evidence(event, row, actor, geometry, explicit_stop, tagged_
                 context.add("press_sequence")
             elif kind == "Press":
                 context.add("verified_individual_press")
-        if kind == "Press" and not jersey:
+        if team_press:
             matched = [key for key in sorted(closers) if key in roster]
             if matched:
                 event["candidate_press_attributions"] = [
@@ -632,6 +665,12 @@ def _candidate_axis_evidence(event, row, actor, geometry, explicit_stop, tagged_
                 direction = geometry["attack_direction"]
                 if direction:
                     event["candidate_press_x_adj"] = FIELD_W - end[0] if direction == "left" else end[0]
+            elif closers:
+                event["candidate_team_press_issue"] = "closer_not_on_roster"
+            else:
+                event["candidate_team_press_issue"] = "no_closer" if before.keys() & after.keys() else "identity_unavailable"
+    elif team_press and not (start and end):
+        event["candidate_team_press_issue"] = "ball_path_unavailable"
     if context:
         event["candidate_axis_context"] = sorted(context)
         diagnostics.update("candidate_axis_" + label for label in context)
@@ -703,6 +742,36 @@ def _candidate_team_press_events(event):
     return result
 
 
+def _team_press_scope_issue(row, side, original, jerseys, uncertain, duplicate):
+    """Explain which own-team events cannot enter named pressure attribution."""
+    if row.get("baseAction") != "Press" or row.get("jersey") or not side or _side(row.get("teamSide")) != side:
+        return None
+    if uncertain:
+        return "identity_uncertain"
+    if duplicate:
+        return "duplicate_event"
+    if not row.get("fpcCurrent"):
+        return "raw_event_unavailable"
+    if original is None:
+        return "missing_original"
+    if not jerseys:
+        return "roster_unavailable"
+    return "eligible"
+
+
+def _mf3_evidence_reason(event):
+    if event.get("outcome") == "failure":
+        return "failed_event"
+    if event.get("pc_state") != "independent_frames":
+        return event.get("pc_evidence_issue") or event.get("pc_state") or "missing_original"
+    before, delta = measured_pc(event)
+    if before is None:
+        return "pc_unavailable"
+    if before >= 0:
+        return "already_nonnegative"
+    return "verified_escape" if positive(delta) else "no_positive_pc_change"
+
+
 def _sample_summary(all_available, requests, links, rows, profiles, events, radars):
     """Keep source availability separate from the rows eligible for player axes."""
     linked = {row["requestId"] for row in links if row["requestId"] is not None}
@@ -758,6 +827,28 @@ def _actor_needs_check(row, reference, flagged_ids):
     return any((dot.get("needsCheck") or dot.get("needs_check")) and not dot.get("ghost")
                and _point_team_side(dot, team) == team and validation._norm_jersey(dot.get("number")) == jersey
                for name in ("beforeDots", "afterDots") for dot in _records(scene.get(name)))
+
+
+def _profile_binding_reason(row, scope, target_uses, side, jersey_issues, uncertain, bound, replayable):
+    """Give one actionable attribution status per current FPC action row."""
+    if not scope or not scope.target:
+        return "no_request_link"
+    if target_uses[scope.target] != 1:
+        return "duplicate_request_link"
+    team = _side(row.get("teamSide"))
+    if side is None:
+        return "no_verified_team_side"
+    if team is None:
+        return "event_team_side_missing"
+    if team != side:
+        return "other_team"
+    if uncertain:
+        return "jersey_needs_check"
+    if not row.get("jersey"):
+        return "team_press_without_jersey" if row.get("baseAction") == "Press" else "no_jersey"
+    if not bound:
+        return jersey_issues.get(row["jersey"], "jersey_mapping_missing")
+    return "verified" if replayable else "event_not_replayable"
 
 
 def _published_score_stats(scores):
@@ -925,8 +1016,8 @@ def load_lab_source(db: Session, request_ids: list[int] | None, *, fetcher: vali
         if target_uses[scope.target] != 1:
             diagnostics["ambiguous_request_source"] += 1
             continue
-        roster, jerseys, side, source = _roster(scope, official, match_id, physical, actor_key, diagnostics)
-        attribution[key] = match_id, jerseys, side, source
+        roster, jerseys, side, source, jersey_issues = _roster(scope, official, match_id, physical, actor_key, diagnostics)
+        attribution[key] = match_id, jerseys, side, source, jersey_issues
         profiles.extend(roster.values())
         radars.extend(_published_radar(official, roster, diagnostics))
     real_scopes = request_info.copy()
@@ -943,12 +1034,14 @@ def load_lab_source(db: Session, request_ids: list[int] | None, *, fetcher: vali
     raw_event_indexes = {}
     for row in rows:
         scope_key = row["jobId"], row["side"]
-        match_id, jerseys, side, source = attribution.get(scope_key, (scope_identity.get(scope_key), {}, None, None))
+        match_id, jerseys, side, source, jersey_issues = attribution.get(
+            scope_key, (scope_identity.get(scope_key), {}, None, None, {}),
+        )
         actor = jerseys.get(row["jersey"]) if side and _side(row.get("teamSide")) == side else None
         comparable = row["join"] == "matched" and not set(row["issues"]) & {"JERSEY_UNVERIFIABLE", "TEAM_MISMATCH", "JERSEY_MISMATCH"}
         if comparable and _side(_mapping(row.get("published")).get("teamSide")) != _side(row.get("teamSide")):
             comparable = False
-        candidate = None
+        candidate, replayable = None, False
         original = originals.get(row["rowKey"])
         uncertain = _actor_needs_check(row, original, flagged_ids)
         if uncertain:
@@ -956,9 +1049,10 @@ def load_lab_source(db: Session, request_ids: list[int] | None, *, fetcher: vali
             diagnostics["fpc_actor_jersey_needs_check"] += 1
         bound = bool(actor)
         raw_key = row.get("fpcActionId") or (row["jobId"], row.get("clipId"), row.get("seq"))
-        team_press = (row.get("baseAction") == "Press" and not row.get("jersey") and side
-                      and _side(row.get("teamSide")) == side and not uncertain and original is not None and jerseys
-                      and bool(row.get("fpcCurrent")) and row_key_counts[row["rowKey"]] == 1)
+        press_scope = _team_press_scope_issue(row, side, original, jerseys, uncertain, row_key_counts[row["rowKey"]] != 1)
+        team_press = press_scope == "eligible"
+        if press_scope and not team_press:
+            diagnostics["candidate_axis_team_press_skipped_" + press_scope] += 1
         independent = all_available and original is not None and bool(row.get("fpcCurrent"))
         if independent and match_id and not actor:
             actor = _event_only_actor(row, actor_key, uncertain=uncertain)
@@ -971,6 +1065,7 @@ def load_lab_source(db: Session, request_ids: list[int] | None, *, fetcher: vali
             candidate = _normalized_event(row, match_id, actor, source, original, frames,
                                           jerseys if bound or team_press else {}, diagnostics, include_frames)
             if candidate:
+                replayable = True
                 candidate["profile_bound"] = bound
                 if row.get("published") and not comparable:
                     candidate["legacy_score"] = None
@@ -987,6 +1082,11 @@ def load_lab_source(db: Session, request_ids: list[int] | None, *, fetcher: vali
                         candidate = None
         elif not actor:
             diagnostics["action_actor_unverified"] += 1
+        if row.get("fpcCurrent"):
+            diagnostics["profile_binding_current_rows"] += 1
+            reason = _profile_binding_reason(row, scopes.get(scope_key), target_uses, side, jersey_issues,
+                                             uncertain, bound, replayable)
+            diagnostics["profile_binding_" + reason] += 1
         if team_press:
             normalized_press = candidate
             if normalized_press is None:
@@ -995,8 +1095,13 @@ def load_lab_source(db: Session, request_ids: list[int] | None, *, fetcher: vali
                 anonymous_press = {"actor_id": None, "physical_match_key": None}
                 normalized_press = _normalized_event(row, match_id, anonymous_press, "original_fpc_team_press_event_only",
                                                      original, frames, jerseys, Counter(), False)
+            press = normalized_press if normalized_press is not None else {}
+            press_issue = (press.pop("candidate_team_press_issue", None) or press.get("pc_evidence_issue")
+                           or press.get("pc_state") or ("unsupported_original" if press else "failed_or_conflicting_event"))
             attributions = _candidate_team_press_events(normalized_press)
             diagnostics["candidate_axis_team_press_attributed" if attributions else "candidate_axis_team_press_unattributed"] += 1
+            if not attributions:
+                diagnostics["candidate_axis_team_press_" + press_issue] += 1
             for effect in attributions:
                 axis_only.setdefault((raw_key, match_id, effect["actor_id"]), effect)
         dual = _mapping(row.get("dual"))
@@ -1007,6 +1112,18 @@ def load_lab_source(db: Session, request_ids: list[int] | None, *, fetcher: vali
                         "issues": row["issues"], "published": row.get("published"), "fpcCurrent": row.get("fpcCurrent"),
                         "video": {key: value for key, value in _mapping(row.get("video")).items() if key in VIDEO_FIELDS}})
     diagnostics["candidate_axis_only_press_observations"] = len(axis_only)
+    midfielders = {(profile["match_id"], profile["actor_id"]) for profile in profiles if profile["position"] == "MF"}
+    for event in events:
+        if not event.get("profile_bound") or (event["match_id"], event["actor_id"]) not in midfielders:
+            continue
+        if event["event_type"] in MOVEMENTS:
+            diagnostics["candidate_axis_mf3_considered"] += 1
+            diagnostics["candidate_axis_mf3_" + _mf3_evidence_reason(event)] += 1
+        if "press_sequence" in event.get("candidate_axis_context", ()):
+            diagnostics["candidate_axis_mf6_verified_recovery_sequence"] += 1
+    diagnostics["candidate_axis_mf6_team_press_player_attributions"] = sum(
+        (event["match_id"], event["actor_id"]) in midfielders for event in axis_only.values()
+    )
     return {"events": events, "profiles": profiles, "requests": request_info,
             "candidate_axis_only_events": list(axis_only.values()),
             "summary": _sample_summary(all_available, request_info, real_scopes, rows, profiles, events, radars),

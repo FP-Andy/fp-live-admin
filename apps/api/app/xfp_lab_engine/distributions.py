@@ -82,6 +82,8 @@ class ReplayDistributions:
         self.axis_unobserved = defaultdict(int)
         self.axis_provisional = defaultdict(int)
         self.axis_qualified = defaultdict(int)
+        self.axis_profiled_players = defaultdict(set)
+        self.axis_scored_players = defaultdict(set)
 
     def add_action(self, effect):
         code = effect["code"]
@@ -89,11 +91,15 @@ class ReplayDistributions:
         if code == "G-SHOT":
             self.shot_scores[effect["outcome"]].append(effect["effect_score"])
 
-    def add_axis(self, row):
+    def add_axis(self, row, *, player):
         axis = row["axis_id"]
+        if player is not None:
+            self.axis_profiled_players[axis].add(player)
         if row["direct_evidence"] == 0:
             self.axis_unobserved[axis] += 1
             return
+        if player is not None:
+            self.axis_scored_players[axis].add(player)
         self.axis_display[axis].append(row["display_score"])
         self.axis_raw[axis].append(row["score"])
         if row["status"] == "OBSERVED":
@@ -113,9 +119,13 @@ class ReplayDistributions:
             axis_id = axis["id"]
             observed = self.axis_display[axis_id]
             missing = self.axis_unobserved[axis_id]
+            profiled_players = len(self.axis_profiled_players[axis_id])
+            scored_players = len(self.axis_scored_players[axis_id])
             axis_distributions[axis_id] = {
                 "targetMean": axis_target, "observedCount": len(observed), "unobservedCount": missing,
                 "provisionalCount": self.axis_provisional[axis_id], "qualifiedCount": self.axis_qualified[axis_id],
+                "playerCoverage": {"profiledPlayers": profiled_players, "scoredPlayers": scored_players,
+                                   "unscoredPlayers": profiled_players - scored_players},
                 "observed": _distribution(observed), "rawObserved": _distribution(self.axis_raw[axis_id]),
                 "withUnobservedAs50": _distribution(observed, missing_at_floor=missing),
             }
