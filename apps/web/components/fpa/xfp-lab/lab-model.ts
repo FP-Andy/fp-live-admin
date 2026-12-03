@@ -12,6 +12,7 @@ export type LabAction = LabDefinition & {
 export type LabAxis = LabDefinition & {
   position: string; weights: Record<string, number>; generalActions: string[];
   gates?: Record<string, unknown>; positionEvidence?: Record<string, string>;
+  directWeightReasons?: Record<string, { reason: string; condition?: string }>;
 };
 export type LabRole = LabDefinition & { position: string; weights: Record<string, number>; lineupPositions: string[] };
 export type LabCatalog = {
@@ -24,6 +25,7 @@ export type LabCatalog = {
   roles: LabRole[];
   valueModels: LabDefinition[];
   benchmark: { mean: number; minEvents: number; minCoverage: number; minPlayers: number };
+  axisCoverageRules?: Record<string, { code?: string; label: string; weight: number; reason?: string }[]>;
 };
 
 export type EventDraft = {
@@ -32,6 +34,7 @@ export type EventDraft = {
 export type RoleDraft = Pick<LabRole, 'name' | 'description'>;
 
 export type LabChanges = {
+  axisCoveragePilot?: boolean;
   eventDefinitions?: Record<string, EventDraft | null>;
   actionMeans?: Record<string, number>;
   axisWeights?: Record<string, Record<string, number>>;
@@ -134,6 +137,9 @@ export type LabReplayAxis = {
   status: string;
   benchmarkReady: boolean;
   benchmarkEligible?: boolean;
+  scoreBasis?: 'RELATED';
+  relatedEvidenceCount?: number;
+  relatedScore?: number;
 };
 export type LabProfile = {
   matchId: string;
@@ -173,6 +179,7 @@ export type LabVariant = {
   eventCount?: number; profileCount?: number; distributions?: LabDistributions;
   axisAggregation?: 'fixed-total-weight' | 'observed-weight';
   axisEvidenceVersion?: 'legacy' | 'event-local-v1';
+  axisCoveragePilot?: boolean;
   evidenceCoverage?: {
     byPosition: Record<string, LabEvidenceGroup>;
     byEventType: Record<string, LabEvidenceGroup>;
@@ -258,6 +265,7 @@ export function readDraft(raw: string | null): LabDraft | null {
     const eventDefinitions = eventDrafts(value.changes.eventDefinitions);
     const scope = value.scope === 'all' || value.scope === 'selected' ? value.scope : undefined;
     return { requestIds, ...(scope ? { scope } : {}), changes: {
+      ...(value.changes.axisCoveragePilot === true ? { axisCoveragePilot: true } : {}),
       actionMeans: numbers(value.changes.actionMeans),
       axisWeights: weightMaps(value.changes.axisWeights),
       ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
@@ -290,6 +298,7 @@ export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabC
   ));
   const roleDefinitions = Object.fromEntries(Object.entries(roleDrafts(changes.roleDefinitions)).filter(([id]) => roles.has(id)));
   return {
+    ...(changes.axisCoveragePilot && catalog.axisCoverageRules ? { axisCoveragePilot: true } : {}),
     ...(Object.keys(actionMeans).length ? { actionMeans } : {}),
     ...(Object.keys(axisWeights).length ? { axisWeights } : {}),
     ...(Object.keys(roleWeights).length ? { roleWeights } : {}),

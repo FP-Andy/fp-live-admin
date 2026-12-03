@@ -63,6 +63,23 @@ class XfpLabApiTest(unittest.TestCase):
         self.assertEqual(self.client.get("/api/fpa/xfp-lab/source?request_ids=474,-1").status_code, 422)
         self.load_source.assert_not_called()
 
+    def test_catalog_explains_direct_weights_and_pilot_rules(self):
+        self.actor = User(id="admin", name="Admin", role="SUPERADMIN")
+        response = self.client.get("/api/fpa/xfp-lab/catalog")
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        for axis in data["axes"]:
+            self.assertEqual(set(axis["directWeightReasons"]), set(axis["weights"]), axis["id"])
+            for code, explanation in axis["directWeightReasons"].items():
+                self.assertTrue(explanation["reason"])
+                if code in axis["gates"]:
+                    self.assertTrue(explanation["condition"])
+        df3 = data["axisCoverageRules"]["DF3"]
+        self.assertEqual({rule["code"]: rule["events"] for rule in df3}, {
+            "TACKLE_CONTEST": ["Tackle"], "CUTOUT_CONTEST": ["Cutout"],
+        })
+        self.assertTrue(all(rule["reason"] for rules in data["axisCoverageRules"].values() for rule in rules))
+
     def test_version_can_be_saved_and_loaded_by_lab_administrators_only(self):
         engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         self.addCleanup(engine.dispose)
