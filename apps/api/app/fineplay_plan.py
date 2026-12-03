@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import fineplay_periods
+
 # xFP 산출을 지시하는 옵션. FREE_XFP_TOKEN 은 이름만 무료(월 지급 토큰 소모)고
 # 산출 대상이다 — BASIC_HIGHLIGHT 단독만 미산출이다.
 XFP_OPTION_TYPES = frozenset({"FREE_XFP_TOKEN", "XFP_SINGLE", "FULL_REPORT"})
@@ -148,6 +150,15 @@ def prepare_payload(payload: dict[str, Any], metadata: Any, *, side: str | None 
     """
     if isinstance(payload, dict):
         payload.pop("finalScore", None)
+        # 구간 카드(H-2) — 잡 메타에 저장된 카드를 지금 결과의 클립 키에 맞춰 싣는다. 관문이 여기 하나라
+        # produce·재전송·사이드별·자체전 묶음 어느 경로로 나가도 같은 카드가 실린다. basic 건도 싣는다
+        # (카드는 분석 산출물이 아니라 하이라이트 재생 정보다).
+        warnings = fineplay_periods.attach(payload, metadata)
+        if isinstance(metadata, dict):
+            if warnings:
+                metadata[fineplay_periods.WARNINGS_META] = warnings
+            else:
+                metadata.pop(fineplay_periods.WARNINGS_META, None)
     if not xfp_enabled(metadata, side=side):
         return strip_analysis(payload)
     return payload
