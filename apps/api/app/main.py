@@ -145,6 +145,7 @@ from .fineplay_fpa import (
 from .fineplay_models import parse_manifest as fineplay_parse_manifest
 from . import fineplay_scrimmage
 from . import fineplay_append
+from . import fineplay_periods
 from . import fineplay_import
 from .fineplay_plan import (
     plan_from_manifest as fineplay_plan_from_manifest,
@@ -13996,6 +13997,8 @@ def _fineplay_clip_entry(c: dict, prev_teams: dict[str, str]) -> dict | None:
         "goalAt": _fineplay_clip_goal_at(c.get("goalAt")),
         # 골 클립('골' Q/R) vs 주요장면('장면' W/E) — 앱 전송에 isGoal 로 실린다.
         "isGoal": bool(c.get("isGoal")),
+        # 구간 카드(H-2) — 이 클립 앞 카드. 키는 렌더 때 정해지므로 워커가 잡 메타 periods 로 옮긴다.
+        "period": fineplay_periods.normalize(c.get("period")),
     }
 
 
@@ -14040,6 +14043,52 @@ def _fineplay_entry_spans(metadata: dict, rows: list[HighlightClip]) -> tuple[di
         else:
             orphans.append(e)
     return matched, orphans
+
+
+@app.get("/api/highlight/fineplay-jobs/{job_id}/periods")
+def fineplay_job_periods(
+    job_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_session_user),
+):
+    """구간 카드(H-2) — 이미 만든 클립 앞에 둔 카드 목록과 마지막 전송 때 뺀 카드 경고."""
+    job = db.get(HighlightJob, job_id)
+    if not job or job.mode != "fineplay":
+        raise HTTPException(status_code=404, detail="FinePlay 작업이 아닙니다.")
+    metadata = job.job_metadata or {}
+    return {
+        "periods": fineplay_periods.stored(metadata),
+        "warnings": list(metadata.get(fineplay_periods.WARNINGS_META) or []),
+    }
+
+
+@app.put("/api/highlight/fineplay-jobs/{job_id}/periods")
+def put_fineplay_job_periods(
+    job_id: str,
+    body: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_superuser),
+):
+    """구간 카드(H-2) 통째 저장 — body.periods = [{beforeClipKey, kind, label}].
+
+    이미 만든 클립 앞 카드만 받는다(키가 정해진 것). 아직 안 만든 태그의 카드는 생성 요청에 실려 온다.
+    카드는 영상에 굽지 않으므로 저장 즉시 끝이다 — 다음 전송부터 결과 JSON periods 로 나간다.
+    """
+    job = db.get(HighlightJob, job_id)
+    if not job or job.mode != "fineplay":
+        raise HTTPException(status_code=404, detail="FinePlay 작업이 아닙니다.")
+    raw = body.get("periods")
+    if not isinstance(raw, list):
+        raise HTTPException(status_code=400, detail="periods 는 목록이어야 합니다.")
+    cards = fineplay_periods.clean_list(raw)
+    keys = {k for (k,) in db.query(HighlightClip.id).filter(HighlightClip.job_id == job_id).all()}
+    missing = [c["beforeClipKey"] for c in cards if c["beforeClipKey"] not in keys]
+    if missing:
+        raise HTTPException(status_code=400, detail=f"이 작업에 없는 클립입니다: {', '.join(missing)}")
+    metadata = dict(job.job_metadata or {})
+    metadata[fineplay_periods.META_KEY] = cards
+    update_job(db, job_id, job_metadata=metadata)
+    return {"periods": cards}
 
 
 @app.get("/api/highlight/fineplay-jobs/{job_id}/existing-clips")
@@ -14261,6 +14310,8 @@ def produce_fineplay_job(
 
     metadata = dict(job.job_metadata or {})
     metadata["clips"] = clips
+    # 구간 카드(H-2) — 키를 다시 매기므로 카드도 이번 요청에 실린 것으로 통째로 바꾼다(워커가 키를 붙인다).
+    metadata[fineplay_periods.FROM_ENTRIES_META] = True
     # 처음부터 다시 만드는 일반 생성 — 앞선 '클립 추가' 흔적은 걷는다(키를 다시 순번으로 매긴다).
     # 쓴 번호 최댓값(KEY_HIGH_WATER_META)은 남긴다 — 다음 추가에서 옛 번호를 되쓰지 않게.
     metadata.pop("produce_mode", None)

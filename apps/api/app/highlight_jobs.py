@@ -26,6 +26,7 @@ from .fineplay_client import default_client
 from .fineplay_fpa import clip_team_fallback_view, enrich_result_payload, scrimmage_opponent_lineup
 from . import fineplay_scrimmage
 from . import fineplay_append
+from . import fineplay_periods
 from .fineplay_plan import prepare_payload, resolve_plan, xfp_enabled
 from .fineplay_models import ClipSpec, parse_manifest
 from .fineplay_worker import process_job
@@ -2527,6 +2528,27 @@ def _persist_clip_records(
     db.commit()
 
 
+def _fineplay_clip_key(c: dict, rid: Any, i: int) -> str:
+    """정렬된 잡 메타 clips 의 i 번째 항목 키 — clipId 가 없으면 자리 번호(i+1). 렌더·구간 카드가 같은 규칙을 쓴다."""
+    return str(c.get("clipId") or f"fpc-{rid}-{i + 1:03d}")
+
+
+def _fineplay_periods_after_render(metadata: dict, keyed_entries: list[tuple[str, dict]], *, append: bool) -> None:
+    """렌더로 클립 키가 정해진 뒤 구간 카드(H-2)를 잡 메타 periods 로 옮긴다(제자리).
+
+    - 태깅 화면의 일반 생성(FROM_ENTRIES_META): 키를 다시 매기므로 생성 요청에 실린 카드로 통째로 바꾼다.
+    - 클립 추가: 저장된 카드는 두고 새 클립의 카드만 더한다.
+    - 그 밖(편집룸 재편집 등 키 유지): 저장된 카드를 그대로 둔다.
+    """
+    fresh = fineplay_periods.from_entries(keyed_entries)
+    if append:
+        metadata[fineplay_periods.META_KEY] = fineplay_periods.merge(fineplay_periods.stored(metadata), fresh)
+    elif metadata.pop(fineplay_periods.FROM_ENTRIES_META, None):
+        metadata[fineplay_periods.META_KEY] = fresh
+    elif fresh:
+        metadata[fineplay_periods.META_KEY] = fineplay_periods.merge(fineplay_periods.stored(metadata), fresh)
+
+
 def _fineplay_clip_specs(
     clips_raw: list[dict], rid: Any, default_video: str,
 ) -> tuple[list[ClipSpec], dict[str, str | None]]:
@@ -2562,7 +2584,7 @@ def _fineplay_clip_specs(
             source_video_id=str(c.get("sourceVideoId") or default_video),
             start=start,
             end=end,
-            clip_id=str(c.get("clipId") or f"fpc-{rid}-{i + 1:03d}"),
+            clip_id=_fineplay_clip_key(c, rid, i),
             main_action=c.get("mainAction"),
             make_vertical=bool(c.get("makeVertical")),
             # 점수판용 — 클립을 만들지 않은 골까지 화면에서 이미 반영해 보낸다.
@@ -2709,6 +2731,9 @@ def _run_fineplay_append(db: Session, job_id: str, metadata: dict, manifest: Any
         return
 
     made = [str(c.get("clipKey") or "") for c in payload.get("clips") or []]
+    _fineplay_periods_after_render(
+        metadata, [(str(c.get("clipId") or ""), c) for c in entries if str(c.get("clipId") or "") in made],
+        append=True)
     appended = [k for k in (metadata.get(fineplay_append.APPENDED_KEYS_META) or []) if k not in made]
     metadata[fineplay_append.APPENDED_KEYS_META] = appended + made
     metadata.pop(fineplay_append.APPEND_PENDING_META, None)
@@ -2792,6 +2817,9 @@ def run_fineplay_produce(job_id: str) -> None:
             return
 
         metadata = dict((db.get(HighlightJob, job_id).job_metadata) or {})
+        # 구간 카드(H-2) — 이제 클립 키가 정해졌으니 생성 요청에 실린 카드를 키에 붙인다
+        _fineplay_periods_after_render(
+            metadata, [(_fineplay_clip_key(c, rid, i), c) for i, c in enumerate(clips_raw)], append=False)
 
         # FPA dual 연결(fpa_link)이 있으면 클립↔씬 순서 매칭으로 분석 필드를 채운다.
         # 실패해도 잡은 죽이지 않는다 — 전송(영상)은 유효하고 분석만 빠진 것이므로.

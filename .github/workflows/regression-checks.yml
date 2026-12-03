@@ -48,6 +48,7 @@ jobs:
         run: |
           python apps/api/tests/test_manual_clip_results.py -v
           PYTHONPATH=apps/api:apps/api/tests python -m unittest test_fineplay_append_clips -v
+          PYTHONPATH=apps/api:apps/api/tests python -m unittest test_fineplay_periods -v
           PYTHONPATH=apps/api:apps/api/tests python -m unittest test_fineplay_import_select -v
           python apps/api/tests/test_highlight_render_queue.py
           python apps/api/tests/test_scene_motion_renderer.py -v
@@ -74,6 +75,7 @@ jobs:
           node --test scripts/kbl_grayzone/test_*.mjs
           node --test apps/web/tests/fpa-log-edit.test.cjs
           node --test apps/web/tests/xfp-lab.test.cjs
+          node --test apps/web/tests/period-cards.test.cjs
           node scripts/test-manual-draft.cjs
           node scripts/test-highlight-log.cjs
           node scripts/test-report-recovery.cjs
