@@ -113,8 +113,8 @@ def _axis_result(axis, events, catalog, aggregation):
     support_by_result = defaultdict(float)
     direct_count = support_count = related_count = 0
     for (match, _), (clip, effects) in events.items():
-        if axis["id"] == "FW5":
-            effects = with_link_outcomes(effects)
+        if axis["id"] in {"FW5", "DF4"}:
+            effects = with_link_outcomes(effects, pass_only=axis["id"] == "DF4")
         if press_axis:
             effects = with_front_interventions(effects)
         if carry_axis and any(code in weights and effect.get("outcome") == "failure"

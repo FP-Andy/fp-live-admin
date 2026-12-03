@@ -1,6 +1,5 @@
 'use client';
 
-import Link from 'next/link';
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import styles from './lab.module.css';
 
@@ -12,6 +11,7 @@ type ActionHistogram = Histogram & { targetMean: number; byOutcome?: Record<stri
 export type AxisHistogram = {
   targetMean: number; observedCount: number; unobservedCount: number;
   provisionalCount: number; qualifiedCount: number;
+  playerCoverage?: { profiledPlayers: number; scoredPlayers: number; unscoredPlayers: number };
   observed: Histogram; withUnobservedAs50: Histogram; rawObserved: Histogram;
 };
 export type LabDistributions = {
@@ -54,10 +54,6 @@ function densityFor(hist: Histogram | null | undefined, edges: number[], scores:
   return reflectedDensity(weightedCenters, scores);
 }
 
-export function peakDensityPercent(histograms: Array<Histogram | null | undefined>, edges = standardEdges, scores = standardDensityScores) {
-  return Math.max(0, ...histograms.flatMap(hist => densityFor(hist, edges, scores))) * 100;
-}
-
 export function histogram(values: number[]): Histogram {
   const sorted = [...values].sort((a, b) => a - b);
   const count = sorted.length;
@@ -73,15 +69,15 @@ export function histogram(values: number[]): Histogram {
 type DistributionProps = {
   title: string; before: Histogram; after?: Histogram; edges?: number[];
   candidateTarget?: number; unit: string;
-  id?: string | null; compact?: boolean; densityScores?: number[]; maxDensityPercent?: number;
-  referenceLabel?: string; titleHref?: string; beforeLabel?: string;
+  id?: string | null; compact?: boolean; densityScores?: number[];
+  referenceLabel?: string; beforeLabel?: string;
 };
 
 export function LabDistribution({ title, before, after, edges = standardEdges, candidateTarget, unit,
-  id = 'xfp-lab-distribution', compact, densityScores = standardDensityScores, maxDensityPercent,
-  referenceLabel = '목표', titleHref, beforeLabel = '정본' }: DistributionProps) {
+  id = 'xfp-lab-distribution', compact, densityScores = standardDensityScores,
+  referenceLabel = '목표', beforeLabel = '정본' }: DistributionProps) {
   const className = compact ? `${styles.distribution} ${styles.compactDistribution}` : styles.distribution;
-  const heading = <h3>{titleHref ? <Link href={titleHref}>{title}</Link> : title}</h3>;
+  const heading = <h3>{title}</h3>;
   if (!(before.count || after?.count)) return <section id={id ?? undefined} className={className}>
     {heading}
     <p className={styles.description}>분포에 표시할 점수가 없습니다.</p>
@@ -127,7 +123,7 @@ export function LabDistribution({ title, before, after, edges = standardEdges, c
           <XAxis dataKey="score" type="number" domain={[edges[0], edges[edges.length - 1]]} allowDataOverflow
             ticks={edges.filter((_, index) => index % 2 === 0)} tick={{ fill: 'var(--muted)', fontSize: 12 }}
             axisLine={{ stroke: 'var(--border-soft)' }} tickLine={false} />
-          <YAxis domain={[0, maxDensityPercent ?? 'auto']} allowDataOverflow={maxDensityPercent != null}
+          <YAxis domain={[0, 'auto']}
             tickFormatter={value => `${formatted(value)}%`} width={compact ? 47 : 56}
             tickMargin={6} tick={{ fill: 'var(--muted)', fontSize: 12 }}
             axisLine={false} tickLine={false} />

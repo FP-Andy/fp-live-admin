@@ -4,8 +4,9 @@ from collections import Counter, defaultdict
 from copy import deepcopy
 from math import floor
 
-from .actions import (MODEL, PC_UNAVAILABLE_REASONS, choose_event_scores, derive_actions, event_key, event_links, measured_pc, positive,
-                      score_action, score_front_supplement)
+from .actions import (MODEL, PC_MAINTENANCE_TOLERANCE, PC_UNAVAILABLE_REASONS, choose_event_scores,
+                      derive_actions, event_key, event_links, measured_pc, positive, score_action,
+                      score_front_supplement)
 from .axes import FIXED_TOTAL_WEIGHT, FLOOR, OBSERVED_WEIGHT, POSITIONS, calculate_radar
 from .catalog import catalog, definitions_for_draft, event_type_key, events_for_draft
 from .distributions import ReplayDistributions
@@ -115,6 +116,17 @@ def _profile_effect(effect, event, extended_evidence, *, support_credit=None):
     return result
 
 
+def _defender_completed_pass(event):
+    if event["event_type"] != "Pass" or "own_half" not in (event.get("axis_context") or ()):
+        return None
+    before, delta = measured_pc(event)
+    if ((before is not None and event["pc_after"] <= 0)
+            or (delta is not None and round(delta, 4) < -PC_MAINTENANCE_TOLERANCE)):
+        return None
+    completed = link_effect(event)
+    return {**completed, "axis_context": ["own_half"]} if completed is not None else None
+
+
 def _append_attributed_press(source, excluded, profiles, lookup, config, detail_keys, supplemental):
     """Attach verified player-specific press evidence solely to the candidate axis observations."""
     if event_type_key("Press") in excluded:
@@ -176,12 +188,20 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     for event in active_events:
         key = event["match_id"], event.get("actor_id")
         profile = profiles.get(key)
-        if profile is not None and profile[0]["position"] == "FW":
-            for effect in (link_effect(event), score_front_supplement(event, config)):
-                if effect is not None:
-                    profile[1].append(effect)
-                    if event_key(event) in event_detail_keys:
-                        supplemental[event_key(event)].append(effect)
+        if profile is None:
+            continue
+        position = profile[0]["position"]
+        if position == "FW":
+            supplemental_effects = (link_effect(event), score_front_supplement(event, config))
+        elif position == "DF" and extended_evidence:
+            supplemental_effects = (_defender_completed_pass(event),)
+        else:
+            continue
+        for effect in supplemental_effects:
+            if effect is not None:
+                profile[1].append(effect)
+                if event_key(event) in event_detail_keys:
+                    supplemental[event_key(event)].append(effect)
     for effect in position_effects(active_events):
         profile = profiles.get((effect["match_id"], effect["actor_id"]))
         if profile is not None and profile[0]["position"] == "FW":
@@ -209,7 +229,7 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
         display_axes = []
         player = _player_key(profile)
         for axis in radar:
-            distributions.add_axis(axis)
+            distributions.add_axis(axis, player=player)
             axis_id = axis["axis_id"]
             eligible = axis["status"] == "OBSERVED"
             count = axis["direct_evidence"]

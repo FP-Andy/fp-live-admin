@@ -1,15 +1,17 @@
 'use client';
 
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { ConsoleEmpty } from '../../ConsoleTools';
-import { histogram, LabDistribution, peakDensityPercent, type AxisHistogram } from './LabDistribution';
+import { histogram, LabDistribution, type AxisHistogram } from './LabDistribution';
 import {
   axisOverviewHref, LAB_AXIS_POSITIONS, labAxisPosition, labHref, mean, profileKey, publishedAxisFor, publishedProfileFor, roleDefinitionError, targetRange,
   type EventDraft, type LabEventDefinition, type LabAction, type LabAxis, type LabCatalog, type LabChanges, type LabDefinition, type LabProfile, type LabRole,
   type LabAxisPosition, type LabReplay, type LabReplayEvent, type LabVariant, type PublishedProfile, type RoleDraft,
 } from './lab-model';
 import styles from './lab.module.css';
+import catalogStyles from './lab-catalog.module.css';
 
 const format = (value?: number | null, digits = 1) =>
   value == null || !Number.isFinite(value) ? '—' : new Intl.NumberFormat('ko-KR', { maximumFractionDigits: digits }).format(value);
@@ -77,6 +79,37 @@ function DefinitionNotFound({ tab }: { tab: DetailTab }) {
 
 function DefinitionLink({ tab, id, children }: { tab: DetailTab; id: string; children: ReactNode }) {
   return <Link className={styles.catalogLink} href={labHref(tab, id)}>{children}</Link>;
+}
+
+function CatalogList({ kind, label, columns, children }: {
+  kind: 'event' | 'action'; label: string; columns: string[]; children: ReactNode;
+}) {
+  return <div className={`${catalogStyles.catalog} ${catalogStyles[kind]}`}>
+    <div className={catalogStyles.headers} aria-hidden="true">{columns.map(column => <span key={column}>{column}</span>)}</div>
+    <ul className={catalogStyles.list} aria-label={label} role="list">{children}</ul>
+  </div>;
+}
+
+function CatalogField({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
+  return <span className={`${catalogStyles.field}${className ? ` ${className}` : ''}`}>
+    <span className={catalogStyles.fieldLabel}>{label}</span>{children}
+  </span>;
+}
+
+function CatalogEntry({ tab, id, title, meta, children }: {
+  tab: 'event' | 'action'; id: string; title: string; meta?: ReactNode; children: ReactNode;
+}) {
+  const titleId = `xfp-lab-${tab}-${id}-title`;
+  return <li>
+    <Link className={catalogStyles.entry} href={labHref(tab, id)} aria-labelledby={titleId}>
+      <span className={catalogStyles.identity}>
+        <strong id={titleId}>{title}</strong>
+        {meta && <span className={catalogStyles.meta}>{meta}</span>}
+      </span>
+      {children}
+      <span className={catalogStyles.detail} aria-hidden="true">상세 <span>→</span></span>
+    </Link>
+  </li>;
 }
 
 type EventPanelProps = Pick<PanelProps, 'catalog' | 'detailId'> & {
@@ -176,16 +209,14 @@ export function EventPanel({ catalog, detailId, changes, onEventChange: setEvent
 
   if (!detailId) return <Panel title={`이벤트 정의 ${active.length}종`}
     tools={!readOnly && <Link className="btn-secondary" href={labHref('event', 'new')}>이벤트 추가</Link>}>
-    <Table caption="이벤트 정의 목록" headers={['이벤트', '기록 코드', '결과 태그', '연결 액션']}>
-      {active.map(item => <tr key={item.id} className={styles.catalogRow}>
-        <th scope="row"><DefinitionLink tab="event" id={item.id}>{item.name}</DefinitionLink>
-          {!readOnly && definitions[item.id] && <small className={styles.draftLabel}>{originals.has(item.id) ? '수정' : '추가'}</small>}
-        </th>
-        <td><code>{item.documentedCode || '—'}</code></td>
-        <td>{item.tags?.join(' · ') || '—'}</td>
-        <td>{item.actionIds.length}개</td>
-      </tr>)}
-    </Table>
+    <CatalogList kind="event" label="이벤트 정의 목록" columns={['이벤트', '기록 코드', '결과 태그', '연결 액션']}>
+      {active.map(item => <CatalogEntry key={item.id} tab="event" id={item.id} title={item.name}
+        meta={!readOnly && definitions[item.id] ? <span className={catalogStyles.edited}>{originals.has(item.id) ? '수정' : '추가'}</span> : undefined}>
+        <CatalogField label="기록 코드"><code>{item.documentedCode || '—'}</code></CatalogField>
+        <CatalogField label="결과 태그" className={catalogStyles.tags}>{item.tags?.join(' · ') || '—'}</CatalogField>
+        <CatalogField label="연결 액션">{item.actionIds.length}개</CatalogField>
+      </CatalogEntry>)}
+    </CatalogList>
     {!readOnly && removed.length > 0 && <details className={styles.diagnostics}>
       <summary>삭제한 이벤트 {removed.length}종</summary>
       {removed.map(item => <div key={item.id} className={styles.heading}>
@@ -251,13 +282,14 @@ type EditableProps = PanelProps & {
 export function ActionPanel(props: EditableProps) {
   const { catalog, detailId } = props;
   if (!detailId) return <Panel title={`액션 정의 ${catalog.actions.length}종`}>
-    <Table caption="액션 정의 목록" headers={['액션', '연결 이벤트', '가치 모델', '목표 평균']}>
-      {catalog.actions.map(item => <tr key={item.id} className={styles.catalogRow}>
-        <th scope="row"><DefinitionLink tab="action" id={item.id}>{item.name} <code>{item.id}</code></DefinitionLink></th>
-        <td>{catalog.events.find(event => event.id === item.eventId)?.name ?? item.eventType}</td>
-        <td>{item.modelIds.join(' · ')}</td><td>{format(item.targetMean)}점</td>
-      </tr>)}
-    </Table>
+    <CatalogList kind="action" label="액션 정의 목록" columns={['액션', '의미', '연결 이벤트', '가치 모델', '목표 평균']}>
+      {catalog.actions.map(item => <CatalogEntry key={item.id} tab="action" id={item.id} title={item.name} meta={<code>{item.id}</code>}>
+        <CatalogField label="의미" className={catalogStyles.meaning}>{item.description || '—'}</CatalogField>
+        <CatalogField label="연결 이벤트">{catalog.events.find(event => event.id === item.eventId)?.name ?? item.eventType}</CatalogField>
+        <CatalogField label="가치 모델">{item.modelIds.join(' · ')}</CatalogField>
+        <CatalogField label="목표 평균">{format(item.targetMean)}점</CatalogField>
+      </CatalogEntry>)}
+    </CatalogList>
   </Panel>;
   const item = catalog.actions.find(action => action.id === detailId);
   return item ? <ActionDetail key={item.id} {...props} item={item} /> : <DefinitionNotFound tab="action" />;
@@ -415,72 +447,62 @@ function axisDistribution(variant: LabVariant, axisId: string, targetMean: numbe
 }
 
 function AxisOverview({ catalog, replay, comparisonControls, position }: Pick<EditableProps, 'catalog' | 'replay' | 'comparisonControls'> & { position: LabAxisPosition }) {
-  const [cohort, setCohort] = useState<AxisCohort>('observed');
-  const cards = catalog.axes.filter(axis => axis.position === position).map(axis => ({ axis,
+  const router = useRouter();
+  const rows = catalog.axes.filter(axis => axis.position === position).map(axis => ({ axis,
     before: replay ? axisDistribution(replay.baseline, axis.id, catalog.benchmark.mean) : null,
     after: replay ? axisDistribution(replay.candidate, axis.id, catalog.benchmark.mean) : null,
   }));
   const axesName = axisPositionLabels[position];
-  const firstSummary = cards.find(card => card.after)?.after;
+  const firstSummary = rows.find(row => row.after)?.after;
   const profileCount = firstSummary ? firstSummary.observedCount + firstSummary.unobservedCount : null;
-  const edges = replay?.candidate.distributions?.binEdges ?? replay?.baseline.distributions?.binEdges;
-  const densityScores = replay?.candidate.distributions?.densityScores ?? replay?.baseline.distributions?.densityScores;
-  const maxDensityPercent = peakDensityPercent(cards.flatMap(({ before, after }) => [before?.[cohort], after?.[cohort]]), edges, densityScores);
+  const profiledPlayers = firstSummary?.playerCoverage?.profiledPlayers;
   const baseEvidence = replay?.baseline.evidenceCoverage?.byPosition[position]?.models;
   const candidateEvidence = replay?.candidate.evidenceCoverage?.byPosition[position]?.models;
 
-  return <Panel title="포지션별 6축 분포">
-    <nav className={styles.axisPositionNav} aria-label="포지션 선택">
-      {LAB_AXIS_POSITIONS.map(option => <Link className="btn-secondary" key={option} href={axisOverviewHref(option)}
-        aria-current={position === option ? 'page' : undefined}>{axisPositionLabels[option]} <small>{option}</small></Link>)}
-    </nav>
+  return <Panel title="포지션별 6축" tools={<Select label="포지션" value={position}
+    onChange={value => router.push(axisOverviewHref(labAxisPosition(value)), { scroll: false })}>
+    {LAB_AXIS_POSITIONS.map(option => <option key={option} value={option}>{axisPositionLabels[option]} ({option})</option>)}
+  </Select>}>
     {comparisonControls}
-    <section id="xfp-lab-distribution" className={styles.section} aria-label={`${axesName} 6축 분포`}>
+    <section id="xfp-lab-distribution" className={`${styles.section} ${styles.axisOverviewSummary}`} aria-label={`${axesName} 6축 요약`}>
       <div className={styles.heading}>
         <div>
-          <h3>{axesName} · {cards.length}축</h3>
-          {profileCount != null && <p className={styles.description}>선수–경기 {format(profileCount, 0)}건 · 가로축 점수 · 세로축 확률밀도 (%/점)</p>}
+          <h3>{axesName} · {rows.length}축</h3>
+          <p className={styles.description}>
+            축 기준점 <strong>{format(catalog.benchmark.mean)}점</strong>
+            {profiledPlayers != null && <> · 표본에서 포지션을 확인한 선수 <strong>{format(profiledPlayers, 0)}명</strong></>}
+            {profileCount != null && <> · 선수–경기 {format(profileCount, 0)}건 · 정본 → 개선본</>}
+          </p>
         </div>
-        {replay && <AxisCohortControl cohort={cohort} setCohort={setCohort} />}
       </div>
-      {!replay && <p className="field-help">실경기 표본을 불러오면 이 포지션의 6축 점수 분포가 표시됩니다.</p>}
-      {baseEvidence && candidateEvidence && <dl className={styles.metrics}>
-        <div><dt>PC 채점 이벤트</dt><dd><PairValue before={baseEvidence.PC.scoredEventCount} after={candidateEvidence.PC.scoredEventCount} /></dd></div>
-        <div><dt>상대 EPV · 개입 위치 추정</dt><dd><PairValue before={baseEvidence.EPV.basisCounts.opponent_epv_at_stop ?? 0}
-          after={candidateEvidence.EPV.basisCounts.opponent_epv_at_stop ?? 0} /></dd></div>
-        <div><dt>상대 EPV · 전진 차단</dt><dd><PairValue before={baseEvidence.EPV.basisCounts.opponent_epv_gain_denied ?? 0}
-          after={candidateEvidence.EPV.basisCounts.opponent_epv_gain_denied ?? 0} /></dd></div>
-        <div><dt>상대 EPV · 전후 모델값 감소</dt><dd><PairValue before={baseEvidence.EPV.basisCounts.opponent_epv_drop ?? 0}
-          after={candidateEvidence.EPV.basisCounts.opponent_epv_drop ?? 0} /></dd></div>
-      </dl>}
-      <div className={styles.axisOverviewGrid}>
-        {cards.map(({ axis, before, after }) => {
-          const title = `${axis.id} · ${axis.name}`;
-          const href = labHref('axis', axis.id);
-          return <article className={styles.axisOverviewItem} key={axis.id}>
-            {before && after ? <>
-              <LabDistribution id={null} compact title={title} titleHref={href} unit="선수–경기" before={before[cohort]} after={after[cohort]}
-                edges={edges} densityScores={densityScores} maxDensityPercent={maxDensityPercent}
-                candidateTarget={after.targetMean} referenceLabel="축 기준점" />
-              <p className="field-help">직접 관측 {format(before.observedCount, 0)} → {format(after.observedCount, 0)}건
-                {' · '}미관측 {format(before.unobservedCount, 0)} → {format(after.unobservedCount, 0)}건</p>
-            </> : <div className={styles.inset}>
-              <h3><Link href={href}>{title}</Link></h3>
-              <p className={styles.description}>{replay ? '이 축의 전체 분포를 확인할 수 없습니다.' : axis.description}</p>
-            </div>}
-          </article>;
-        })}
-      </div>
-    </section>
-    <details className={styles.diagnostics}>
-      <summary>전체 {catalog.axes.length}축 정의</summary>
-      <Table caption="축 정의 목록" headers={['축', '포지션', '정의', '직접 반영 항목']}>
-        {catalog.axes.map(axis => <tr key={axis.id} className={styles.catalogRow}>
-          <th scope="row"><DefinitionLink tab="axis" id={axis.id}><code>{axis.id}</code> {axis.name}</DefinitionLink></th>
-          <td>{axis.position}</td><td>{axis.description}</td><td>{Object.keys(axis.weights).length}개</td>
+      {!replay && <p className="field-help">실경기 표본을 불러오면 축마다 점수를 받은 선수와 관측 평균을 볼 수 있습니다.</p>}
+      <Table caption={`${axesName} 6축 정본과 개선본 비교`} headers={['축', '점수 산출 선수', '미관측 선수', '직접 관측 선수–경기', '관측 평균']}>
+        {rows.map(({ axis, before, after }) => <tr key={axis.id} className={`${styles.catalogRow} ${styles.axisOverviewRow}`}>
+          <th scope="row"><DefinitionLink tab="axis" id={axis.id}>
+            <strong>{axis.name}</strong> <code>{axis.id}</code> <span aria-hidden="true">›</span>
+          </DefinitionLink></th>
+          <td>{before?.playerCoverage && after?.playerCoverage
+            ? <PairValue before={before.playerCoverage.scoredPlayers} after={after.playerCoverage.scoredPlayers} /> : '—'}</td>
+          <td>{before?.playerCoverage && after?.playerCoverage
+            ? <PairValue before={before.playerCoverage.unscoredPlayers} after={after.playerCoverage.unscoredPlayers} /> : '—'}</td>
+          <td>{before && after ? <PairValue before={before.observedCount} after={after.observedCount} /> : '—'}</td>
+          <td>{before && after && (before.observed.mean != null || after.observed.mean != null)
+            ? <PairValue before={before.observed.mean} after={after.observed.mean} /> : before && after ? '미관측' : '—'}</td>
         </tr>)}
       </Table>
-    </details>
+      {baseEvidence && candidateEvidence && <details className={styles.diagnostics}>
+        <summary>포지션 채점 근거</summary>
+        <dl className={styles.metrics}>
+          <div><dt>PC 채점 이벤트</dt><dd><PairValue before={baseEvidence.PC.scoredEventCount} after={candidateEvidence.PC.scoredEventCount} /></dd></div>
+          <div><dt>상대 EPV · 개입 위치 추정</dt><dd><PairValue before={baseEvidence.EPV.basisCounts.opponent_epv_at_stop ?? 0}
+            after={candidateEvidence.EPV.basisCounts.opponent_epv_at_stop ?? 0} /></dd></div>
+          <div><dt>상대 EPV · 전진 차단</dt><dd><PairValue before={baseEvidence.EPV.basisCounts.opponent_epv_gain_denied ?? 0}
+            after={candidateEvidence.EPV.basisCounts.opponent_epv_gain_denied ?? 0} /></dd></div>
+          <div><dt>상대 EPV · 전후 모델값 감소</dt><dd><PairValue before={baseEvidence.EPV.basisCounts.opponent_epv_drop ?? 0}
+            after={candidateEvidence.EPV.basisCounts.opponent_epv_drop ?? 0} /></dd></div>
+        </dl>
+      </details>}
+    </section>
   </Panel>;
 }
 
@@ -513,8 +535,11 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
     return { ...old, axisWeights };
   });
 
-  return <Panel title={`${axis.id} · ${axis.name}`} tools={<Link className="btn-secondary" href={axisOverviewHref(position)}>{axisPositionLabels[position]} 6축 분포</Link>}>
+  return <Panel title={`${axis.id} · ${axis.name}`} tools={<Link className="btn-secondary" href={axisOverviewHref(position)}>{axisPositionLabels[position]} 6축 요약</Link>}>
     <Explanation item={axis} />
+    {!readOnly && axis.id === 'DF4' && <p className="field-help">
+      개선본은 같은 이벤트에서 수신자가 확인된 자기 진영 성공 패스도 소유 유지 근거로 반영합니다. 측정된 PC가 낮아 소유 유지와 충돌하는 경우는 제외합니다.
+    </p>}
     <div className={styles.inset}>
       <div className={styles.heading}><h3>직접 반영 가중치</h3>
         {!readOnly && <span className={Math.abs(total - 100) <= 1e-8 ? styles.good : styles.warning}>합계 {format(total, 2)}%</span>}
@@ -554,13 +579,18 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
       <div className={styles.controls}>
         <AxisCohortControl cohort={cohort} setCohort={setCohort} />
       </div>
+      {before.playerCoverage && after.playerCoverage && <dl className={styles.metrics}>
+        <div><dt>표본에서 포지션을 확인한 선수</dt><dd>{format(after.playerCoverage.profiledPlayers, 0)}명</dd></div>
+        <div><dt>점수 산출 선수</dt><dd><PairValue before={before.playerCoverage.scoredPlayers} after={after.playerCoverage.scoredPlayers} /></dd></div>
+        <div><dt>미관측 선수</dt><dd><PairValue before={before.playerCoverage.unscoredPlayers} after={after.playerCoverage.unscoredPlayers} /></dd></div>
+      </dl>}
       <dl className={styles.metrics}>
-        <div><dt>직접 관측</dt><dd>{before.observedCount} → {after.observedCount}</dd></div>
-        <div><dt>미관측</dt><dd>{before.unobservedCount} → {after.unobservedCount}</dd></div>
+        <div><dt>직접 관측 선수–경기</dt><dd>{before.observedCount} → {after.observedCount}</dd></div>
+        <div><dt>미관측 선수–경기</dt><dd>{before.unobservedCount} → {after.unobservedCount}</dd></div>
         <div><dt>관측 조건 충족</dt><dd>{before.qualifiedCount} → {after.qualifiedCount}</dd></div>
         <div><dt>직접 관측 · 조건 미충족</dt><dd>{before.provisionalCount} → {after.provisionalCount}</dd></div>
       </dl>
-      <LabDistribution title={`${axis.name} 점수 분포`} unit="선수-경기" before={before[cohort]} after={after[cohort]}
+      <LabDistribution title={`${axis.name} 점수 분포`} unit="선수–경기" before={before[cohort]} after={after[cohort]}
         edges={replay.candidate.distributions?.binEdges ?? replay.baseline.distributions?.binEdges}
         densityScores={replay.candidate.distributions?.densityScores ?? replay.baseline.distributions?.densityScores}
         candidateTarget={after.targetMean} referenceLabel="축 기준점" />

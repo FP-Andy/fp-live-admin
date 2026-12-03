@@ -1,6 +1,7 @@
-"""Event-local outcome evidence for the FW5 possession slots."""
+"""Event-local outcome evidence for possession slots."""
 
-LINK_EFFECTS = {"LINK-PASS-COMPLETED": ("S-PASS", 58), "LINK-DUEL-RETAINED": ("S-DUEL", 62)}
+COMPLETED_PASS_EFFECT = "LINK-PASS-COMPLETED"
+LINK_EFFECTS = {COMPLETED_PASS_EFFECT: ("S-PASS", 58), "LINK-DUEL-RETAINED": ("S-DUEL", 62)}
 LOST_TAGS = {"fail", "failure", "lost", "possession lost", "loose ball", "ball out"}
 RETAINED_OUTCOMES = {"actor_controlled", "team_controlled"}
 
@@ -22,12 +23,12 @@ def attacking_duel(event):
 
 
 def link_effect(event):
-    """Return a conservative FW5-only score without manufacturing a PC measurement."""
+    """Return conservative possession evidence from the event's own outcome."""
     if not all(event.get(key) for key in ("match_id", "event_id", "clip_id", "actor_id")):
         return None
     if (event["event_type"] == "Pass" and event.get("outcome") == "success"
             and event.get("pass_receiver_verified") is True and not _lost_control(event, _tags(event))):
-        code = "LINK-PASS-COMPLETED"
+        code = COMPLETED_PASS_EFFECT
         context = []
     elif attacking_duel(event) and ("possession retained" in _tags(event)
                                    or event.get("possession_outcome") in RETAINED_OUTCOMES):
@@ -40,9 +41,10 @@ def link_effect(event):
             "evidence": code, "outcome": "success", "axis_context": context}
 
 
-def with_link_outcomes(effects):
-    """Use the stronger measurement or completed outcome under a single FW5 weight."""
-    outcome_codes = effects.keys() & LINK_EFFECTS.keys()
+def with_link_outcomes(effects, *, pass_only=False):
+    """Use the stronger measurement or completed outcome under a single possession weight."""
+    allowed = {COMPLETED_PASS_EFFECT} if pass_only else LINK_EFFECTS.keys()
+    outcome_codes = effects.keys() & allowed
     if not outcome_codes:
         return effects
     combined = effects.copy()

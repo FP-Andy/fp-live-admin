@@ -16,6 +16,7 @@ export type LabAxis = LabDefinition & {
 export type LabRole = LabDefinition & { position: string; weights: Record<string, number>; lineupPositions: string[] };
 export type LabCatalog = {
   version: string;
+  actionVersion?: string;
   events: LabEventDefinition[];
   runtimeEvents?: LabEventDefinition[];
   actions: LabAction[];
@@ -38,7 +39,12 @@ export type LabChanges = {
   roleDefinitions?: Record<string, RoleDraft>;
 };
 
-export type LabDraft = { requestIds: number[]; changes: LabChanges };
+export type LabDraft = { requestIds: number[]; changes: LabChanges; scope?: LabScope };
+export type LabVersionInfo = {
+  id: number; name: string; authorName: string; createdAt: string; catalogVersion: string; actionVersion: string;
+  scope: LabScope; requestIds: number[];
+};
+export type LabSavedVersion = LabVersionInfo & { changes: LabChanges };
 
 export type Fixture = {
   requestId?: number | null;
@@ -250,7 +256,8 @@ export function readDraft(raw: string | null): LabDraft | null {
     const roleWeights = weightMaps(value.changes.roleWeights);
     const roleDefinitions = roleDrafts(value.changes.roleDefinitions);
     const eventDefinitions = eventDrafts(value.changes.eventDefinitions);
-    return { requestIds, changes: {
+    const scope = value.scope === 'all' || value.scope === 'selected' ? value.scope : undefined;
+    return { requestIds, ...(scope ? { scope } : {}), changes: {
       actionMeans: numbers(value.changes.actionMeans),
       axisWeights: weightMaps(value.changes.axisWeights),
       ...(Object.keys(roleWeights).length ? { roleWeights } : {}),

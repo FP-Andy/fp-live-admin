@@ -265,6 +265,41 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(source["candidate_axis_only_events"], [])
         self.assertEqual(source["diagnostics"]["candidate_axis_team_press_unattributed"], 1)
 
+    def test_team_press_diagnostics_distinguish_invalid_frames_path_and_unmapped_closer(self):
+        base = pressure_scene()
+        missing = {**base, "afterDots": []}
+        insufficient = {**base, "afterDots": [dot for dot in base["afterDots"] if dot["id"] != "away-9"]}
+        unchanged = {**base, "afterDots": base["beforeDots"]}
+        unaligned = deepcopy(base)
+        unaligned["rows"][0]["PcEventAligned"] = False
+        pathless = {**base, "logs": [base["logs"][0].replace(" | Pos(52, 34)", "")]}
+        unmapped = [{"playerId": "901", "jerseyNumber": 7, "positionSlot": "CM"}]
+        cases = {"missing_frames": ([missing], None), "insufficient_tags": ([insufficient], None),
+                 "unchanged_frames": ([unchanged], None), "shared_frames": ([base, base], None),
+                 "unverified_event_alignment": ([unaligned], None), "ball_path_unavailable": ([pathless], None),
+                 "closer_not_on_roster": ([base], unmapped)}
+        for issue, (scenes, roster) in cases.items():
+            with self.subTest(issue=issue):
+                source = self.load(material(scenes, roster=roster))
+                self.assertEqual(source["candidate_axis_only_events"], [])
+                self.assertEqual(source["diagnostics"]["candidate_axis_team_press_unattributed"], len(scenes))
+                self.assertEqual(source["diagnostics"]["candidate_axis_team_press_" + issue], len(scenes))
+
+    def test_mf3_diagnostic_uses_measured_start_and_change_only(self):
+        roster = [{"playerId": "901", "jerseyNumber": 9, "positionSlot": "CM"}]
+        cases = [(True, (-.2, .3), "verified_escape"), (True, (.2, .3), "already_nonnegative"),
+                 (True, (-.2, -.2), "no_positive_pc_change"), (False, (-.2, .3), "unverified_event_alignment")]
+        for aligned, measured, reason in cases:
+            with self.subTest(reason=reason):
+                scene = original("Pass", aligned=aligned)
+                with patch.object(lab, "_positional_pc", return_value=measured):
+                    source = self.load(material([scene], roster=roster))
+                self.assertEqual(source["diagnostics"]["candidate_axis_mf3_considered"], 1)
+                self.assertEqual(source["diagnostics"]["candidate_axis_mf3_" + reason], 1)
+                replay = compare(source)
+                expected = int(reason == "verified_escape")
+                self.assertEqual(replay["candidate"]["distributions"]["axes"]["MF3"]["observedCount"], expected)
+
     def test_one_duplicated_point_does_not_count_as_two_cooperating_closers(self):
         roster = [{"playerId": "901", "jerseyNumber": 9, "positionSlot": "CM"},
                   {"playerId": "902", "jerseyNumber": 8, "positionSlot": "CB"}]
@@ -357,6 +392,28 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(result["published"]["events"][0]["join"], "matched")
         self.assertEqual(result["diagnostics"]["lineup_member_unresolved"], 1)
 
+    def test_identity_diagnostics_partition_rows_without_changing_attribution(self):
+        lineup = [{"playerId": "901", "positionSlot": "ST"},
+                  {"playerId": "902", "positionSlot": "SUB"}]
+        context = {"status": "FOUND", "resolvedRequestId": 470, "teamSide": "home", "lineup": lineup,
+                   "mappings": [{"userId": 901, "sourceJersey": 9, "status": "CONFIRMED"},
+                                {"userId": 901, "sourceJersey": 10, "status": "CONFIRMED"},
+                                {"userId": 902, "sourceJersey": 10, "status": "CONFIRMED"},
+                                {"userId": 901, "sourceJersey": 11, "status": "NEEDS_REVIEW"},
+                                {"userId": 902, "sourceJersey": 12, "status": "AUTO"}]}
+        scenes = [original(jersey=str(jersey)) for jersey in (9, 10, 11, 12, 13)]
+        scenes.append(pressure_scene())
+        collected = material(scenes)
+        result = self.load(collected, context=context)
+        binding = {key.removeprefix("profile_binding_"): count for key, count in result["diagnostics"].items()
+                   if key.startswith("profile_binding_")}
+        self.assertEqual(binding, {"current_rows": 6, "verified": 1, "jersey_mapping_ambiguous": 1,
+                                   "jersey_mapping_needs_review": 1, "mapped_player_without_position": 1,
+                                   "jersey_mapping_missing": 1, "team_press_without_jersey": 1})
+        self.assertEqual(result["diagnostics"]["lineup_unresolved_no_position"], 1)
+        self.assertEqual([row["profile_bound"] for row in result["events"]], [True])
+        self.assertEqual(sum(row["actor_id"] is not None for row in result["published"]["events"]), 1)
+
     def test_block_uses_xg_for_shot_and_epv_for_other_deliveries(self):
         exported = material([original("Block"), original("Block", tags="Success, Incoming Shot"),
                              original("Block", tags="Success, Incoming Cross"),
@@ -424,6 +481,9 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(summary["unlinkedReplayEventCount"], 1)
         self.assertEqual(summary["profileCount"], 1)
         self.assertEqual(summary["sourceRowCount"], 4)
+        self.assertEqual(result["diagnostics"]["profile_binding_current_rows"], 4)
+        self.assertEqual(result["diagnostics"]["profile_binding_no_request_link"], 2)
+        self.assertEqual(result["diagnostics"]["profile_binding_verified"], 2)
         self.assertEqual(result["diagnostics"]["duplicate_fpc_scope_action"], 1)
         self.assertEqual(result["diagnostics"]["fpc_event_without_comparable_published"], 1)
         tackle, press, block = result["events"]

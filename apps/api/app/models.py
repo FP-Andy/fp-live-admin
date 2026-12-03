@@ -14,6 +14,18 @@ class User(Base):
     role: Mapped[str] = mapped_column(String, nullable=False, default="OPERATOR")
 
 
+class XfpLabVersion(Base):
+    __tablename__ = "xfp_lab_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    author_name: Mapped[str] = mapped_column(String, nullable=False)
+    catalog_version: Mapped[str] = mapped_column(String, nullable=False)
+    action_version: Mapped[str] = mapped_column(String, nullable=False)
+    settings: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class FpaCvResource(Base):
     __tablename__ = "fpa_cv_resources"
 

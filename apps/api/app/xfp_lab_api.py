@@ -1,4 +1,4 @@
-"""Read-only source snapshots and isolated xFP Lab replays for FPC administrators."""
+"""Isolated xFP Lab versions, read-only source snapshots, and replays."""
 
 from __future__ import annotations
 
@@ -13,18 +13,20 @@ import time
 from datetime import datetime, timezone
 from collections import OrderedDict
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import xfp_validation
 from .auth import require_admin
 from .db import get_db
 from .fineplay_client import FinePlayClient
-from .models import User
+from .models import User, XfpLabVersion
 from .xfp_lab_engine import catalog, compare
+from .xfp_lab_engine.catalog import definitions_for_draft, events_for_draft
 from .xfp_lab_source import load_lab_published, load_lab_source
 from .xfp_validation_api import get_fetcher
 
@@ -46,6 +48,26 @@ class ReplayRequest(BaseModel):
     snapshot: dict[str, Any] | None = None
     scope: Literal["all"] | None = None
     changes: dict[str, Any] = Field(default_factory=dict)
+
+
+class VersionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f\x7f]+$")
+    scope: Literal["all", "selected"]
+    requestIds: list[Annotated[int, Field(strict=True, ge=1, le=999999999999999)]] = Field(
+        default_factory=list, max_length=MAX_REQUESTS,
+    )
+    changes: dict[str, Any] = Field(default_factory=dict)
+
+
+def _version_info(row: XfpLabVersion) -> dict:
+    return {
+        "id": row.id, "name": row.name, "authorName": row.author_name,
+        "createdAt": row.created_at.replace(tzinfo=timezone.utc).isoformat(),
+        "catalogVersion": row.catalog_version, "actionVersion": row.action_version,
+        "scope": row.settings["scope"], "requestIds": row.settings["requestIds"],
+    }
 
 
 def _signing_key() -> bytes:
@@ -187,6 +209,60 @@ def get_lab_published_inventory() -> Callable[[], list[int] | None]:
 def get_catalog(response: Response, _: User = Depends(require_admin)) -> dict:
     response.headers["Cache-Control"] = "no-store"
     return catalog()
+
+
+@router.get("/versions")
+def list_versions(
+    response: Response, before: int | None = Query(default=None, ge=1),
+    db: Session = Depends(get_db), _: User = Depends(require_admin),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    page_size = 30
+    query = select(XfpLabVersion).order_by(XfpLabVersion.id.desc()).limit(page_size + 1)
+    if before is not None:
+        query = query.where(XfpLabVersion.id < before)
+    rows = db.scalars(query).all()
+    return {"versions": [_version_info(row) for row in rows[:page_size]],
+            "nextBefore": rows[page_size - 1].id if len(rows) > page_size else None}
+
+
+@router.get("/versions/{version_id}")
+def get_version(
+    version_id: int, response: Response, db: Session = Depends(get_db), _: User = Depends(require_admin),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    row = db.get(XfpLabVersion, version_id)
+    if row is None:
+        raise HTTPException(404, "저장한 개선본을 찾을 수 없습니다.")
+    return {**_version_info(row), "changes": row.settings["changes"]}
+
+
+@router.post("/versions", status_code=201)
+def save_version(
+    body: VersionRequest, response: Response, db: Session = Depends(get_db), user: User = Depends(require_admin),
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    if (body.scope == "selected") != bool(body.requestIds):
+        raise HTTPException(422, "전체 경기 또는 신청 번호를 선택해 주세요.")
+    current = catalog()
+    try:
+        definitions_for_draft(body.changes)
+        events_for_draft(current, body.changes)
+        # PostgreSQL JSONB rejects null characters in JSON strings.
+        encoded = json.dumps(body.changes, ensure_ascii=False, allow_nan=False)
+        if "\\u0000" in encoded.replace("\\\\", ""):
+            raise ValueError("설정에 저장할 수 없는 문자가 있습니다.")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    row = XfpLabVersion(
+        name=body.name, author_name=user.name, catalog_version=current["version"], action_version=current["actionVersion"],
+        settings={"scope": body.scope, "requestIds": sorted(set(body.requestIds)), "changes": body.changes},
+        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return _version_info(row)
 
 
 @router.get("/fixtures")

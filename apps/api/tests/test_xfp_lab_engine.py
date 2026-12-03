@@ -180,6 +180,52 @@ class XfpLabEngineTest(TestCase):
         self.assertEqual(excluded["axisOnlyPressObservationCount"], 0)
         self.assertIsNone(excluded["profiles"][0]["axes"][5]["displayScore"])
 
+    def test_defender_stability_uses_verified_own_half_completion_only_in_candidate(self):
+        passed = event(pass_receiver_verified=True, axis_context=["own_half"])
+        source = {"events": [passed], "profiles": [profile(position="DF")],
+                  "published": {"events": [{"event_id": "pass", "published": {"xfpScore": 73}}]}}
+        original = deepcopy(source)
+        comparison = compare(source)
+        legacy, candidate = (comparison[mode] for mode in ("baseline", "candidate"))
+        before = legacy["profiles"][0]["axes"]
+        after = candidate["profiles"][0]["axes"]
+        self.assertIsNone(before[3]["displayScore"])
+        self.assertEqual((after[3]["displayScore"], after[3]["evidenceCount"], after[3]["coverage"]), (58, 1, .4))
+        self.assertTrue(after[3]["provisional"])
+        self.assertEqual(after[:3] + after[4:], before[:3] + before[4:])
+        self.assertEqual(legacy["distributions"]["actions"], candidate["distributions"]["actions"])
+        self.assertEqual(legacy["events"][0]["axisOnlyEffects"], [])
+        evidence = candidate["events"][0]["axisOnlyEffects"][0]
+        self.assertEqual((evidence["actionId"], evidence["modelId"], evidence["raw"]),
+                         ("LINK-PASS-COMPLETED", None, None))
+        self.assertIsNone(candidate["events"][0]["score"])
+        self.assertEqual(comparison["published"], original["published"])
+        disabled = compare(source, candidate_axis_context=False)["candidate"]
+        self.assertIsNone(disabled["profiles"][0]["axes"][3]["displayScore"])
+        removed = compare(source, {"eventDefinitions": {"1": None}})["candidate"]
+        self.assertIsNone(removed["profiles"][0]["axes"][3]["displayScore"])
+        self.assertEqual(source, original)
+
+    def test_defender_stability_completion_respects_models_and_possession(self):
+        pair = {"pc_min_tags": 3, "pc_event_aligned": True, "pc_state": "independent_frames"}
+        cases = [
+            ("unknown half", {"axis_context": []}, False, 0),
+            ("unverified receiver", {"pass_receiver_verified": False}, False, 0),
+            ("lost ball", {"possession_outcome": "lost"}, False, 0),
+            ("failure", {"outcome": "failure"}, False, 0),
+            ("nonpositive end PC", {**pair, "pc_before": -.01, "pc_after": 0}, False, 1),
+            ("PC drop beyond tolerance", {**pair, "pc_before": .2, "pc_after": .18}, False, 0),
+            ("PC drop at tolerance", {**pair, "pc_before": .2, "pc_after": .19}, True, 1),
+            ("valid PC and completion share one slot", {**pair, "pc_before": .2, "pc_after": .31}, True, 1),
+        ]
+        for name, overrides, present, count in cases:
+            with self.subTest(name=name):
+                values = {"pass_receiver_verified": True, "axis_context": ["own_half"], **overrides}
+                source = {"events": [event(**values)], "profiles": [profile(position="DF")]}
+                candidate = compare(source)["candidate"]
+                self.assertEqual(bool(candidate["events"][0]["axisOnlyEffects"]), present)
+                self.assertEqual(candidate["profiles"][0]["axes"][3]["evidenceCount"], count)
+
     def test_missing_measurements_are_separated_from_eligible_nonpositive_values(self):
         zero = event("zero", epv_delta=0, pc_before=.1, pc_after=.1, pc_min_tags=3, chance_tag=True, reception_xg=0)
         missing = event("empty", chance_tag=True, pc_min_tags=3)
@@ -220,6 +266,27 @@ class XfpLabEngineTest(TestCase):
         actions = compact["candidate"]["distributions"]["actions"]
         self.assertEqual((actions["P-PASS"]["targetMean"], actions["P-PASS"]["count"]), (75, 2))
         self.assertIsNone(actions["G-SHOT"]["mean"])
+
+    def test_axis_player_coverage_deduplicates_across_matches_before_detail_limit(self):
+        source = {
+            "events": [event("first", actor="first", match="a", epv_delta=.02),
+                       event("second", actor="second", match="b", epv_delta=.02),
+                       event("anonymous", actor="anonymous", match="d", epv_delta=.02)],
+            "profiles": [profile("first", "a", "forward"), profile("second", "b", "forward"),
+                         profile("quiet", "c", "quiet"), profile("anonymous", "d", None),
+                         profile("position-switch", "e", "forward", position="MF")],
+        }
+        variants = compare(source, detail_limit=0)
+        for variant in (variants["baseline"], variants["candidate"]):
+            self.assertEqual(variant["profiles"], [])
+            axes = variant["distributions"]["axes"]
+            self.assertEqual(axes["FW2"]["observedCount"], 3)
+            self.assertEqual(axes["FW2"]["playerCoverage"], {"profiledPlayers": 2, "scoredPlayers": 1,
+                                                            "unscoredPlayers": 1})
+            self.assertEqual(axes["MF6"]["playerCoverage"], {"profiledPlayers": 1, "scoredPlayers": 0,
+                                                            "unscoredPlayers": 1})
+            self.assertEqual(axes["GK1"]["playerCoverage"], {"profiledPlayers": 0, "scoredPlayers": 0,
+                                                            "unscoredPlayers": 0})
 
     def test_coverage_separates_models_positions_and_qualified_axes_over_the_full_scope(self):
         neutral = event("neutral", epv_delta=.02, pc_min_tags=4, pc_before=-.1, pc_after=-.1,
