@@ -16,7 +16,7 @@ import {
 import { ProgressBar, LeaveBadge } from '../../../../components/HlProgress';
 import { fitTagRange, parseClock } from '../../../../lib/tagRange';
 import { CLIP_PAD_AFTER_DEFAULT, CLIP_PAD_BEFORE_DEFAULT, loadClipPads, saveClipPads } from '../../../../lib/clipPad';
-import { opponentUniformMissing, requestTeamNames, shouldAutofill } from '../../../../lib/requestTeams';
+import { opponentUniformMissing, requestTeamColors, requestTeamNames, shouldAutofill } from '../../../../lib/requestTeams';
 
 // FinePlay 연동 태깅: claim 한 작업의 원본을 S3 스트리밍으로 재생하며 태깅하고,
 // 구간을 서버로 보내면 서버가 클립 렌더 → S3 업로드 → 결과 콜백까지 처리한다.
@@ -1466,26 +1466,43 @@ export default function FineplayJobsPage() {
     return () => window.removeEventListener('keydown', onKey);
   }, [togglePlay, seekTo, addTag, sourceUrl]);
 
-  // 점수판 팀명 자동 채우기 — 신청에 적힌 팀명을 그대로(lib/requestTeams). 상대가 비었으면 '상대팀'.
-  // 작업자가 고친 칸은 두고, 비었거나 직전에 자동으로 넣은 값 그대로인 칸만 채운다.
-  // 우리 팀이 원정으로 바뀌면(FPA 연결의 우리 팀) 두 칸이 자리를 바꾼다.
-  const autoNamesRef = useRef<{ jobId: string; home: string; away: string } | null>(null);
+  // 점수판 팀명·팀 색 자동 채우기 — 신청에 적힌 팀명 그대로(lib/requestTeams), 상대가 비었으면 '상대팀'.
+  // 팀 색은 신청 유니폼 주색(uniform.primaryArgb → jerseyColorArgb). 색이 없는 쪽은 기본값으로 둔다 —
+  // 그러면 아래 '상대 유니폼 색 확인' 이 그대로 뜬다. (2026-12-03 승준 요청)
+  // 작업자가 고친 칸은 두고, 비었거나 직전에 자동으로 넣은 값 그대로인 칸만 채운다. 다른 신청으로 넘어오면 새로 채운다.
+  // 우리 팀이 원정으로 바뀌면(FPA 연결의 우리 팀) 두 쪽이 자리를 바꾼다.
+  const autoNamesRef = useRef<{
+    jobId: string; home: string; away: string; homeColor: string; awayColor: string;
+  } | null>(null);
   const manifestTeamName = selected?.job_metadata?.manifest?.team?.teamName;
   const manifestOpponentName = selected?.job_metadata?.manifest?.opponent?.name;
+  const manifestTeamArgb = selected?.job_metadata?.manifest?.team?.uniform?.primaryArgb
+    ?? selected?.job_metadata?.manifest?.team?.jerseyColorArgb;
+  const manifestOpponentArgb = selected?.job_metadata?.manifest?.opponent?.uniform?.primaryArgb
+    ?? selected?.job_metadata?.manifest?.opponent?.jerseyColorArgb;
   useEffect(() => {
     const manifest = selected?.job_metadata?.manifest;
     if (!selected || !manifest?.team) return;
     const names = requestTeamNames(manifest, fpaOurSide);
+    const colors = requestTeamColors(manifest, fpaOurSide);
+    const auto = {
+      jobId: selected.id,
+      ...names,
+      homeColor: colors.home ?? DEFAULT_SCOREBOARD.homeColor,
+      awayColor: colors.away ?? DEFAULT_SCOREBOARD.awayColor,
+    };
     const prev = autoNamesRef.current;
     const sameJob = prev?.jobId === selected.id;
     setScoreboard((p) => ({
       ...p,
-      homeName: shouldAutofill(p.homeName, prev?.home, sameJob) ? names.home : p.homeName,
-      awayName: shouldAutofill(p.awayName, prev?.away, sameJob) ? names.away : p.awayName,
+      homeName: shouldAutofill(p.homeName, prev?.home, sameJob) ? auto.home : p.homeName,
+      awayName: shouldAutofill(p.awayName, prev?.away, sameJob) ? auto.away : p.awayName,
+      homeColor: shouldAutofill(p.homeColor, prev?.homeColor, sameJob) ? auto.homeColor : p.homeColor,
+      awayColor: shouldAutofill(p.awayColor, prev?.awayColor, sameJob) ? auto.awayColor : p.awayColor,
     }));
-    autoNamesRef.current = { jobId: selected.id, ...names };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 이름 두 개와 작업·우리 팀 쪽이 바뀔 때만
-  }, [selected?.id, manifestTeamName, manifestOpponentName, fpaOurSide]);
+    autoNamesRef.current = auto;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 이름·색과 작업·우리 팀 쪽이 바뀔 때만
+  }, [selected?.id, manifestTeamName, manifestOpponentName, manifestTeamArgb, manifestOpponentArgb, fpaOurSide]);
 
   // 상대 유니폼 색 확인 — 신청에 색이 없고 점수판의 상대 색도 기본값 그대로면 만들기 전에 한 번 묻는다(막지는 않음).
   // 한 작업에서 한 번 확인하면 다시 묻지 않는다.

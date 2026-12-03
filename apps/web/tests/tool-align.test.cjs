@@ -40,3 +40,29 @@ test('상대 유니폼 색이 없으면 확인 대상',()=>{
  assert.equal(teams.opponentUniformMissing({opponent:{uniform:{primaryArgb:4294967295}}}),false);
  assert.equal(teams.opponentUniformMissing({}),true);
 });
+
+test('ARGB → #rrggbb, 알파는 버린다(색 견본 argbToCss 와 같은 셈)',()=>{
+ assert.equal(teams.argbToHex(0xFF2D7FF9),'#2d7ff9');
+ assert.equal(teams.argbToHex(4294967295),'#ffffff');
+ assert.equal(teams.argbToHex(0x80FF0000),'#ff0000','반투명이어도 색만');
+ assert.equal(teams.argbToHex(-16777216),'#000000','부호 있는 정수(0xFF000000)도');
+ assert.equal(teams.argbToHex(0x00000012),'#000012');
+ assert.equal(teams.argbToHex(null),null);
+ assert.equal(teams.argbToHex(undefined),null);
+ assert.equal(teams.argbToHex(Number.NaN),null);
+});
+test('점수판 팀 색 — 유니폼 스냅샷 먼저, 없으면 jerseyColorArgb, 우리 팀 쪽에 맞춰',()=>{
+ const m={team:{uniform:{primaryArgb:0xFF112233},jerseyColorArgb:0xFFAAAAAA},opponent:{jerseyColorArgb:0xFFE8452F}};
+ assert.deepEqual({...teams.requestTeamColors(m,'home')},{home:'#112233',away:'#e8452f'});
+ assert.deepEqual({...teams.requestTeamColors(m,'away')},{home:'#e8452f',away:'#112233'});
+ assert.deepEqual({...teams.requestTeamColors({team:{jerseyColorArgb:0xFF00FF00},opponent:{name:''}},'home')},{home:'#00ff00',away:null},'상대 색 없음 → null(화면은 기본값, 확인 창)');
+});
+test('자체전 — A팀 조끼(team)·B팀 조끼(opponent.uniform)도 같은 규칙',()=>{
+ const m={team:{jerseyColorArgb:0xFFFF7400,uniform:{primaryArgb:0xFFFF7400}},opponent:{name:'파인 B',jerseyColorArgb:0xFF2D7FF9,uniform:{primaryArgb:0xFF2D7FF9}}};
+ assert.deepEqual({...teams.requestTeamColors(m,'home')},{home:'#ff7400',away:'#2d7ff9'});
+});
+test('색 덮어쓰기 규칙은 팀명과 같다',()=>{
+ assert.equal(teams.shouldAutofill('#0000ff','#0000ff',true),true,'직전 자동값 그대로면 새 값');
+ assert.equal(teams.shouldAutofill('#123456','#0000ff',true),false,'작업자가 고친 색은 둔다');
+ assert.equal(teams.shouldAutofill('#123456','#0000ff',false),true,'다른 신청이면 새로');
+});

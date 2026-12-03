@@ -12,7 +12,11 @@
 export const OPPONENT_FALLBACK_NAME = '상대팀';
 
 export type RequestManifestTeams = {
-  team?: { teamName?: string | null } | null;
+  team?: {
+    teamName?: string | null;
+    jerseyColorArgb?: number | null;
+    uniform?: { primaryArgb?: number | null } | null;
+  } | null;
   opponent?: {
     name?: string | null;
     jerseyColorArgb?: number | null;
@@ -44,4 +48,27 @@ export function shouldAutofill(current: string, previousAuto: string | undefined
   if (!sameJob) return true;
   if (!current.trim()) return true;
   return previousAuto !== undefined && current === previousAuto;
+}
+
+/** ARGB 정수(앱 Color.value, 예 0xFF2D7FF9) → `#rrggbb`. 앞 두 자리(알파)는 버린다.
+ *  신청·태깅 화면의 색 견본(ColorChip·JerseySwatch 의 argbToCss)과 같은 셈이다. 소문자 — 점수판 색 칸(input type=color)이 소문자로 돌려준다. */
+export function argbToHex(argb: number | null | undefined): string | null {
+  if (typeof argb !== 'number' || !Number.isFinite(argb)) return null;
+  return `#${(argb >>> 0).toString(16).padStart(8, '0').slice(2)}`;
+}
+
+/** 신청 유니폼 주색. 유니폼 스냅샷(uniform.primaryArgb)이 먼저, 없으면 옛 jerseyColorArgb. 견본(JerseySwatch)과 같은 순서. */
+function uniformHex(side: { jerseyColorArgb?: number | null; uniform?: { primaryArgb?: number | null } | null } | null | undefined): string | null {
+  return argbToHex(side?.uniform?.primaryArgb ?? side?.jerseyColorArgb);
+}
+
+/** 점수판 홈·원정 색. 신청에 색이 없는 쪽은 null(화면은 기본값을 둔다 — 그러면 상대 유니폼 확인 창이 뜬다).
+ *  자체전은 team = A팀 조끼, opponent = B팀 조끼라 같은 규칙이다. */
+export function requestTeamColors(
+  manifest: RequestManifestTeams,
+  ourSide: 'home' | 'away',
+): { home: string | null; away: string | null } {
+  const ours = uniformHex(manifest?.team);
+  const opponent = uniformHex(manifest?.opponent);
+  return ourSide === 'home' ? { home: ours, away: opponent } : { home: opponent, away: ours };
 }
