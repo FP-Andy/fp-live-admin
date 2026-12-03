@@ -2,8 +2,10 @@
 
 from copy import deepcopy
 from unittest import TestCase
+from unittest.mock import patch
 
 from app.xfp_lab_engine import catalog, compare
+from app.xfp_lab_engine.axis_coverage import related_axis_evidence
 from app.xfp_lab_engine.axes import FIXED_TOTAL_WEIGHT, OBSERVED_WEIGHT, calculate_radar, load_catalog
 from app.xfp_lab_engine.distributions import _distribution
 from app.xfp_lab_engine.replay import _role_scores
@@ -20,6 +22,61 @@ def profile(actor="attacker", match="match", player="verified-player", **values)
 
 
 class XfpLabEngineTest(TestCase):
+    def test_coverage_pilot_fills_missing_axis_with_capped_related_evidence_only(self):
+        source = {"events": [
+            event("duel", "Duel", actor="mixed", match="first", opponent_epv_at_stop=.02),
+            event("tackle-only", "Tackle", actor="mixed", match="second"),
+            event("tackle-weak", "Tackle", actor="related"),
+            event("tackle-strong", "Tackle", actor="related"),
+            event("tackle-other", "Tackle", actor="related", clip_id="other"),
+        ], "profiles": [
+            profile("mixed", match="first", player="mixed-player", position="DF"),
+            profile("mixed", match="second", player="mixed-player", position="DF"),
+            profile("related", player="related-player", position="DF"),
+            profile("missing", player="missing-player", position="DF"),
+        ]}
+
+        def simulated_rules(axis, events, effects):
+            if axis != "DF3":
+                return []
+            scores = {"tackle-only": 100, "tackle-weak": 70, "tackle-strong": 90, "tackle-other": 54}
+            return [(row["event_id"], row["clip_id"], "D-TACKLE", scores[row["event_id"]], 0.5)
+                    for row in events if row["event_id"] in scores]
+
+        previous = compare(source)
+        with patch("app.xfp_lab_engine.replay.related_axis_evidence", side_effect=simulated_rules):
+            result = compare(source, {"axisCoveragePilot": True})
+            compact = compare(source, {"axisCoveragePilot": True}, detail_limit=1)
+        self.assertEqual(result["baseline"], previous["baseline"])
+        updated, original = result["candidate"], previous["candidate"]
+        self.assertEqual(updated["events"], original["events"])
+        self.assertEqual(updated["benchmark"], original["benchmark"])
+        self.assertEqual(updated["profiles"][0], original["profiles"][0])
+        self.assertEqual([row["ovr"] for row in updated["profiles"]], [row["ovr"] for row in original["profiles"]])
+        only, combined, missing = [row["axes"][2] for row in updated["profiles"][1:]]
+        self.assertEqual(only["displayScore"], 70)
+        self.assertEqual(combined["displayScore"], 61)
+        self.assertEqual(combined["relatedEvidenceCount"], 2)
+        self.assertEqual({row["eventId"] for row in combined["relatedEvidence"]}, {"tackle-strong", "tackle-other"})
+        self.assertEqual(combined["scoreBasis"], "RELATED")
+        self.assertEqual(combined["evidenceCount"], 0)
+        self.assertTrue(combined["provisional"])
+        self.assertFalse(combined["benchmarkEligible"])
+        self.assertIsNone(missing["displayScore"])
+        stats = updated["distributions"]["axes"]["DF3"]
+        self.assertEqual(stats["observed"], original["distributions"]["axes"]["DF3"]["observed"])
+        self.assertEqual(stats, compact["candidate"]["distributions"]["axes"]["DF3"])
+        self.assertEqual((stats["observedCount"], stats["relatedOnlyCount"], stats["scorableCount"]), (1, 2, 3))
+        self.assertEqual(stats["playerCoverage"], {"profiledPlayers": 3, "scoredPlayers": 1, "unscoredPlayers": 2,
+                                                   "relatedOnlyPlayers": 1, "scorablePlayers": 2, "remainingUnscoredPlayers": 1})
+
+    def test_coverage_pilot_must_be_explicit_boolean(self):
+        source = {"events": [], "profiles": []}
+        for invalid in (1, "false", None, {}):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "axisCoveragePilot"):
+                compare(source, {"axisCoveragePilot": invalid})
+        self.assertEqual(compare(source), compare(source, {"axisCoveragePilot": False}))
+
     def test_catalog_returns_versioned_detached_definitions(self):
         definitions = catalog()
         documented = definitions["events"]
@@ -447,3 +504,41 @@ class XfpLabEngineTest(TestCase):
         revised = [{**axes[0], "direct_score": 81, "fixed_total_direct_score": axes[0]["direct_score"]}, axes[1]]
         representative, ovr, _ = _role_scores(revised, roles, "FW", None)
         self.assertEqual((representative["id"], ovr["id"], ovr["ovrScore"]), ("B", "A", 81))
+
+    def test_related_ground_contest_requires_a_same_event_scored_successful_tackle(self):
+        tackle = event("tackle", "Tackle", intervention_x_adj=50)
+        effect = {"match_id": "match", "event_id": "tackle", "code": "D-TACKLE", "effect_score": 83}
+        self.assertEqual(related_axis_evidence("DF3", [tackle], [effect]),
+                         [("tackle", "clip", "TACKLE_CONTEST", 83, .55)])
+        self.assertEqual(related_axis_evidence("MF6", [tackle], [effect])[0][2], "MIDFIELD_PRESSURE_CHALLENGE")
+        self.assertEqual(related_axis_evidence("MF6", [{**tackle, "intervention_x_adj": 10}], [effect]), [])
+        for changed in ({"outcome": "failure"}, {"event_type": "Block"}, {"match_id": "different"}):
+            self.assertEqual(related_axis_evidence("DF3", [{**tackle, **changed}], [effect]), [])
+        self.assertTrue(related_axis_evidence("DF3", [{**tackle, "possession_outcome": "loose_ball"}], [effect]))
+        self.assertEqual(related_axis_evidence("MF5", [{**tackle, "possession_outcome": "loose_ball"}], [effect]), [])
+
+    def test_related_off_ball_and_reception_require_the_original_direction_and_recipient(self):
+        original = {"attack_direction": "right", "start_xy": [51, 37], "end_xy": [80, 30]}
+        run = event("run", "Penetration", observation=original, provenance={"tags": ["Off-ball Run"]})
+        candidate = related_axis_evidence("FW3", [run], [])[0]
+        self.assertEqual(candidate[:3], ("run", "clip", "OFF_BALL_RUN_POSITION"))
+        self.assertEqual(candidate[4], .35)
+        self.assertEqual(related_axis_evidence("FW3", [{**run, "observation": {**original, "attack_direction": "left"}}], []), [])
+        passed = event("pass", pass_receiver_verified=True, observation=original, epv_delta=.04)
+        self.assertEqual(related_axis_evidence("FW3", [passed], []), [])
+        reception = {**passed, "coverage_verified_receiver": True}
+        self.assertEqual(related_axis_evidence("FW3", [reception], [])[0][2], "ADVANCED_RECEPTION")
+        self.assertEqual(related_axis_evidence("MF2", [{**reception, "possession_outcome": "loose_ball"}], []), [])
+        self.assertEqual(related_axis_evidence("MF2", [reception], []), [("pass", "clip", "SECURE_RECEPTION", 58, .35)])
+
+    def test_related_pressure_retention_and_caught_save_reject_unproven_or_conflicting_sources(self):
+        passed = event("pressure", pass_receiver_verified=True, pc_before=-.17, pc_after=-.17, pc_min_tags=3,
+                       pc_state="independent_frames", pc_event_aligned=True)
+        self.assertEqual(related_axis_evidence("MF3", [passed], [])[0][2], "PASS_UNDER_PRESSURE")
+        self.assertEqual(related_axis_evidence("MF3", [{**passed, "pc_state": "shared_frames"}], []), [])
+        self.assertEqual(related_axis_evidence("MF3", [{**passed, "pc_after": -.24}], []), [])
+        save = event("save", "Save", provenance={"tags": ["Catch"]})
+        effect = {"match_id": "match", "event_id": "save", "code": "D-SAVE", "effect_score": 82}
+        self.assertEqual(related_axis_evidence("GK6", [save], [effect]), [("save", "clip", "CAUGHT_SAVE", 82, .55)])
+        self.assertEqual(related_axis_evidence("GK6", [{**save, "provenance": {"tags": ["Catch", "Punch"]}}], [effect]), [])
+        self.assertEqual(related_axis_evidence("GK2", [save], [effect]), [])

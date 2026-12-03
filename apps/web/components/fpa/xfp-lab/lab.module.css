@@ -60,6 +60,20 @@
   min-width: min(170px, 100%);
 }
 
+.replayOption {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  width: fit-content;
+  cursor: pointer;
+}
+
+.replayOption small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
+
 .requests {
   flex: 0 1 375px;
 }

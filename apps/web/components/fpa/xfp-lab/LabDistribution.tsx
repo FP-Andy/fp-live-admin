@@ -11,8 +11,13 @@ type ActionHistogram = Histogram & { targetMean: number; byOutcome?: Record<stri
 export type AxisHistogram = {
   targetMean: number; observedCount: number; unobservedCount: number;
   provisionalCount: number; qualifiedCount: number;
-  playerCoverage?: { profiledPlayers: number; scoredPlayers: number; unscoredPlayers: number };
+  scorableCount?: number; relatedOnlyCount?: number;
+  playerCoverage?: {
+    profiledPlayers: number; scoredPlayers: number; unscoredPlayers: number;
+    relatedOnlyPlayers?: number; scorablePlayers?: number; remainingUnscoredPlayers?: number;
+  };
   observed: Histogram; withUnobservedAs50: Histogram; rawObserved: Histogram;
+  withRelated?: Histogram; relatedOnly?: Histogram;
 };
 export type LabDistributions = {
   binEdges: number[];

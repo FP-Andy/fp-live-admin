@@ -330,6 +330,50 @@ class SourceTest(unittest.TestCase):
         shared = self.load(material([scene, deepcopy(scene)]))["events"]
         self.assertTrue(all("candidate_axis_context" not in row for row in shared))
 
+    def test_same_event_defensive_closer_only_fills_df2_in_the_coverage_pilot(self):
+        roster = [{"playerId": str(910 - jersey), "jerseyNumber": jersey, "positionSlot": "CB"}
+                  for jersey in (9, 8, 7)]
+        scene = pressure_scene("Intercept", "9")
+        scene["rows"][0].update(OpponentEpvBefore=.16, OpponentEpvAfter=.03)
+        second = deepcopy(scene)
+        second["afterDots"][3]["meter_y"] += 1
+        source = self.load(material([scene, second], roster=roster))
+        self.assertEqual([row["candidate_cooperative_defenders"] for row in source["events"]],
+                         [["anonymous-2"], ["anonymous-2"]])
+        self.assertEqual(source["diagnostics"]["candidate_axis_df2_verified_defender_attributions"], 2)
+
+        previous = compare(source)
+        pilot = compare(source, {"axisCoveragePilot": True})
+        self.assertEqual(pilot["published"], previous["published"])
+        self.assertEqual(pilot["baseline"], previous["baseline"])
+        self.assertEqual(pilot["candidate"]["events"], previous["candidate"]["events"])
+        self.assertEqual(pilot["candidate"]["benchmark"], previous["candidate"]["benchmark"])
+
+        def profiles(result):
+            return {row["actorId"]: row for row in result["candidate"]["profiles"]}
+
+        before, after = profiles(previous), profiles(pilot)
+        self.assertEqual(after["anonymous-3"], before["anonymous-3"])
+        companion = after["anonymous-2"]
+        self.assertEqual(companion["axes"][:1] + companion["axes"][2:],
+                         before["anonymous-2"]["axes"][:1] + before["anonymous-2"]["axes"][2:])
+        axis = companion["axes"][1]
+        self.assertEqual((axis["id"], axis["scoreBasis"], axis["evidenceCount"], axis["relatedEvidenceCount"]),
+                         ("DF2", "RELATED", 0, 1))
+        self.assertEqual(axis["relatedEvidence"][0]["actionId"], "VERIFIED_DEFENSIVE_COMPANION")
+        self.assertTrue(axis["provisional"])
+        self.assertFalse(axis["benchmarkEligible"])
+        self.assertIsNone(companion["ovr"])
+
+        for event in source["events"]:
+            event.update(opponent_epv_before=.03, opponent_epv_after=.16, opponent_epv_gain_denied=0,
+                         pc_before=.2, pc_after=.1, pc_delta=-.1)
+        self.assertIsNone(profiles(compare(source, {"axisCoveragePilot": True}))["anonymous-2"]["axes"][1]["displayScore"])
+
+        scene["afterDots"][1]["needsCheck"] = True
+        uncertain, = self.load(material([scene], roster=roster))["events"]
+        self.assertNotIn("candidate_cooperative_defenders", uncertain)
+
     def test_uncertain_number_stays_out_of_player_axes_and_published_join(self):
         collected = material([original(), original()])
         first, second = collected.rows

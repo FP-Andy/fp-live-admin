@@ -54,6 +54,15 @@ test('browser drafts retain candidate-only event changes and discard unknown off
   assert.deepEqual(plain(normalized.eventDefinitions), { '1': null, 'draft-recovery': entry });
 });
 
+test('the opt-in coverage pilot survives a draft only when the Lab supports it', () => {
+  const saved = readDraft(JSON.stringify({ requestIds: [], changes: { axisCoveragePilot: true } }));
+  const supported = { ...catalog, axisCoverageRules: { FW3: [{ label: '침투 위치의 위협', weight: .35 }] } };
+  assert.equal(normalizeChanges(saved.changes, supported).axisCoveragePilot, true);
+  assert.equal(normalizeChanges(saved.changes, catalog).axisCoveragePilot, undefined);
+  assert.equal(normalizeChanges({ axisCoveragePilot: false }, supported).axisCoveragePilot, undefined);
+  assert.equal(readDraft('{"requestIds":[],"changes":{"axisCoveragePilot":"true"}}').changes.axisCoveragePilot, undefined);
+});
+
 test('axis edits retain only catalog actions and that axis’s position evidence, with a valid total', () => {
   const changes = normalizeChanges({ actionMeans: { 'P-PASS': 80, UNKNOWN: 75 }, axisWeights: {
     FW3: { 'G-SHOT': 0, 'P-PASS': 60, SHOT_POSITION: 40, RECEPTION_POSITION: 30 }, UNKNOWN: { 'P-PASS': 100 },

@@ -10,6 +10,8 @@ import re
 from ..fpa import ACTION_CODES
 from .actions import KEYS, load_config
 from .axes import load_catalog
+from .axis_coverage import AXIS_RELATED_RULES
+from .axis_weight_reasons import direct_weight_reasons
 from .model_math import ACTION_HALF_WIDTH, ACTION_SIGMA
 
 
@@ -99,14 +101,20 @@ def catalog():
             if code == "G-SHOT":
                 action["outcomeMeans"] = config["shot_outcomes"].copy()
             actions.append(action)
-    public_axes = [{"id": axis["id"], "name": axis["name"], "description": axis["definition"],
-                    "position": axis["position"], "weights": direct_weights(axis), "gates": axis["gates"].copy(),
-                    "generalActions": axis["general"].copy(), "coreActions": list(axis["core"]),
-                    "positionEvidence": {key: POSITION_EVIDENCE[key] for key in axis.get("position_evidence", {})}}
-                   for axis in axes["axes"]]
+    public_axes = []
+    for axis in axes["axes"]:
+        weights = direct_weights(axis)
+        public_axes.append({
+            "id": axis["id"], "name": axis["name"], "description": axis["definition"],
+            "position": axis["position"], "weights": weights, "gates": axis["gates"].copy(),
+            "generalActions": axis["general"].copy(), "coreActions": list(axis["core"]),
+            "positionEvidence": {key: POSITION_EVIDENCE[key] for key in axis.get("position_evidence", {})},
+            "directWeightReasons": direct_weight_reasons(axis, weights, axes["gkLongDistributionMinMeters"]),
+        })
     return {"version": axes["version"], "actionVersion": config["version"], "roleVersion": ROLE_CATALOG_VERSION,
             "events": list(events.values()), "runtimeEvents": runtime_events, "actions": actions,
             "axes": public_axes, "roles": deepcopy(roles),
+            "axisCoverageRules": deepcopy(AXIS_RELATED_RULES),
             "valueModels": deepcopy(list(MODEL_DEFINITIONS)),
             "actionDistribution": {"sigma": ACTION_SIGMA, "halfWidth": ACTION_HALF_WIDTH},
             "benchmark": {"mean": 75, "minEvents": axes["minEvidence"], "minCoverage": axes["minDirectCoverage"],
@@ -221,8 +229,10 @@ def definitions_for_draft(changes):
     """Build local definitions. A failed draft never changes the cached defaults."""
     config, axes, roles = _definitions()
     draft = _mapping(changes, "draft")
-    if set(draft) - {"actionMeans", "axisWeights", "roleWeights", "roleDefinitions", "eventDefinitions"}:
+    if set(draft) - {"actionMeans", "axisWeights", "roleWeights", "roleDefinitions", "eventDefinitions", "axisCoveragePilot"}:
         raise ValueError("Unknown draft setting")
+    if type(draft.get("axisCoveragePilot", False)) is not bool:
+        raise ValueError("axisCoveragePilot: expected a boolean")
 
     means = _mapping(draft.get("actionMeans", {}), "actionMeans")
     for code, value in means.items():

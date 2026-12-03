@@ -74,7 +74,8 @@ def _distribution(values, *, missing_at_floor=0):
 
 
 class ReplayDistributions:
-    def __init__(self):
+    def __init__(self, *, include_related=False):
+        self.include_related = include_related
         self.action_scores = defaultdict(list)
         self.shot_scores = defaultdict(list)
         self.axis_display = defaultdict(list)
@@ -84,6 +85,8 @@ class ReplayDistributions:
         self.axis_qualified = defaultdict(int)
         self.axis_profiled_players = defaultdict(set)
         self.axis_scored_players = defaultdict(set)
+        self.axis_related_scores = defaultdict(list)
+        self.axis_related_players = defaultdict(set)
 
     def add_action(self, effect):
         code = effect["code"]
@@ -97,6 +100,10 @@ class ReplayDistributions:
             self.axis_profiled_players[axis].add(player)
         if row["direct_evidence"] == 0:
             self.axis_unobserved[axis] += 1
+            if self.include_related and row.get("score_basis") == "RELATED":
+                self.axis_related_scores[axis].append(row["display_score"])
+                if player is not None:
+                    self.axis_related_players[axis].add(player)
             return
         if player is not None:
             self.axis_scored_players[axis].add(player)
@@ -129,6 +136,15 @@ class ReplayDistributions:
                 "observed": _distribution(observed), "rawObserved": _distribution(self.axis_raw[axis_id]),
                 "withUnobservedAs50": _distribution(observed, missing_at_floor=missing),
             }
+            if self.include_related:
+                result = axis_distributions[axis_id]
+                related = self.axis_related_scores[axis_id]
+                related_only_players = len(self.axis_related_players[axis_id] - self.axis_scored_players[axis_id])
+                scorable_players = scored_players + related_only_players
+                result.update(scorableCount=len(observed) + len(related), relatedOnlyCount=len(related),
+                              withRelated=_distribution(observed + related), relatedOnly=_distribution(related))
+                result["playerCoverage"].update(relatedOnlyPlayers=related_only_players, scorablePlayers=scorable_players,
+                                                remainingUnscoredPlayers=profiled_players - scorable_players)
         return {"binEdges": list(BIN_EDGES), "densityScores": list(DENSITY_SCORES),
                 "densityBandwidth": DENSITY_BANDWIDTH, "densityMethod": "reflected_gaussian",
                 "actions": actions, "axes": axis_distributions}

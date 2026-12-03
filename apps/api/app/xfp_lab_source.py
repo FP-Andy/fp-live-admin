@@ -652,6 +652,13 @@ def _candidate_axis_evidence(event, row, actor, geometry, explicit_stop, tagged_
                 context.add("cooperative_defence")
             if kind in PRESS_RECOVERIES:
                 context.add("press_sequence")
+                if event.get("outcome") == "success":
+                    companions = sorted({roster[key]["actor_id"] for key in closers if key != jersey
+                                         and key in roster and roster[key]["position"] == "DF"
+                                         and roster[key]["actor_id"] != actor["actor_id"]})
+                    if companions:
+                        event["candidate_cooperative_defenders"] = companions
+                        diagnostics["candidate_axis_df2_verified_defender_attributions"] += len(companions)
             elif kind == "Press":
                 context.add("verified_individual_press")
         if team_press:

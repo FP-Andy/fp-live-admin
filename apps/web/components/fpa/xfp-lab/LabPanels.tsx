@@ -369,7 +369,7 @@ function AxisComparison({ baseline, candidate, published, readiness, minPlayers 
   const publishedById = new Map(candidate.axes.map(axis => [axis.id, publishedAxisFor(published, axis)]));
   const joinedPublished = new Set(publishedById.values());
   const unmatched = published?.radar.filter(axis => !joinedPublished.has(axis)) ?? [];
-  const radarAverage = (profile?: LabProfile) => mean(profile?.axes.map(axis => axis.displayScore ?? 50) ?? []);
+  const radarAverage = (profile?: LabProfile) => mean(profile?.axes.map(axis => axis.scoreBasis === 'RELATED' ? 50 : axis.displayScore ?? 50) ?? []);
   return <div className={styles.inset}>
     <div className={styles.heading}>
       <h3>선수 6축 비교</h3>
@@ -377,7 +377,7 @@ function AxisComparison({ baseline, candidate, published, readiness, minPlayers 
     </div>
     <div className={styles.controls}>
       <strong>6축 평균</strong> <PairValue before={radarAverage(baseline)} after={radarAverage(candidate)} />
-      <small className="field-help">미관측 축은 평균 계산에 50점으로 반영</small>
+      <small className="field-help">직접 관측 기준 · 직접 근거가 없는 축은 평균에 50점으로 반영</small>
     </div>
     <div className={styles.bars}>
       {candidate.axes.map(axis => {
@@ -389,7 +389,7 @@ function AxisComparison({ baseline, candidate, published, readiness, minPlayers 
             <div><i style={{ width: `${left ?? 0}%` }} /></div>
             <div><i style={{ width: `${right ?? 0}%` }} /></div>
           </div>
-          <PairValue before={left} after={right} />
+          <span><PairValue before={left} after={right} />{axis.scoreBasis === 'RELATED' && <small className="field-help"> · 보조</small>}</span>
         </div>;
       })}
     </div>
@@ -400,10 +400,11 @@ function AxisComparison({ baseline, candidate, published, readiness, minPlayers 
         return <tr key={axis.id}>
           <th scope="row">{axis.name}</th>
           <td>{official ? <>{format(official.score)}점 · {official.evidenceCount ?? '—'}건 · {status(official.status)}</> : '—'}</td>
-          <td><PairValue before={before?.rawScore} after={axis.rawScore} /></td>
+          <td><PairValue before={before?.rawScore} after={axis.relatedScore ?? axis.rawScore} /></td>
           <td>{before?.evidenceCount ?? '—'} → {axis.evidenceCount}건</td>
           <td>{percent(before?.coverage)} → {percent(axis.coverage)}</td>
-          <td>{axis.evidenceCount > 0 && axis.evidenceCount < 5 ? '잠정' : status(axis.status)}
+          <td>{axis.scoreBasis === 'RELATED' ? `보조 근거 ${axis.relatedEvidenceCount ?? 0}건 · 잠정` :
+            axis.evidenceCount > 0 && axis.evidenceCount < 5 ? '잠정' : status(axis.status)}
             {readiness?.[axis.id] && <small className="field-help">
             {' · 기준표 표본 '}{readiness[axis.id].qualifiedPlayers}/{minPlayers}명
           </small>}</td>
@@ -422,12 +423,14 @@ function AxisComparison({ baseline, candidate, published, readiness, minPlayers 
 }
 
 const axisPositionLabels: Record<LabAxisPosition, string> = { FW: '공격수', MF: '미드필더', DF: '수비수', GK: '골키퍼' };
-type AxisCohort = 'observed' | 'withUnobservedAs50';
+type AxisCohort = 'observed' | 'withUnobservedAs50' | 'withRelated';
 
-function AxisCohortControl({ cohort, setCohort }: { cohort: AxisCohort; setCohort: (cohort: AxisCohort) => void }) {
-  return <Select label="분포에 포함할 표본" value={cohort} onChange={value => setCohort(value === 'withUnobservedAs50' ? value : 'observed')}>
+function AxisCohortControl({ cohort, setCohort, pilot }: { cohort: AxisCohort; setCohort: (cohort: AxisCohort) => void; pilot: boolean }) {
+  return <Select label="분포에 포함할 표본" value={cohort} onChange={value =>
+    setCohort(value === 'withUnobservedAs50' || value === 'withRelated' ? value : 'observed')}>
+    {pilot && <option value="withRelated">직접 및 보조 근거가 있는 선수–경기</option>}
     <option value="observed">직접 관측 선수–경기</option>
-    <option value="withUnobservedAs50">미관측 선수–경기 포함 (50점)</option>
+    <option value="withUnobservedAs50">직접 미관측 선수–경기 포함 (50점)</option>
   </Select>;
 }
 
@@ -448,6 +451,7 @@ function axisDistribution(variant: LabVariant, axisId: string, targetMean: numbe
 
 function AxisOverview({ catalog, replay, comparisonControls, position }: Pick<EditableProps, 'catalog' | 'replay' | 'comparisonControls'> & { position: LabAxisPosition }) {
   const router = useRouter();
+  const pilot = replay?.candidate.axisCoveragePilot === true;
   const rows = catalog.axes.filter(axis => axis.position === position).map(axis => ({ axis,
     before: replay ? axisDistribution(replay.baseline, axis.id, catalog.benchmark.mean) : null,
     after: replay ? axisDistribution(replay.candidate, axis.id, catalog.benchmark.mean) : null,
@@ -471,24 +475,36 @@ function AxisOverview({ catalog, replay, comparisonControls, position }: Pick<Ed
           <p className={styles.description}>
             축 기준점 <strong>{format(catalog.benchmark.mean)}점</strong>
             {profiledPlayers != null && <> · 표본에서 포지션을 확인한 선수 <strong>{format(profiledPlayers, 0)}명</strong></>}
-            {profileCount != null && <> · 선수–경기 {format(profileCount, 0)}건 · 정본 → 개선본</>}
+            {profileCount != null && <> · 선수–경기 {format(profileCount, 0)}건 · {pilot ? '직접 산출 → 보조 포함' : '정본 → 개선본'}</>}
           </p>
         </div>
       </div>
       {!replay && <p className="field-help">실경기 표본을 불러오면 축마다 점수를 받은 선수와 관측 평균을 볼 수 있습니다.</p>}
-      <Table caption={`${axesName} 6축 정본과 개선본 비교`} headers={['축', '점수 산출 선수', '미관측 선수', '직접 관측 선수–경기', '관측 평균']}>
-        {rows.map(({ axis, before, after }) => <tr key={axis.id} className={`${styles.catalogRow} ${styles.axisOverviewRow}`}>
+      {pilot && <p className={styles.description}>산출 목표는 포지션별 고유 선수의 50%입니다. 보조 근거만 확인된 점수는 잠정입니다.</p>}
+      <Table caption={`${axesName} 6축 ${pilot ? '보조 근거 실험 결과' : '정본과 개선본 비교'}`} headers={[
+        '축', '점수 산출 선수', ...(pilot ? ['보조만 산출', '산출 비율'] : []), '미관측 선수', '직접 관측 선수–경기', '관측 평균',
+      ]}>
+        {rows.map(({ axis, before, after }) => {
+          const direct = pilot ? after : before;
+          const directCoverage = direct?.playerCoverage;
+          const candidateCoverage = after?.playerCoverage;
+          const observedMean = pilot ? after?.withRelated?.mean : after?.observed.mean;
+          const coverageRate = candidateCoverage?.profiledPlayers && candidateCoverage.scorablePlayers != null
+            ? candidateCoverage.scorablePlayers / candidateCoverage.profiledPlayers : undefined;
+          return <tr key={axis.id} className={`${styles.catalogRow} ${styles.axisOverviewRow}`}>
           <th scope="row"><DefinitionLink tab="axis" id={axis.id}>
             <strong>{axis.name}</strong> <code>{axis.id}</code> <span aria-hidden="true">›</span>
           </DefinitionLink></th>
-          <td>{before?.playerCoverage && after?.playerCoverage
-            ? <PairValue before={before.playerCoverage.scoredPlayers} after={after.playerCoverage.scoredPlayers} /> : '—'}</td>
-          <td>{before?.playerCoverage && after?.playerCoverage
-            ? <PairValue before={before.playerCoverage.unscoredPlayers} after={after.playerCoverage.unscoredPlayers} /> : '—'}</td>
-          <td>{before && after ? <PairValue before={before.observedCount} after={after.observedCount} /> : '—'}</td>
-          <td>{before && after && (before.observed.mean != null || after.observed.mean != null)
-            ? <PairValue before={before.observed.mean} after={after.observed.mean} /> : before && after ? '미관측' : '—'}</td>
-        </tr>)}
+          <td>{directCoverage && candidateCoverage ? <PairValue before={directCoverage.scoredPlayers}
+            after={pilot ? candidateCoverage.scorablePlayers : candidateCoverage.scoredPlayers} /> : '—'}</td>
+          {pilot && <><td>{format(candidateCoverage?.relatedOnlyPlayers, 0)}</td><td>{percent(coverageRate)}</td></>}
+          <td>{directCoverage && candidateCoverage ? <PairValue before={directCoverage.unscoredPlayers}
+            after={pilot ? candidateCoverage.remainingUnscoredPlayers : candidateCoverage.unscoredPlayers} /> : '—'}</td>
+          <td>{pilot ? format(after?.observedCount, 0) : direct && after ? <PairValue before={direct.observedCount} after={after.observedCount} /> : '—'}</td>
+          <td>{direct && after && (direct.observed.mean != null || observedMean != null)
+            ? <PairValue before={direct.observed.mean} after={observedMean} /> : direct && after ? '미관측' : '—'}</td>
+        </tr>;
+        })}
       </Table>
       {baseEvidence && candidateEvidence && <details className={styles.diagnostics}>
         <summary>포지션 채점 근거</summary>
@@ -516,8 +532,11 @@ export function AxisPanel(props: EditableProps & { position: LabAxisPosition }) 
 function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, readOnly, axis }: EditableProps & { axis: LabAxis }) {
   const [profileId, setProfileId] = useState('');
   const [actionToAdd, setActionToAdd] = useState('');
-  const [cohort, setCohort] = useState<AxisCohort>('observed');
+  const [cohortSelection, setCohort] = useState<AxisCohort | null>(null);
+  const pilot = replay?.candidate.axisCoveragePilot === true;
+  const cohort = cohortSelection === 'withRelated' && !pilot ? 'observed' : cohortSelection ?? (pilot ? 'withRelated' : 'observed');
   const weights = readOnly ? axis.weights : changes.axisWeights?.[axis.id] ?? axis.weights;
+  const weightIds = [...new Set([...Object.keys(axis.weights), ...Object.keys(weights)])];
   const options = catalog.actions.filter(action => !(action.id in weights));
   const candidateProfiles = (replay?.candidate.profiles ?? []).filter(profile => profile.position === axis.position);
   const candidate = candidateProfiles.find(profile => profileKey(profile) === profileId) ?? candidateProfiles[0];
@@ -527,6 +546,7 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
   const position = labAxisPosition(axis.position);
   const before = replay ? axisDistribution(replay.baseline, axis.id, catalog.benchmark.mean) : null;
   const after = replay ? axisDistribution(replay.candidate, axis.id, catalog.benchmark.mean) : null;
+  const coverageRules = catalog.axisCoverageRules?.[axis.id];
 
   const edit = (values?: Record<string, number>) => setChanges(old => {
     const axisWeights = { ...old.axisWeights };
@@ -540,22 +560,43 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
     {!readOnly && axis.id === 'DF4' && <p className="field-help">
       개선본은 같은 이벤트에서 수신자가 확인된 자기 진영 성공 패스도 소유 유지 근거로 반영합니다. 측정된 PC가 낮아 소유 유지와 충돌하는 경우는 제외합니다.
     </p>}
+    {!readOnly && !!coverageRules?.length && <details className={styles.diagnostics}>
+      <summary>실험에 쓰는 보조 근거</summary>
+      <p className={styles.description}>직접 점수가 없는 선수–경기에만 사용합니다. 각 보조 근거의 50점 초과분에 반영률을 곱하고, 같은 클립에서는 가장 강한 근거를 사용합니다. 잠정 점수는 최대 70점입니다.</p>
+      <Table caption={`${axis.name}의 보조 근거`} headers={['같은 이벤트에서 확인할 근거', '반영률', '반영 근거']}>
+        {coverageRules.map(rule => <tr key={rule.code ?? rule.label}>
+          <th scope="row">{rule.label}</th><td>{percent(rule.weight)}</td><td>{rule.reason || '—'}</td>
+        </tr>)}
+      </Table>
+    </details>}
     <div className={styles.inset}>
       <div className={styles.heading}><h3>직접 반영 가중치</h3>
         {!readOnly && <span className={Math.abs(total - 100) <= 1e-8 ? styles.good : styles.warning}>합계 {format(total, 2)}%</span>}
       </div>
-      <Table caption="축 가중치" headers={readOnly ? ['액션 또는 위치 근거', '가중치'] : ['액션 또는 위치 근거', '기준', '후보 (%)', '제거']}>
-        {Object.entries(weights).map(([id, value]) => {
-          const actionName = catalog.actions.find(action => action.id === id)?.name ?? positionEvidenceNames[id] ?? id;
+      <p className={styles.description}>{readOnly ? '정본의 설정 가중치입니다.' :
+        '정본과 현재 개선본의 설정 가중치입니다. 실제 개선본 점수는 해당 선수–경기에서 직접 관측한 항목의 가중치 합을 기준으로 계산합니다.'}</p>
+      <Table caption="축 가중치" headers={readOnly
+        ? ['액션 또는 위치 근거', '정본 (%)', '반영 근거와 조건']
+        : ['액션 또는 위치 근거', '정본 (%)', '개선본 (%)', '반영 근거와 조건', '제거']}>
+        {weightIds.map(id => {
+          const action = catalog.actions.find(item => item.id === id);
+          const actionName = action?.name ?? positionEvidenceNames[id] ?? id;
+          const rationale = axis.directWeightReasons?.[id];
+          const value = weights[id];
+          const included = id in weights;
           return <tr key={id}>
             <th scope="row">{actionName} <code>{id}</code></th><td>{format(axis.weights[id] ?? 0)}%</td>
-            {!readOnly && <><td><input className={styles.weight} type="number" aria-label={`${actionName} 가중치`} value={value}
-              min="0" max="100" step="0.1" onChange={event => edit({ ...weights, [id]: Number(event.target.value) })} /></td>
-            <td><button type="button" aria-label={`${actionName} 제거`} onClick={() => {
+            {!readOnly && <td>{included ? <input className={styles.weight} type="number"
+              aria-label={`${actionName} 개선본 가중치`} value={value} min="0" max="100" step="0.1"
+              onChange={event => edit({ ...weights, [id]: Number(event.target.value) })} /> : '0% · 제외'}</td>}
+            <td>{rationale?.reason ?? (id in axis.weights ? '—' : '개선본에서 새로 연결한 항목입니다.')}
+              {rationale?.condition && <div className={styles.description}>{rationale.condition}</div>}
+            </td>
+            {!readOnly && <td>{included && <button type="button" aria-label={`${actionName} 제거`} onClick={() => {
               const next = { ...weights };
               delete next[id];
               edit(next);
-            }}>제거</button></td></>}
+            }}>제거</button>}</td>}
           </tr>;
         })}
       </Table>
@@ -577,20 +618,28 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
     {comparisonControls}
     {replay && before && after && <>
       <div className={styles.controls}>
-        <AxisCohortControl cohort={cohort} setCohort={setCohort} />
+        <AxisCohortControl cohort={cohort} setCohort={setCohort} pilot={pilot} />
       </div>
       {before.playerCoverage && after.playerCoverage && <dl className={styles.metrics}>
         <div><dt>표본에서 포지션을 확인한 선수</dt><dd>{format(after.playerCoverage.profiledPlayers, 0)}명</dd></div>
-        <div><dt>점수 산출 선수</dt><dd><PairValue before={before.playerCoverage.scoredPlayers} after={after.playerCoverage.scoredPlayers} /></dd></div>
-        <div><dt>미관측 선수</dt><dd><PairValue before={before.playerCoverage.unscoredPlayers} after={after.playerCoverage.unscoredPlayers} /></dd></div>
+        <div><dt>{pilot ? '직접 산출 → 보조 포함' : '점수 산출 선수'}</dt><dd><PairValue
+          before={pilot ? after.playerCoverage.scoredPlayers : before.playerCoverage.scoredPlayers}
+          after={pilot ? after.playerCoverage.scorablePlayers : after.playerCoverage.scoredPlayers} /></dd></div>
+        {pilot && <div><dt>보조 근거만으로 산출</dt><dd>{format(after.playerCoverage.relatedOnlyPlayers, 0)}명</dd></div>}
+        <div><dt>미관측 선수</dt><dd><PairValue before={pilot ? after.playerCoverage.unscoredPlayers : before.playerCoverage.unscoredPlayers}
+          after={pilot ? after.playerCoverage.remainingUnscoredPlayers : after.playerCoverage.unscoredPlayers} /></dd></div>
       </dl>}
       <dl className={styles.metrics}>
         <div><dt>직접 관측 선수–경기</dt><dd>{before.observedCount} → {after.observedCount}</dd></div>
-        <div><dt>미관측 선수–경기</dt><dd>{before.unobservedCount} → {after.unobservedCount}</dd></div>
+        {pilot && <div><dt>잠정 산출 선수–경기</dt><dd>{format(after.relatedOnlyCount, 0)}</dd></div>}
+        <div><dt>직접 미관측 선수–경기</dt><dd>{before.unobservedCount} → {after.unobservedCount}</dd></div>
         <div><dt>관측 조건 충족</dt><dd>{before.qualifiedCount} → {after.qualifiedCount}</dd></div>
         <div><dt>직접 관측 · 조건 미충족</dt><dd>{before.provisionalCount} → {after.provisionalCount}</dd></div>
       </dl>
-      <LabDistribution title={`${axis.name} 점수 분포`} unit="선수–경기" before={before[cohort]} after={after[cohort]}
+      <LabDistribution title={`${axis.name} 점수 분포`} unit="선수–경기"
+        before={cohort === 'withRelated' ? after.observed : before[cohort]}
+        after={cohort === 'withRelated' ? after.withRelated ?? after.observed : after[cohort]}
+        beforeLabel={cohort === 'withRelated' ? '직접 관측' : '정본'}
         edges={replay.candidate.distributions?.binEdges ?? replay.baseline.distributions?.binEdges}
         densityScores={replay.candidate.distributions?.densityScores ?? replay.baseline.distributions?.densityScores}
         candidateTarget={after.targetMean} referenceLabel="축 기준점" />
