@@ -420,7 +420,8 @@ function XfpLabWorkspace() {
           {busy === 'replay' ? '계산 중…' : '고정 표본 재계산'}
         </button>
         {replay && (tab === 'action' || tab === 'axis') &&
-          <a className="btn-secondary" href="#xfp-lab-distribution">{tab === 'axis' && !detailId ? '6축 요약 보기 ↓' : '분포 그래프 보기 ↓'}</a>}
+          <a className="btn-secondary" href="#xfp-lab-distribution">{detailId ? '분포 그래프 보기 ↓' :
+            tab === 'axis' ? '6축 요약 보기 ↓' : '전체 목표 분포 보기 ↓'}</a>}
       </div>
       {comparisonStale && <p className={styles.warning}>아래 결과는 직전 계산입니다. 초안을 반영하려면 재계산하세요.</p>}
       {scopeChanged && <p className={styles.warning}>선택한 경기 범위가 현재 고정 표본과 다릅니다. 표본을 불러오면 교체됩니다.</p>}
