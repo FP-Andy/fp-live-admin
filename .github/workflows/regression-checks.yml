@@ -52,8 +52,8 @@ jobs:
           python apps/api/tests/test_highlight_render_queue.py
           python apps/api/tests/test_scene_motion_renderer.py -v
           python apps/api/tests/test_scene_motion_queue.py -v
-      - name: xFP Lab reads, snapshot integrity and replay
-        run: PYTHONPATH=apps/api:apps/api/tests python -m unittest test_xfp_validation test_xfp_lab_source test_xfp_lab_api test_xfp_lab_engine -v
+      - name: xFP Lab reads, snapshot integrity, replay and MCP versions
+        run: PYTHONPATH=apps/api:apps/api/tests python -m unittest test_xfp_validation test_xfp_lab_source test_xfp_lab_api test_xfp_lab_engine test_xfp_lab_mcp_auth test_xfp_lab_mcp_versions test_xfp_lab_mcp -v
 
   web:
     runs-on: ubuntu-latest
@@ -74,6 +74,7 @@ jobs:
           node --test scripts/kbl_grayzone/test_*.mjs
           node --test apps/web/tests/fpa-log-edit.test.cjs
           node --test apps/web/tests/xfp-lab.test.cjs
+          node --test scripts/xfp-lab-mcp.test.mjs
           node scripts/test-manual-draft.cjs
           node scripts/test-highlight-log.cjs
           node scripts/test-report-recovery.cjs

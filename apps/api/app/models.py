@@ -26,6 +26,20 @@ class XfpLabVersion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
+class XfpLabMcpPreview(Base):
+    __tablename__ = "xfp_lab_mcp_previews"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    owner_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False)
+    base_version_id: Mapped[int | None] = mapped_column(ForeignKey("xfp_lab_versions.id"), nullable=True)
+    snapshot_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    catalog_version: Mapped[str] = mapped_column(String, nullable=False)
+    action_version: Mapped[str] = mapped_column(String, nullable=False)
+    settings: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    result_version_id: Mapped[int | None] = mapped_column(ForeignKey("xfp_lab_versions.id"), nullable=True, unique=True)
+
+
 class FpaCvResource(Base):
     __tablename__ = "fpa_cv_resources"
 

@@ -16,7 +16,7 @@ from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -50,15 +50,22 @@ class ReplayRequest(BaseModel):
     changes: dict[str, Any] = Field(default_factory=dict)
 
 
-class VersionRequest(BaseModel):
+VersionName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80,
+                                               pattern=r"^[^\x00-\x1f\x7f]+$")]
+
+
+class VersionSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    name: str = Field(min_length=1, max_length=80, pattern=r"^[^\x00-\x1f\x7f]+$")
     scope: Literal["all", "selected"]
     requestIds: list[Annotated[int, Field(strict=True, ge=1, le=999999999999999)]] = Field(
         default_factory=list, max_length=MAX_REQUESTS,
     )
     changes: dict[str, Any] = Field(default_factory=dict)
+
+
+class VersionRequest(VersionSettings):
+    name: VersionName
 
 
 def _version_info(row: XfpLabVersion) -> dict:
@@ -68,6 +75,28 @@ def _version_info(row: XfpLabVersion) -> dict:
         "catalogVersion": row.catalog_version, "actionVersion": row.action_version,
         "scope": row.settings["scope"], "requestIds": row.settings["requestIds"],
     }
+
+
+def validated_version_settings(body: VersionSettings, current: dict) -> dict:
+    if (body.scope == "selected") != bool(body.requestIds):
+        raise HTTPException(422, "전체 경기 또는 신청 번호를 선택해 주세요.")
+    try:
+        definitions_for_draft(body.changes)
+        events_for_draft(current, body.changes)
+        # PostgreSQL JSONB rejects null characters in JSON strings.
+        encoded = json.dumps(body.changes, ensure_ascii=False, allow_nan=False)
+        if "\\u0000" in encoded.replace("\\\\", ""):
+            raise ValueError("설정에 저장할 수 없는 문자가 있습니다.")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return {"scope": body.scope, "requestIds": sorted(set(body.requestIds)), "changes": body.changes}
+
+
+def new_version(name: str, user: User, current: dict, settings: dict) -> XfpLabVersion:
+    return XfpLabVersion(
+        name=name, author_name=user.name, catalog_version=current["version"], action_version=current["actionVersion"],
+        settings=settings, created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    )
 
 
 def _signing_key() -> bytes:
@@ -242,23 +271,8 @@ def save_version(
     body: VersionRequest, response: Response, db: Session = Depends(get_db), user: User = Depends(require_admin),
 ) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    if (body.scope == "selected") != bool(body.requestIds):
-        raise HTTPException(422, "전체 경기 또는 신청 번호를 선택해 주세요.")
     current = catalog()
-    try:
-        definitions_for_draft(body.changes)
-        events_for_draft(current, body.changes)
-        # PostgreSQL JSONB rejects null characters in JSON strings.
-        encoded = json.dumps(body.changes, ensure_ascii=False, allow_nan=False)
-        if "\\u0000" in encoded.replace("\\\\", ""):
-            raise ValueError("설정에 저장할 수 없는 문자가 있습니다.")
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from None
-    row = XfpLabVersion(
-        name=body.name, author_name=user.name, catalog_version=current["version"], action_version=current["actionVersion"],
-        settings={"scope": body.scope, "requestIds": sorted(set(body.requestIds)), "changes": body.changes},
-        created_at=datetime.now(timezone.utc).replace(tzinfo=None),
-    )
+    row = new_version(body.name, user, current, validated_version_settings(body, current))
     db.add(row)
     db.commit()
     db.refresh(row)

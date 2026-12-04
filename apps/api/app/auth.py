@@ -76,7 +76,11 @@ def bootstrap_admin_accounts(db: Session, source: str | None = None) -> int:
 def user_from_token(db: Session, token: str | None) -> User | None:
     if not token or not token.startswith("v2_") or len(token) > 200:
         return None
-    session = db.get(AuthSession, fingerprint(token))
+    return user_from_session_hash(db, fingerprint(token))
+
+
+def user_from_session_hash(db: Session, session_hash: str) -> User | None:
+    session = db.get(AuthSession, session_hash)
     if not session or session.expires_at <= datetime.utcnow():
         return None
     user = db.get(User, session.user_id)

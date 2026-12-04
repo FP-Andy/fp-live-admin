@@ -198,7 +198,7 @@ def _add_coverage_pilot_scores(radar, events, effects):
 
 
 def _play(source, lookup, published_events, definitions, public, event_definitions, excluded, detail_limit,
-          *, aggregation, extended_evidence, coverage_pilot=False):
+          *, aggregation, extended_evidence, coverage_pilot=False, summarize_roles=False):
     config, axes, roles = definitions
     raw_events = source["events"]
     active_events = ([event for event in raw_events if event_type_key(event["event_type"]) not in excluded]
@@ -264,6 +264,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     displayed_profiles = []
     qualified_players = defaultdict(set)
     qualified_scores = defaultdict(set)
+    role_counts = defaultdict(Counter)
+    ovr_scores = defaultdict(list)
     events_by_match = defaultdict(list)
     for event in active_events:
         events_by_match[event["match_id"]].append(event)
@@ -298,15 +300,23 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
                                      "generalLift": axis["general_lift"], "supportLift": axis["support_lift"],
                                      **({"scoreBasis": axis["score_basis"], "relatedScore": axis["related_score"],
                                          "relatedEvidenceCount": len(related), "relatedEvidence": related} if related else {})})
-        if not include_details:
+        if not include_details and not summarize_roles:
             continue
         representative, ovr, role_options = _role_scores(radar, roles, position, lineup)
+        ovr_score = floor(ovr["ovrScore"] + .5) if ovr is not None else None
+        if summarize_roles:
+            if representative is not None:
+                role_counts[position][representative["id"]] += 1
+            if ovr_score is not None:
+                ovr_scores[position].append(ovr_score)
+        if not include_details:
+            continue
         displayed_profiles.append({"matchId": match, "actorId": actor, "position": position,
                                    "lineupPosition": lineup, "requestId": profile.get("request_id"),
                                    "label": profile.get("label") or profile.get("display_name"),
                                    "axes": display_axes, "role": representative and representative["name"],
                                    "representativeRole": representative, "roleOptions": role_options,
-                                   "ovrRole": ovr, "ovr": floor(ovr["ovrScore"] + .5) if ovr is not None else None})
+                                   "ovrRole": ovr, "ovr": ovr_score})
 
     benchmark = {}
     for axis in axes["axes"]:
@@ -355,7 +365,14 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     profile_counts = Counter(profile["position"] for profile, _ in profiles.values())
     evidence_coverage = evidence.result(POSITIONS, profile_counts, score_distributions["axes"],
                                         excluded_count=len(raw_events) - len(active_events))
+    role_summary = {
+        position: {"profileCount": profile_counts[position], "representativeCounts": dict(role_counts[position]),
+                   "ovrCount": len(ovr_scores[position]),
+                   "meanOvr": round(mean(ovr_scores[position]), 4) if ovr_scores[position] else None}
+        for position in POSITIONS
+    } if summarize_roles else None
     return {"events": displayed_events, "profiles": displayed_profiles, "benchmark": benchmark,
+            **({"roleSummary": role_summary} if role_summary is not None else {}),
             **({"axisCoveragePilot": True} if coverage_pilot else {}),
             "axisAggregation": aggregation, "axisEvidenceVersion": "event-local-v1" if extended_evidence else "legacy",
             "axisOnlyPressObservationCount": attributed_press,
@@ -376,6 +393,23 @@ def _published_details(source, variant, detail_limit):
                                 if (row.get("match_id"), row.get("event_id")) in detailed_events],
                      "profiles": [row for row in published.get("profiles", [])
                                   if (row.get("match_id"), row.get("actor_id")) in detailed_profiles]})
+
+
+def compare_drafts(source, before, after):
+    """Run two Lab improvements with identical input and candidate aggregation rules."""
+    public = catalog()
+    lookup = event_links(source["events"])
+    published_events = _published_events(source)
+
+    def play(draft):
+        definitions = definitions_for_draft(draft)
+        events, excluded = events_for_draft(public, draft)
+        return _play(source, lookup, published_events, definitions, public, events, excluded, 0,
+                     aggregation=OBSERVED_WEIGHT, extended_evidence=True,
+                     coverage_pilot=draft.get("axisCoveragePilot", False), summarize_roles=True)
+
+    original = play(before)
+    return original, original if before == after else play(after)
 
 
 def compare(source, changes=None, *, detail_limit=None, candidate_axis_aggregation=OBSERVED_WEIGHT,

@@ -43,6 +43,7 @@ function XfpLabWorkspace() {
   const matchedTab = TABS.find(item => item.id === search.get('tab'));
   const tab = matchedTab?.id ?? 'event';
   const detailId = matchedTab ? search.get('id') || null : null;
+  const linkedVersion = search.get('version');
   const axisPosition = labAxisPosition(search.get('position'));
   const [boot, setBoot] = useState(0);
   const [catalog, setCatalog] = useState<LabCatalog | null>(null);
@@ -284,7 +285,7 @@ function XfpLabWorkspace() {
     }
   };
 
-  const loadVersion = (version: LabSavedVersion) => {
+  const loadVersion = useCallback((version: LabSavedVersion) => {
     setChanges(version.changes);
     setScopeMode(version.scope);
     setRequestInput(version.requestIds.join(', '));
@@ -295,7 +296,24 @@ function XfpLabWorkspace() {
     setShowVersions(false);
     const differentCatalog = version.catalogVersion !== catalog?.version || version.actionVersion !== catalog?.actionVersion;
     setDraftFeedback(`‘${version.name}’을(를) 불러왔습니다.${differentCatalog ? ' 저장 당시와 현재 xFP 정의 버전이 다릅니다.' : ''}`);
-  };
+  }, [catalog?.version, catalog?.actionVersion]);
+
+  useEffect(() => {
+    if (catalog == null || linkedVersion == null) return;
+    if (!/^[1-9][0-9]{0,9}$/.test(linkedVersion) || Number(linkedVersion) > 2147483647) {
+      setDraftFeedback('저장본 링크의 버전 번호를 확인해 주세요.');
+      return;
+    }
+    const controller = new AbortController();
+    void apiJson<LabSavedVersion>(`${API}/versions/${linkedVersion}`, { signal: controller.signal })
+      .then(version => {
+        if (!controller.signal.aborted) loadVersion(version);
+      })
+      .catch(err => {
+        if (!controller.signal.aborted) setDraftFeedback(errorMessage(err, '링크의 개선본을 불러오지 못했습니다.'));
+      });
+    return () => controller.abort();
+  }, [catalog, linkedVersion, loadVersion]);
 
   if (denied) return <ConsoleEmpty title="xFP Lab은 관리자 계정에서 사용할 수 있습니다." />;
 
