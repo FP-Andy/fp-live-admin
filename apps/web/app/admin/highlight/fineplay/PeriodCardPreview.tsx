@@ -7,7 +7,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
  *
  * 1920×1080 판에 Figma 값을 그대로 놓고 화면 폭에 맞춰 통째로 줄인다(앱 카드와 같은 그림):
  * - 배경: `1:330` 기본 카드 배경(로고모션) 이미지 한 장 — public/period-card/background.png
- * - 문구: Giants Bold 326.964px, 흰색, 그림자 0 0 10px rgba(0,0,0,.1), 가운데(cx960 cy540)
+ * - 문구: Giants Bold 425px(Figma 326.964 의 1.3배 — 12-04 승준 결정, 앱과 같은 값), 흰색, 그림자 0 0 10px rgba(0,0,0,.1), 가운데(cx960 cy540)
  * - 로고: `1:129` 파인플레이 로고 57.22×60.3, 가운데, 위에서 848px — public/period-card/fineplay-logo.svg
  * 긴 직접 입력 문구(최대 12자)는 판 밖으로 나가지 않게 가로 1680px 안으로 줄인다(Figma 에 없는 규칙,
  * 앱도 같은 값).
@@ -15,6 +15,8 @@ import { useLayoutEffect, useRef, useState } from 'react';
 const BOARD_W = 1920;
 const BOARD_H = 1080;
 const TEXT_MAX_W = 1680;
+/** 카드 문구 크기(1920판). Figma 1:30 원래 값 326.964 × 1.3 — 12-04 승준 "문구가 작다". 앱 PeriodCardView.textSize 와 같다. */
+const TEXT_SIZE = 425;
 
 export default function PeriodCardPreview({ label, width = 640 }: { label: string; width?: number | string }) {
   const outer = useRef<HTMLDivElement>(null);
@@ -60,7 +62,7 @@ export default function PeriodCardPreview({ label, width = 640 }: { label: strin
             margin: 0,
             fontFamily: "'Giants', sans-serif",
             fontWeight: 700,
-            fontSize: 326.964,
+            fontSize: TEXT_SIZE,
             lineHeight: 'normal',
             color: '#ffffff',
             textShadow: '0px 0px 10px rgba(0,0,0,0.1)',
