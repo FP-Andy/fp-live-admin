@@ -2,6 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { API_BASE, apiFetch, apiJson } from '../../lib/api';
+import { actingToHome, describePoint, pointAt, resolveClipSettings, type SceneSettingsView } from '../../lib/sceneSettings';
 import { FPA_DRAFT_EVENT, FPA_DRAFT_STORAGE_KEY } from '../../lib/fpa-draft';
 import { useSportContext } from '../SportContext';
 import { ErrorFold } from '../ErrorNotice';
@@ -3832,6 +3833,54 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
   // 클립 귀속 모드 — 클립 결과 탭에서 새 창(/admin/fpa/live?clipId=...)으로 진입.
   // 여기서 찍은 씬을 '클립에 저장'하면 그 클립의 action 목록이 된다(전체 교체).
   const [clipTarget, setClipTarget] = useState<{ id: string; label: string } | null>(null);
+  // 씬모션 편집 설정 이어 적용(2026-12-04) — 전후반·홈 공격 방향·명단을 '이 클립부터' 서버(잡)에 남긴다.
+  // 클립 귀속 모드에서만 쓴다. 이 모드에서는 명단 교체 반영을 브라우저(localStorage)에 두지 않는다.
+  const [sceneSettings, setSceneSettings] = useState<SceneSettingsView | null>(null);
+  const clipModeRef = useRef(typeof window !== 'undefined' && Boolean(new URLSearchParams(window.location.search).get('clipId')));
+
+  /** 서버가 준 이 클립의 설정을 화면에 놓는다. resetMissing 이면 지점이 없는 항목을 화면 기본값(1H·오른쪽·원본)으로. */
+  const applySceneSettings = (view: SceneSettingsView, actingTeam: 'home' | 'away', resetMissing = false) => {
+    const r = resolveClipSettings(view, actingTeam);
+    if (r.mode === 'carried') {
+      if (r.half) setHalf(r.half); else if (resetMissing) setHalf('1H');
+      if (r.direction) setDirection(r.direction); else if (resetMissing) setDirection('right');
+    }
+    setRosterOverride(r.roster);
+  };
+
+  /** 이 클립에서 사람이 바꾼 설정을 '이 클립부터' 지점으로 서버에 남긴다. 클립 귀속 모드가 아니면 아무것도 안 한다. */
+  const carrySetting = async (patch: {
+    half?: '1H' | '2H';
+    homeDirection?: 'left' | 'right';
+    roster?: Partial<Record<'home' | 'away', unknown>>;
+  }) => {
+    if (!clipTarget) return;
+    try {
+      const view = await apiJson<SceneSettingsView>(`/highlight/clip-results/clips/${clipTarget.id}/scene-settings`, {
+        method: 'PUT', body: JSON.stringify(patch),
+      });
+      setSceneSettings(view);
+      const p = pointAt(view, clipTarget.id);
+      setStatus(`${p ? describePoint(p) : '설정'} — 뒤 클립에도 적용됩니다(이미 씬을 만든 클립은 그대로)`);
+    } catch (error) {
+      setStatus(errorMessage(error, '바꾼 설정을 서버에 남기지 못했습니다. 이 클립에는 적용돼 있습니다 — 다시 바꿔 보세요.'));
+    }
+  };
+
+  /** 되돌리기 — 지점 통째로 지운다. 지금 이 클립의 지점이면 화면도 그 앞 값으로 돌린다. */
+  const removeSettingsPoint = async (clipId: string) => {
+    if (!clipTarget) return;
+    try {
+      const view = await apiJson<SceneSettingsView>(`/highlight/clip-results/clips/${clipId}/scene-settings`, { method: 'DELETE' });
+      // 지운 지점이 다른 클립 것이어도, 이 클립 기준 값을 다시 받아 맞춘다.
+      const mine = await apiJson<SceneSettingsView>(`/highlight/clip-results/clips/${clipTarget.id}/scene-settings`);
+      setSceneSettings(mine);
+      applySceneSettings(mine, team, true);
+      setStatus(`클립 ${view.clip.number ?? ''} 지점을 지웠습니다 — 그 앞 설정으로 돌아갑니다`);
+    } catch (error) {
+      setStatus(errorMessage(error, '지점을 지우지 못했습니다. 다시 시도해 주세요.'));
+    }
+  };
   // 옛 액션에서 되살린 태깅인가 — 하프·공격방향이 원본에 없어 복원할 수 없었다는 뜻이다.
   // 방향이 틀린 채로 저장하면 모든 지표가 좌우 반전되므로, 저장 전에 한 번 확인을 받는다.
   const [needsDirectionConfirm, setNeedsDirectionConfirm] = useState(false);
@@ -3869,6 +3918,8 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    // 클립 귀속 모드는 명단을 서버 지점(sceneSettings)에서 받는다 — 브라우저 저장을 읽거나 지우지 않는다.
+    if (clipModeRef.current) return;
     const id = matchId.trim();
     if (!id || id === 'ID') { setRosterOverride({}); rosterMatchIdRef.current = ''; return; }
     if (rosterMatchIdRef.current === id) return;   // 같은 경기면 다시 읽지 않는다
@@ -3883,6 +3934,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
+    if (clipModeRef.current) return;
     const id = rosterMatchIdRef.current;
     if (!id) return;
     try {
@@ -3924,6 +3976,8 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
       return next;
     });
     setStatus(`${sideLabel(side)} 명단을 신청 원본으로 되돌렸습니다`);
+    // 클립 귀속 모드: '이 클립부터 신청 원본' 으로 남긴다(앞 클립·씬 있는 뒤 클립은 그대로).
+    void carrySetting({ roster: { [side]: 'original' } });
   };
 
   // 선발 한 명과 교체 한 명을 맞바꾼다 — 들어온 선수가 나간 선수의 자리(positionSlot)를 그대로 받는다.
@@ -3934,14 +3988,14 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
     const b = list.find((p) => p.jersey === dropJersey);
     // 선발↔교체만 의미가 있다. 같은 구역끼리 끌면 자리만 흔들리므로 막는다.
     if (!a || !b || a.isSubstitute === b.isSubstitute) return;
-    setRosterOverride((prev) => ({
-      ...prev,
-      [side]: list.map((p) => {
-        if (p.jersey === a.jersey) return { ...p, positionSlot: b.positionSlot, isSubstitute: b.isSubstitute };
-        if (p.jersey === b.jersey) return { ...p, positionSlot: a.positionSlot, isSubstitute: a.isSubstitute };
-        return p;
-      }),
-    }));
+    const nextList = list.map((p) => {
+      if (p.jersey === a.jersey) return { ...p, positionSlot: b.positionSlot, isSubstitute: b.isSubstitute };
+      if (p.jersey === b.jersey) return { ...p, positionSlot: a.positionSlot, isSubstitute: a.isSubstitute };
+      return p;
+    });
+    setRosterOverride((prev) => ({ ...prev, [side]: nextList }));
+    // 클립 귀속 모드: 이 클립부터 이 명단(뒤 클립 중 씬 있는 클립은 제외 — 서버·resolveClipSettings).
+    void carrySetting({ roster: { [side]: nextList } });
     const goingIn = a.isSubstitute ? a : b;
     const goingOut = a.isSubstitute ? b : a;
     setStatus(`교체 반영 — ${side === 'home' ? '홈' : '어웨이'} ${goingOut.jersey} → ${goingIn.jersey} · "before 에 배치" 를 다시 누르세요`);
@@ -4196,6 +4250,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
       try {
         const d = await apiJson<{
           id: string;
+          match_id?: string | null;
           // 클립 귀속 팀(태깅 시점 A=홈/D=어웨이) — dual 의 행위 팀 기본값이 된다.
           team_side?: string | null;
           team_labels?: { home?: string; away?: string };
@@ -4283,6 +4338,30 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
           setAutoSaveToClip(true);
           setStatus(`클립 귀속 모드: ${clipId}`);
         }
+
+        // 이어 적용 설정 — 이 클립 이하의 가장 가까운 지점들. 씬이 있는 클립은 기록값을 쓴다(resolveClipSettings).
+        try {
+          let view = await apiJson<SceneSettingsView>(`/highlight/clip-results/clips/${clipId}/scene-settings`);
+          // 예전 브라우저 저장(경기 단위 localStorage)의 교체 반영을 한 번만 서버로 옮긴다 — 첫 클립 지점.
+          const legacyKey = d.match_id ? `fpa-roster-override:${d.match_id}` : '';
+          const legacyRaw = legacyKey ? window.localStorage.getItem(legacyKey) : null;
+          if (legacyRaw && d.match_id && !(view.roster_imported_from ?? []).includes(d.match_id)
+            && !view.points.some((p) => p.roster)) {
+            const legacy = JSON.parse(legacyRaw) as Record<string, unknown>;
+            if (legacy && Object.keys(legacy).length) {
+              view = await apiJson<SceneSettingsView>(`/highlight/clip-results/clips/${clipId}/scene-settings/import-roster`, {
+                method: 'POST', body: JSON.stringify({ matchId: d.match_id, roster: legacy }),
+              });
+            }
+          }
+          setSceneSettings(view);
+          if (!draftHadContentRef.current) {
+            const acting = (d.fpa_scenes?.team || clipSide) === 'away' ? 'away' : 'home';
+            applySceneSettings(view, acting);
+          }
+        } catch {
+          // 설정을 못 불러와도 태깅은 된다 — 화면 기본값으로 연다.
+        }
       } catch {
         setStatus('클립 정보를 불러오지 못했습니다');
       }
@@ -4324,6 +4403,8 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
               half,
               team,
               direction,
+              // 만들 때 쓴 명단(교체 반영) — 뒤에 앞 클립에서 명단을 바꿔도 이 클립은 이 값을 쓴다(이어 적용 규칙 3).
+              roster: rosterOverride,
               teamIdH,
               teamIdA,
               scenes: collectScenesForPersistence(override),
@@ -5284,6 +5365,54 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
     ];
   };
 
+  /** '이 클립부터 바뀜' — 잡의 지점 목록과 되돌리기. 지금 클립이 어느 값을 쓰는지도 한 줄로. */
+  const renderSettingsCarry = () => {
+    const view = sceneSettings!;
+    const here = view.clip.number;
+    const src = view.sources;
+    const fromHere = [
+      src.half ? `전후반 클립 ${view.points.find((p) => p.clipId === src.half)?.clipNumber ?? '?'}` : '',
+      src.homeDirection ? `방향 클립 ${view.points.find((p) => p.clipId === src.homeDirection)?.clipNumber ?? '?'}` : '',
+      ...Object.entries(src.roster ?? {}).map(([side, cid]) => `${side === 'home' ? '홈' : '어웨이'} 명단 클립 ${view.points.find((p) => p.clipId === cid)?.clipNumber ?? '?'}`),
+    ].filter(Boolean);
+    return (
+      <div className="fpa-settings-carry" style={{ fontSize: 12, margin: '6px 0 2px', display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div style={{ color: 'var(--muted, #999)' }}>
+          {view.has_scenes
+            ? `클립 ${here ?? ''}: 씬이 있어 만들 때 값으로 열었습니다. 여기서 바꾸면 이 클립을 다시 저장할 때와 뒤 클립(씬 없는 것)에 적용됩니다.`
+            : fromHere.length
+              ? `클립 ${here ?? ''}: 이어 적용 중 — ${fromHere.join(' · ')}부터`
+              : `클립 ${here ?? ''}: 바꾼 설정 없음(기본값). 여기서 전후반·방향·명단을 바꾸면 이 클립부터 뒤 클립에 이어 적용됩니다.`}
+        </div>
+        {view.points.length ? (
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {view.points.map((p) => (
+              <span
+                key={p.clipId}
+                title={`${p.updatedBy ? `${p.updatedBy} · ` : ''}${p.updatedAt ?? ''} — 이 클립부터 뒤 클립에 적용(이미 씬을 만든 클립은 제외)`}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: 6, padding: '2px 8px', borderRadius: 999,
+                  border: `1px solid ${p.clipId === view.clip.id ? '#f59e0b' : 'var(--border-ghost, #3a3a42)'}`,
+                  color: p.clipId === view.clip.id ? '#f59e0b' : 'inherit',
+                }}
+              >
+                ⚙ {describePoint(p)}{p.clipId === view.clip.id ? ' (이 클립)' : ''}
+                <button
+                  type="button"
+                  onClick={() => void removeSettingsPoint(p.clipId)}
+                  style={{ fontSize: 11, padding: '0 6px', minHeight: 0 }}
+                  title="이 지점을 지워 그 앞 설정으로 돌립니다"
+                >
+                  되돌리기
+                </button>
+              </span>
+            ))}
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   const renderLogPanel = () => (
     <section className="fpa-log-panel">
       <div className="fpa-panel-header">
@@ -5295,6 +5424,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
             </span>
           ) : null}
         </div>
+        {clipTarget && sceneSettings ? renderSettingsCarry() : null}
         <div className="fpa-panel-actions">
           {clipTarget ? (
             <>
@@ -5667,8 +5797,8 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
     <div className="fpa-live-meta-field">
       <span>Half</span>
       <div className="fpa-segmented">
-        <button className={half === '1H' ? 'active' : ''} onClick={() => setHalf('1H')} type="button">1st</button>
-        <button className={half === '2H' ? 'active' : ''} onClick={() => setHalf('2H')} type="button">2nd</button>
+        <button className={half === '1H' ? 'active' : ''} onClick={() => { if (half !== '1H') void carrySetting({ half: '1H' }); setHalf('1H'); }} type="button">1st</button>
+        <button className={half === '2H' ? 'active' : ''} onClick={() => { if (half !== '2H') void carrySetting({ half: '2H' }); setHalf('2H'); }} type="button">2nd</button>
       </div>
     </div>
   );
@@ -5890,7 +6020,9 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
         </div>
         <div className="fpa-roster-hint">
           교체가 있었다면 들어온 선수를 나간 선수 위로 끌어 놓으세요.
-          {' '}한 번 바꾸면 <b>이 경기의 다음 클립에도 그대로 적용</b>됩니다.
+          {clipTarget
+            ? <>{' '}바꾸면 <b>이 클립부터 뒤 클립에 적용</b>됩니다(앞 클립과 이미 씬을 만든 클립은 그대로).</>
+            : <>{' '}한 번 바꾸면 <b>이 경기의 다음 클립에도 그대로 적용</b>됩니다.</>}
           그다음 <b>“before 에 배치”</b> 를 다시 누르면 바뀐 선발로 깔립니다.
         </div>
       </div>
@@ -6003,8 +6135,9 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
     <div className="fpa-live-control-group">
       <span>Direction</span>
       <div className="fpa-segmented">
-        <button className={direction === 'right' ? 'active' : ''} onClick={() => setDirection('right')} type="button">Right</button>
-        <button className={direction === 'left' ? 'active' : ''} onClick={() => setDirection('left')} type="button">Left</button>
+        {/* 클립 귀속 모드면 '이 클립부터' 홈 공격 방향으로 남긴다(행위 팀 기준 → 홈 기준으로 바꿔서). */}
+        <button className={direction === 'right' ? 'active' : ''} onClick={() => { if (direction !== 'right') void carrySetting({ homeDirection: actingToHome('right', team) }); setDirection('right'); }} type="button">Right</button>
+        <button className={direction === 'left' ? 'active' : ''} onClick={() => { if (direction !== 'left') void carrySetting({ homeDirection: actingToHome('left', team) }); setDirection('left'); }} type="button">Left</button>
       </div>
     </div>
   );

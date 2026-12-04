@@ -146,6 +146,8 @@ type ClipRow = {
   action_count: number;
   /** 신청 태깅 '클립 추가' 로 나중에 넣은 클립. 액션 없이 만들어지므로 여기서 찍어야 한다. */
   appended?: boolean;
+  /** 씬모션 편집 설정이 '이 클립부터' 바뀌는 곳(전후반·홈 공격 방향·명단) — FPA dual 에서 바꾼 것. */
+  settings_changes?: string[];
   thumbnail_url?: string;
   /** 자체전 묶음으로 불렀을 때만(?side=A|B) — own = 이 팀 클립, display = 상대 골(보기용). */
   scrimmage_role?: 'own' | 'display';
@@ -1751,6 +1753,14 @@ export default function ClipResultsPage() {
                   <img src={c.thumbnail_url} alt="" style={{ width: 64, height: 36, objectFit: 'cover', borderRadius: 4 }} />
                 ) : null}
                 <TeamBadge side={c.team_side} labels={{ home: selectedMatch.home_team, away: selectedMatch.away_team }} />
+                {c.settings_changes?.length ? (
+                  <span
+                    title="FPA dual 에서 이 클립부터 바꾼 설정 — 뒤 클립(아직 씬이 없는 것)에 이어 적용됩니다. 되돌리기는 dual 화면에서."
+                    style={{ fontSize: 11, padding: '1px 7px', borderRadius: 999, border: '1px solid #f59e0b', color: '#f59e0b', whiteSpace: 'nowrap' }}
+                  >
+                    ⚙ 여기부터 {c.settings_changes.join(' · ')}
+                  </span>
+                ) : null}
                 {/* 목록에서 잘못된 태그가 눈에 띄면 열지 않고 바로 고친다 (관리자 전용). */}
                 {role === 'SUPERADMIN' ? (
                   <button
