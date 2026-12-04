@@ -115,10 +115,6 @@
   pointer-events: none;
 }
 
-.guide.firstPhaseGuide {
-  border-left-style: dotted;
-}
-
 .rangeTrack::before {
   position: absolute;
   inset: 50% 0 auto;
@@ -252,10 +248,6 @@
 .guideKey {
   width: 14px;
   border-top: 1px dashed var(--text-secondary);
-}
-
-.guideKey.firstPhaseGuide {
-  border-top-style: dotted;
 }
 
 .visuallyHidden {

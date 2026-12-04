@@ -10,7 +10,6 @@ import { LabCalibration } from './LabCalibration';
 import { LabCalibrationIndex } from './LabCalibrationIndex';
 import {
   axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, LAB_ULTIMATE_COVERAGE_TARGET, labAxisPosition, labHref, mean,
-  MIDFIELD_FIRST_PHASE_COVERAGE_TARGETS,
   profileKey, publishedAxisFor, publishedProfileFor, roleDefinitionError, targetRange,
   type EventDraft, type LabEventDefinition, type LabAction, type LabAxis, type LabCatalog, type LabChanges, type LabDefinition, type LabProfile, type LabRole,
   type LabAxisPosition, type LabReplay, type LabReplayEvent, type LabVariant, type PublishedProfile, type RoleDraft,
@@ -513,8 +512,8 @@ function axisDistribution(variant: LabVariant, axisId: string, targetMean: numbe
 function AxisOverview({ catalog, replay, comparisonControls, position, readOnly }: Pick<EditableProps, 'catalog' | 'replay' | 'comparisonControls' | 'readOnly'> & { position: LabAxisPosition }) {
   const router = useRouter();
   const pilot = !readOnly && replay?.candidate.axisCoveragePilot === true;
-  const firstPhaseTargets = position === 'MF' && !readOnly && replay?.candidate.midfieldOutcomeEvidence
-    ? MIDFIELD_FIRST_PHASE_COVERAGE_TARGETS : undefined;
+  const directCoverageAxisIds = position === 'MF' && !readOnly && replay?.candidate.midfieldOutcomeEvidence
+    ? catalog.midfieldOutcomeAxes?.map(axis => axis.id) : undefined;
   const displayed = readOnly ? replay?.baseline : replay?.candidate;
   const rows = catalog.axes.filter(axis => axis.position === position).map(axis => ({ axis,
     before: replay ? axisDistribution(replay.baseline, axis.id, catalog.benchmark.mean) : null,
@@ -551,7 +550,7 @@ function AxisOverview({ catalog, replay, comparisonControls, position, readOnly 
           <dd>{format(positionSummary.ovrMean, 2)}점</dd></div>}
       </dl>}
       <LabAxisOverviewCharts positionName={axesName} rows={rows} pilot={pilot}
-        targetMean={catalog.benchmark.mean} readOnly={readOnly} firstPhaseTargets={firstPhaseTargets} />
+        targetMean={catalog.benchmark.mean} readOnly={readOnly} directCoverageAxisIds={directCoverageAxisIds} />
       <details className={styles.diagnostics}>
       <summary>축별 집계 비교 표</summary>
       <Table caption={`${axesName} 6축 ${pilot ? '보조 근거 실험 결과' : '정본과 개선본 비교'}`} headers={[
@@ -620,7 +619,8 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
   const [actionToAdd, setActionToAdd] = useState('');
   const [cohortSelection, setCohort] = useState<AxisCohort | null>(null);
   const pilot = !readOnly && replay?.candidate.axisCoveragePilot === true;
-  const firstPhaseTarget = !readOnly && replay?.candidate.midfieldOutcomeEvidence ? MIDFIELD_FIRST_PHASE_COVERAGE_TARGETS[axis.id] : undefined;
+  const showCoverageTarget = !readOnly && replay?.candidate.midfieldOutcomeEvidence &&
+    catalog.midfieldOutcomeAxes?.some(item => item.id === axis.id);
   const cohort = cohortSelection === 'withRelated' && !pilot ? 'observed' : cohortSelection ?? (pilot ? 'withRelated' : 'observed');
   const weights = readOnly ? axis.weights : changes.axisWeights?.[axis.id] ?? axis.weights;
   const weightIds = [...new Set([...Object.keys(baselineAxis.weights), ...Object.keys(axis.weights), ...Object.keys(weights)])];
@@ -736,10 +736,7 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
     {replay && before && after && <>
       {before.playerCoverage && after.playerCoverage && <dl className={styles.metrics}>
         <div><dt>표본에서 포지션을 확인한 선수</dt><dd>{format(after.playerCoverage.profiledPlayers, 0)}명</dd></div>
-        {firstPhaseTarget != null && <>
-          <div><dt>1차 직접 산출 목표</dt><dd>{firstPhaseTarget}%</dd></div>
-          <div><dt>최종 직접 산출 목표</dt><dd>{LAB_ULTIMATE_COVERAGE_TARGET}%</dd></div>
-        </>}
+        {showCoverageTarget && <div><dt>최종 직접 산출 목표</dt><dd>{LAB_ULTIMATE_COVERAGE_TARGET}%</dd></div>}
         <div><dt>{pilot ? '직접 산출 → 보조 포함' : '점수 산출 선수'}</dt><dd><PairValue
           before={pilot ? after.playerCoverage.scoredPlayers : before.playerCoverage.scoredPlayers}
           after={pilot ? after.playerCoverage.scorablePlayers : after.playerCoverage.scoredPlayers} /></dd></div>
