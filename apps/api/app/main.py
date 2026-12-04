@@ -146,6 +146,7 @@ from .fineplay_models import parse_manifest as fineplay_parse_manifest
 from . import fineplay_scrimmage
 from . import fineplay_append
 from . import fineplay_import
+from . import scene_settings
 from .fineplay_plan import (
     plan_from_manifest as fineplay_plan_from_manifest,
     prepare_payload as fineplay_prepare_payload,
@@ -14720,6 +14721,10 @@ def clip_result_clips(
     )
     storage = highlight_default_storage()
     appended = _appended_clip_keys(db, clips)
+    settings_labels: dict[str, list[str]] = {}
+    for job_id in {c.job_id for c in clips}:
+        owner = db.get(HighlightJob, job_id)
+        settings_labels.update(scene_settings.labels_by_clip(scene_settings.points_of(owner.job_metadata if owner else None)))
     out = []
     for c, role in _clips_for_bundle(db, clips, side):
         action_count = db.query(HighlightClipAction).filter(HighlightClipAction.clip_id == c.id).count()
@@ -14736,6 +14741,8 @@ def clip_result_clips(
             "action_count": action_count,
             # 신청 태깅 '클립 추가' 로 나중에 넣은 클립 — 화면이 '액션 입력 필요' 를 띄운다.
             "appended": c.id in appended,
+            # 씬모션 편집 설정이 '이 클립부터' 바뀌는 곳 — 목록에 작게 표시한다(scene_settings).
+            "settings_changes": settings_labels.get(c.id, []),
         }
         if role is not None:
             item["scrimmage_role"] = role
@@ -14761,6 +14768,7 @@ def clip_result_job_clips(
     if side not in (None, "") and not clips:
         _scrimmage_letters(dict(job.job_metadata or {}), side)  # 자체전이 아니면 400
     appended = set((job.job_metadata or {}).get(fineplay_append.APPENDED_KEYS_META) or [])
+    settings_labels = scene_settings.labels_by_clip(scene_settings.points_of(job.job_metadata))
     return {"clips": [{
         "id": clip.id, "order_index": clip.order_index, "team_side": clip.team_side,
         "start_sec": clip.start_sec, "end_sec": clip.end_sec,
@@ -14768,6 +14776,7 @@ def clip_result_job_clips(
         "title": clip.title,
         "action_count": db.query(HighlightClipAction).filter_by(clip_id=clip.id).count(),
         "appended": clip.id in appended,
+        "settings_changes": settings_labels.get(clip.id, []),
         **({"scrimmage_role": role, "is_goal": bool(clip.is_goal)} if role is not None else {}),
     } for clip, role in _clips_for_bundle(db, clips, side)]}
 
@@ -14820,6 +14829,150 @@ def clip_result_detail(
     if storage.configured and clip.thumbnail_s3_key:
         out["thumbnail_url"] = storage.presigned_get(clip.thumbnail_s3_key, expires=3600)
     return out
+
+
+def _scene_settings_view(db: Session, clip: HighlightClip) -> dict:
+    """클립 하나의 '이어 적용' 설정 — 유효값·출처·잡의 지점 목록·이 클립에 씬이 있는지·씬 기록값."""
+    job = db.get(HighlightJob, clip.job_id)
+    clips = (db.query(HighlightClip).filter(HighlightClip.job_id == clip.job_id)
+             .order_by(HighlightClip.order_index, HighlightClip.created_at, HighlightClip.id).all())
+    order = [c.id for c in clips]
+    number = {c.id: c.order_index + 1 for c in clips}
+    meta = (job.job_metadata if job else None) or {}
+    points = scene_settings.ordered_points(scene_settings.points_of(meta), order)
+    eff = scene_settings.effective(points, order, clip.id)
+    recorded = clip.fpa_scenes if isinstance(clip.fpa_scenes, dict) else {}
+    has_scenes = bool(recorded.get("scenes")) or db.query(HighlightClipAction).filter(
+        HighlightClipAction.clip_id == clip.id).count() > 0
+    return {
+        "clip": {"id": clip.id, "number": number.get(clip.id)},
+        "effective": eff["values"],
+        "sources": eff["sources"],
+        "points": [{**p, "clipNumber": number.get(p["clipId"]), "labels": scene_settings.change_labels(p)} for p in points],
+        # 이미 씬을 만든 클립 — 화면은 유효값 대신 이 기록(fpa_scenes)을 쓴다(지점이 이 클립을 바꾸지 않는다).
+        "has_scenes": has_scenes,
+        "recorded": {k: recorded.get(k) for k in ("half", "team", "direction", "roster") if recorded.get(k) is not None},
+        "roster_imported_from": list(((meta.get(scene_settings.META_KEY) or {}).get("rosterImportedFrom")) or []),
+    }
+
+
+def _save_scene_settings(db: Session, clip: HighlightClip, mutate, user: User | None, action: str, details: dict) -> dict:
+    job = (db.query(HighlightJob).filter(HighlightJob.id == clip.job_id).with_for_update().one_or_none())
+    if job is None:
+        raise HTTPException(status_code=404, detail="클립의 작업을 찾을 수 없습니다.")
+    metadata = dict(job.job_metadata or {})
+    current = dict(metadata.get(scene_settings.META_KEY) or {})
+    current = mutate(current)
+    metadata[scene_settings.META_KEY] = current
+    job.job_metadata = metadata
+    _audit(db, action, "highlight_job", actor=user, target_id=job.id, details={"clip_id": clip.id, **details})
+    db.commit()
+    db.refresh(clip)
+    return _scene_settings_view(db, clip)
+
+
+def _actor_name(user: User | None) -> str:
+    return str(getattr(user, "name", "") or getattr(user, "id", "") or "")
+
+
+@app.get("/api/highlight/clip-results/clips/{clip_id}/scene-settings")
+def get_clip_scene_settings(
+    clip_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_session_user),
+):
+    """씬모션 편집 설정(전후반·홈 공격 방향·명단)의 이 클립 유효값. 잡 단위로 저장돼 누가 열어도 같다."""
+    clip = db.get(HighlightClip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="클립을 찾을 수 없습니다.")
+    return _scene_settings_view(db, clip)
+
+
+@app.put("/api/highlight/clip-results/clips/{clip_id}/scene-settings")
+def put_clip_scene_settings(
+    clip_id: str,
+    body: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_session_user),
+):
+    """이 클립에서 바꾼 설정을 '이 클립부터' 지점으로 남긴다. 같은 클립에서 다시 바꾸면 덮는다.
+
+    body: {half?: 1H|2H, homeDirection?: left|right, roster?: {home?: [선수…]|"original", away?: …}}
+    앞 클립·이미 씬을 만든 뒤 클립은 바뀌지 않는다(scene_settings 모듈 설명)."""
+    clip = db.get(HighlightClip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="클립을 찾을 수 없습니다.")
+    try:
+        patch = scene_settings.clean_patch(body)
+    except scene_settings.SceneSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    def mutate(current: dict) -> dict:
+        current["points"] = scene_settings.upsert(scene_settings.points_of({scene_settings.META_KEY: current}),
+                                                  clip.id, patch, actor=_actor_name(user))
+        return current
+    return _save_scene_settings(db, clip, mutate, user, "SCENE_SETTINGS_SET",
+                                {"fields": sorted(patch.keys()), "labels": scene_settings.change_labels(patch)})
+
+
+@app.delete("/api/highlight/clip-results/clips/{clip_id}/scene-settings")
+def delete_clip_scene_settings(
+    clip_id: str,
+    field: str | None = None,
+    side: str | None = None,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_session_user),
+):
+    """되돌리기 — 이 클립의 지점(field 없으면 통째로, field=half|homeDirection|roster, roster 면 side 로 한 팀만)."""
+    clip = db.get(HighlightClip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="클립을 찾을 수 없습니다.")
+    if field not in (None, "half", "homeDirection", "roster") or (side and side not in scene_settings.SIDES):
+        raise HTTPException(status_code=400, detail="field/side 가 올바르지 않습니다.")
+
+    def mutate(current: dict) -> dict:
+        current["points"] = scene_settings.remove(scene_settings.points_of({scene_settings.META_KEY: current}),
+                                                  clip.id, field, side)
+        return current
+    return _save_scene_settings(db, clip, mutate, user, "SCENE_SETTINGS_REMOVED", {"field": field, "side": side})
+
+
+@app.post("/api/highlight/clip-results/clips/{clip_id}/scene-settings/import-roster")
+def import_clip_scene_roster(
+    clip_id: str,
+    body: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_session_user),
+):
+    """예전 브라우저 저장(localStorage `fpa-roster-override:{matchId}`)의 교체 반영을 한 번만 서버로 옮긴다.
+
+    잡의 **첫 클립 지점**에 넣는다(예전처럼 경기 전체에 적용). 이미 명단 지점이 있거나 같은 matchId 를
+    한 번 옮겼으면 아무것도 안 한다 — 사람이 지운 지점이 다시 살아나지 않게."""
+    clip = db.get(HighlightClip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="클립을 찾을 수 없습니다.")
+    source = str(body.get("matchId") or "").strip()
+    if not source:
+        raise HTTPException(status_code=400, detail="matchId 가 필요합니다.")
+    try:
+        patch = scene_settings.clean_patch({"roster": body.get("roster")})
+    except scene_settings.SceneSettingsError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    first = (db.query(HighlightClip).filter(HighlightClip.job_id == clip.job_id)
+             .order_by(HighlightClip.order_index, HighlightClip.created_at, HighlightClip.id).first())
+    imported = {"done": False}
+
+    def mutate(current: dict) -> dict:
+        points = scene_settings.points_of({scene_settings.META_KEY: current})
+        done = list(current.get("rosterImportedFrom") or [])
+        if source in done or any(p.get("roster") for p in points):
+            return current
+        current["points"] = scene_settings.upsert(points, first.id, patch, actor=_actor_name(user))
+        current["rosterImportedFrom"] = done + [source]
+        imported["done"] = True
+        return current
+    view = _save_scene_settings(db, clip, mutate, user, "SCENE_SETTINGS_ROSTER_IMPORTED", {"match_id": source})
+    return {**view, "imported": imported["done"]}
 
 
 def _clip_scene_motion_prefix(clip: HighlightClip) -> str:
