@@ -13,6 +13,7 @@ const dateLabel = new Intl.DateTimeFormat('ko-KR', {
 });
 
 type Page = { versions: LabVersionInfo[]; nextBefore: number | null };
+type McpCredential = { token: string; expiresAt: string };
 type Props = {
   scope: LabScope; requestIds: number[] | null; changes: LabChanges; canSave: boolean; comparing: boolean;
   onLoad: (version: LabSavedVersion) => void;
@@ -27,6 +28,10 @@ export function LabVersions({ scope, requestIds, changes, canSave, comparing, on
   const [listFailed, setListFailed] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
+  const [issuing, setIssuing] = useState(false);
+  const [credential, setCredential] = useState<McpCredential | null>(null);
+  const [mcpFeedback, setMcpFeedback] = useState('');
+  const [mcpError, setMcpError] = useState('');
   const chosen = versions.find(version => String(version.id) === selected);
 
   const list = useCallback(async (before: number | null, signal?: AbortSignal) => {
@@ -87,6 +92,31 @@ export function LabVersions({ scope, requestIds, changes, canSave, comparing, on
     }
   }
 
+  async function issueCredential() {
+    setIssuing(true);
+    setMcpError('');
+    setMcpFeedback('');
+    try {
+      setCredential(await apiJson<McpCredential>('/fpa/xfp-lab/mcp-token', { method: 'POST', body: '{}' }));
+    } catch (err) {
+      setMcpError(errorMessage(err, 'MCP 연결 키를 발급하지 못했습니다.'));
+    } finally {
+      setIssuing(false);
+    }
+  }
+
+  async function copyCredential() {
+    if (!credential) return;
+    setMcpError('');
+    try {
+      await navigator.clipboard.writeText(credential.token);
+      setCredential(null);
+      setMcpFeedback('연결 키를 복사했습니다. 로컬 MCP 설정에 넣어 주세요.');
+    } catch {
+      setMcpError('자동으로 복사하지 못했습니다. 연결 키를 선택해 복사해 주세요.');
+    }
+  }
+
   return <section id="xfp-lab-saved-versions" className={`card card-panel ${styles.section}`} aria-labelledby="xfp-lab-versions-heading">
     <div>
       <h3 id="xfp-lab-versions-heading">FPC 저장본</h3>
@@ -107,19 +137,40 @@ export function LabVersions({ scope, requestIds, changes, canSave, comparing, on
         <select value={selected} onChange={event => setSelected(event.target.value)} disabled={!versions.length || !!busy}>
           <option value="">{busy === 'list' ? '불러오는 중…' : versions.length ? '버전 선택' : '저장한 버전 없음'}</option>
           {versions.map(version => <option key={version.id} value={version.id}>
-            {version.name} · {version.authorName} · {dateLabel.format(new Date(version.createdAt))}
+            #{version.id} · {version.name} · {version.authorName} · {dateLabel.format(new Date(version.createdAt))}
           </option>)}
         </select>
       </label>
       <button type="button" disabled={!chosen || !!busy || comparing} onClick={() => void load()}>
         {busy === 'load' ? '불러오는 중…' : '불러오기'}
       </button>
-      {(nextBefore != null || listFailed) && <button type="button" disabled={!!busy} onClick={() => void list(nextBefore)}>
-        {listFailed ? '목록 다시 불러오기' : '이전 버전 더 보기'}
-      </button>}
+      {nextBefore != null && !listFailed && <button type="button" disabled={!!busy} onClick={() => void list(nextBefore)}>이전 버전 더 보기</button>}
+      <button type="button" disabled={!!busy} onClick={() => void list(null)}>목록 새로고침</button>
     </div>
     {chosen && <p className={styles.description}>{chosen.scope === 'all' ? '전체 FPC 경기' : chosen.requestIds.map(id => `#${id}`).join(' · ')}</p>}
     {feedback && <p className="field-help" role="status">{feedback}</p>}
     <ErrorNotice message={error} />
+    <div className={styles.heading}>
+      <div>
+        <h4>MCP 연결</h4>
+        <p className={styles.description}>대화에서 실경기로 비교하고 FPC에 새 개선본을 저장합니다.</p>
+      </div>
+      {!credential && <button type="button" disabled={issuing} onClick={() => void issueCredential()}>
+        {issuing ? '발급 중…' : 'MCP 연결 키 발급'}
+      </button>}
+    </div>
+    {credential && <>
+      <p className={styles.description}>이 키를 로컬 MCP 설정의 <code>FPC_XFP_LAB_MCP_TOKEN</code>에 넣어 주세요. {dateLabel.format(new Date(credential.expiresAt))}까지 또는 FPC 로그아웃 전까지 사용할 수 있습니다.</p>
+      <div className={styles.controls}>
+        <label className={`field-stack ${styles.requests}`}>
+          <span className="field-label">MCP 연결 키</span>
+          <input readOnly value={credential.token} spellCheck={false} autoComplete="off" onFocus={event => event.currentTarget.select()} />
+        </label>
+        <button type="button" onClick={() => void copyCredential()}>복사</button>
+        <button type="button" onClick={() => setCredential(null)}>숨기기</button>
+      </div>
+    </>}
+    {mcpFeedback && <p className="field-help" role="status">{mcpFeedback}</p>}
+    <ErrorNotice message={mcpError} />
   </section>;
 }

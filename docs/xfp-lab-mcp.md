@@ -1,0 +1,49 @@
+# Codex에서 xFP Lab 개선본 만들기
+
+FPC Lab의 저장본을 불러와 실제 경기를 같은 표본으로 두 번 계산하고, 검토한 설정을 FPC에서 열 수 있는 새 개선본으로 저장한다. 새 버전은 Lab의 개선본 목록에 표시되며 운영 점수는 기존 게시 경로로 관리한다.
+
+## 연결
+
+1. [FPC xFP Lab](https://console.fineludens.kr/admin/fpa/xfp-lab)에서 관리자 계정으로 **개선본 → FPC에 저장·불러오기 → MCP 연결 키 발급 → 복사**를 선택한다. 연결 키는 발급한 로그인 세션에 묶이며 최대 8시간 동안 사용할 수 있다.
+2. Node.js 18 이상을 사용한다. 아래 명령이 기다릴 때 복사한 키를 붙여넣고 Enter를 누른다. 파일은 브리지에서 자동으로 읽는다.
+
+```sh
+read -r -s fpc_xfp_lab_token && [ -n "$fpc_xfp_lab_token" ] && (
+  umask 077
+  mkdir -p "$HOME/.config/fpc-xfp-lab"
+  printf '%s\n' "$fpc_xfp_lab_token" > "$HOME/.config/fpc-xfp-lab/token"
+  chmod 600 "$HOME/.config/fpc-xfp-lab/token"
+)
+unset fpc_xfp_lab_token
+```
+
+3. Codex 사용자 설정 `~/.codex/config.toml`에 아래 서버를 추가한다. `command -v node`로 Node 경로를 확인하고 브리지 경로도 설치 위치에 맞춘다. 설정 변경 후 새 Codex 대화에서 도구 목록을 확인한다. [Codex MCP 등록 문서](https://developers.openai.com/codex/mcp/)
+
+```toml
+[mcp_servers.fpc_xfp_lab]
+command = "/opt/homebrew/bin/node"
+args = ["/absolute/path/to/fp-live-admin/scripts/xfp-lab-mcp.mjs"]
+startup_timeout_sec = 20
+tool_timeout_sec = 125
+```
+
+연결 키를 다시 발급하면 같은 파일을 갱신한다. 다른 위치는 `FPC_XFP_LAB_MCP_TOKEN_FILE`로 지정할 수 있고, 실행 환경에서 `FPC_XFP_LAB_MCP_TOKEN`을 제공할 수도 있다. 브리지의 기본 연결 주소는 `https://console.fineludens.kr/api/mcp/xfp-lab`이다. 테스트 환경은 `FPC_XFP_LAB_MCP_URL`로 지정한다.
+
+## 대화 예시
+
+1. “최근 개선본 보여주고 12번에 적용한 패스 설정을 불러와 줘.”
+2. “그 개선본 기준으로 신청 496번에서 `P-PASS` 목표 평균을 73점으로 바꿔서 액션 분포와 FW2 산출률을 비교해 줘.”
+3. “방금 비교한 개선본을 `FW2 전진 패스 실험`으로 저장해 줘.”
+
+## 도구 입력
+
+| 도구 | 입력과 결과 |
+| --- | --- |
+| `list_xfp_lab_versions` | 최근 저장본의 ID, 이름, 저장일, 경기 범위를 반환한다. 이전 페이지는 `before`로 요청한다. |
+| `get_xfp_lab_context` | `versionId`에 해당하는 저장본의 설정을 반환한다. 편집 가능한 정의 목록은 `includeCatalog: true`로 요청한다. |
+| `preview_xfp_lab_draft` | `baseVersionId`와 `changes`를 받아 같은 원본에서 이전 개선본과 수정안을 계산한다. `requestIds` 또는 `scope: "all"`로 경기 범위를 선택한다. 범위를 생략하면 기준 저장본의 범위를 사용한다. `actionIds`·`axisIds`를 지정하면 결과가 같은 항목도 비교할 수 있다. 결과에 표본 ID, 변경 내역, 전후 요약, 저장에 쓸 `previewId`가 포함된다. |
+| `save_xfp_lab_draft` | 검토한 `previewId`와 `name`을 받아 Lab에 새 버전을 추가한다. 저장한 버전 ID로 FPC에서 열 수 있다. |
+
+`changes`에는 액션 목표 평균, 축·역할 가중치, 이벤트·역할 정의, 보조 근거 실험 설정을 담는다. 예를 들어 `{"actionMeans":{"P-PASS":73}}`은 `P-PASS`만 변경한다. 축·역할 가중치와 이벤트·역할 정의는 해당 ID의 설정 단위로 교체한다. 기존 저장본의 일부 설정을 기본값으로 복귀시킬 때는 `resetOverrides`에 설정 그룹과 ID 목록을 지정한다.
+
+브리지는 `node --test scripts/xfp-lab-mcp.test.mjs`로 테스트할 수 있다.
