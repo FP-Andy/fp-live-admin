@@ -74,6 +74,7 @@ jobs:
           node --test scripts/kbl_grayzone/test_*.mjs
           node --test apps/web/tests/fpa-log-edit.test.cjs
           node --test apps/web/tests/xfp-lab.test.cjs
+          node --test apps/web/tests/fpa-draft-key.test.cjs
           node --test scripts/xfp-lab-mcp.test.mjs
           node scripts/test-manual-draft.cjs
           node scripts/test-highlight-log.cjs
