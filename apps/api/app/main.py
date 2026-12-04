@@ -80,6 +80,7 @@ from .fpa import (
 )
 from .fpa_model_baselines import build_fpa_model_room_baseline_artifacts, canonicalize_xfp_weights_payload
 from . import record_sheet
+from . import scene_settings
 from . import matchday_client
 from .fpa_schemas import FcmAnalyzeWorkbookResponse, FpaExportLogsRequest, FpaGenerateLogRequest, FpaGenerateLogResponse, FpaImportLogsResponse, FpaPlayersResponse, FpaSavedLogsRequest, FpaSavedLogsResponse, FpaVisualizeResponse
 from . import highlight_card_store as card_store
@@ -146,7 +147,6 @@ from .fineplay_models import parse_manifest as fineplay_parse_manifest
 from . import fineplay_scrimmage
 from . import fineplay_append
 from . import fineplay_import
-from . import scene_settings
 from .fineplay_plan import (
     plan_from_manifest as fineplay_plan_from_manifest,
     prepare_payload as fineplay_prepare_payload,
