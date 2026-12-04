@@ -1,0 +1,221 @@
+.calibration,
+.sparkline {
+  --calibration-target: #4b8ee4;
+  --calibration-observed: #ec9859;
+  min-width: 0;
+}
+
+.calibration {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: clamp(14px, 2.1vw, 22px);
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: var(--surface-workspace);
+}
+
+.calibration figcaption > :is(h3, p) {
+  margin: 0;
+}
+
+.calibration figcaption h3 {
+  margin-bottom: 8px;
+}
+
+.summary {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  color: var(--text);
+  font-size: clamp(14px, 1.6vw, 17px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+
+.summary > span + span {
+  display: inline-block;
+  padding-inline-start: 12px;
+  border-inline-start: 1px solid var(--border-soft);
+}
+
+.calibration figcaption .sample {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.55;
+}
+
+.chart {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-areas:
+    '. density'
+    'ticks plot'
+    '. scores'
+    '. caption';
+  gap: 9px 9px;
+  align-items: stretch;
+  padding-inline-end: 11px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.densityLabel {
+  grid-area: density;
+}
+
+.densityTicks {
+  grid-area: ticks;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  text-align: end;
+  margin-block: -6px;
+}
+
+.plot {
+  grid-area: plot;
+  position: relative;
+  isolation: isolate;
+  height: clamp(156px, 25vw, 273px);
+}
+
+.plot svg,
+.sparkline svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.scoreTicks {
+  grid-area: scores;
+  position: relative;
+  height: 12px;
+}
+
+.scoreTicks span {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.scoreLabel {
+  grid-area: caption;
+  text-align: center;
+}
+
+.gridline,
+.targetGuide,
+.targetCurve {
+  vector-effect: non-scaling-stroke;
+}
+
+.gridline {
+  stroke: var(--border-soft);
+  stroke-width: 1;
+}
+
+.targetGuide {
+  stroke: var(--calibration-target);
+  stroke-dasharray: 4 4;
+  stroke-opacity: 0.7;
+}
+
+.targetCurve {
+  fill: none;
+  stroke: var(--calibration-target);
+  stroke-width: 2.3;
+  stroke-linejoin: round;
+}
+
+.bar {
+  fill: var(--calibration-observed);
+  fill-opacity: 0.5;
+}
+
+.bar:hover {
+  fill-opacity: 0.76;
+}
+
+.meanDot {
+  position: absolute;
+  bottom: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  transform: translate(-50%, 40%);
+  background: var(--calibration-observed);
+}
+
+.legend {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.legend li {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.legend li::before {
+  content: '';
+  width: 15px;
+  background: var(--calibration-observed);
+}
+
+.legend .legendTarget::before {
+  height: 2px;
+  background: var(--calibration-target);
+}
+
+.legendObserved::before {
+  height: 9px;
+  opacity: 0.65;
+}
+
+.legend .legendMean::before {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+
+.sparkline {
+  position: relative;
+  height: 37px;
+  margin-inline: 3px;
+}
+
+.sparkline .targetCurve {
+  stroke-width: 1.5;
+}
+
+.sparkline .meanDot {
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  pointer-events: none;
+}
+
+.sparkFill {
+  fill: var(--calibration-target);
+  fill-opacity: 0.13;
+}
+
+@media (max-width: 570px) {
+  .scoreTicks [data-near-center] {
+    display: none;
+  }
+}

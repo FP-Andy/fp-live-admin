@@ -24,7 +24,8 @@ export type LabCatalog = {
   axes: LabAxis[];
   roles: LabRole[];
   valueModels: LabDefinition[];
-  benchmark: { mean: number; minEvents: number; minCoverage: number; minPlayers: number };
+  benchmark: { mean: number; sigma?: number; minEvents: number; minCoverage: number; minPlayers: number };
+  actionDistribution?: { sigma: number; halfWidth: number };
   axisCoverageRules?: Record<string, { code?: string; label: string; weight: number; reason?: string }[]>;
 };
 

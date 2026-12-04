@@ -1,0 +1,280 @@
+.charts {
+  --chart-blue: var(--accent-secondary-strong, #4e87ff);
+  --chart-related: color-mix(in srgb, var(--chart-blue) 37%, var(--surface-card));
+  --chart-range: color-mix(in srgb, var(--chart-blue) 53%, var(--surface-card));
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 14px;
+  min-width: 0;
+}
+
+.chart {
+  --chart-columns: clamp(100px, 24%, 170px) minmax(0, 1fr) clamp(94px, 14%, 128px);
+  container-type: inline-size;
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  gap: 14px;
+  margin: 0;
+  padding: clamp(12px, 2vw, 22px);
+  min-width: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+}
+
+.chart figcaption h4 {
+  margin: 0 0 5px;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 650;
+}
+
+.chart figcaption p,
+.legend,
+.coverageTicks,
+.scoreTicks {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.plot {
+  min-width: 0;
+}
+
+.row {
+  display: grid;
+  grid-template-columns: var(--chart-columns);
+  align-items: stretch;
+  column-gap: 10px;
+  min-width: 0;
+}
+
+.axisLink {
+  align-self: center;
+  padding: 7px 0;
+  color: var(--text);
+  font-size: clamp(12px, 1.4vw, 14px);
+  font-weight: 550;
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.axisLink code {
+  color: var(--muted);
+  font-size: .91em;
+}
+
+.axisLink:hover {
+  text-decoration: underline;
+}
+
+.axisLink:focus-visible {
+  outline: 2px solid var(--chart-blue);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.coverageTrack,
+.rangeTrack {
+  position: relative;
+  min-height: 42px;
+}
+
+.coverageTrack {
+  background: linear-gradient(to right, var(--border-soft) 1px, transparent 1px) left / 20% 100% repeat-x;
+}
+
+.coverageTrack::after {
+  position: absolute;
+  inset: 0 0 0 auto;
+  border-right: 1px solid var(--border-soft);
+  content: '';
+}
+
+.coverageBar {
+  position: absolute;
+  inset: 50% auto auto 0;
+  height: 20px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: var(--chart-related);
+  transform: translateY(-50%);
+}
+
+.directPortion {
+  display: block;
+  height: 100%;
+  background: var(--chart-blue);
+}
+
+.guide {
+  position: absolute;
+  z-index: 1;
+  inset: 0 auto 0 50%;
+  border-left: 1px dashed var(--text-secondary);
+  pointer-events: none;
+}
+
+.rangeTrack::before {
+  position: absolute;
+  inset: 50% 0 auto;
+  border-top: 1px solid var(--border-soft);
+  content: '';
+}
+
+.rangeLine,
+.rangeDot {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+}
+
+.rangeLine {
+  height: 5px;
+  border-radius: 999px;
+  background: var(--chart-range);
+  transform: translateY(-50%);
+}
+
+.rangeDot {
+  width: 12px;
+  height: 12px;
+  border: 1px solid var(--surface-card);
+  border-radius: 50%;
+  background: var(--chart-blue);
+  transform: translate(-50%, -50%);
+}
+
+.coverageTicks,
+.scoreTicks {
+  position: relative;
+  display: flex;
+  justify-content: space-between;
+}
+
+.coverageTicks {
+  min-height: 22px;
+}
+
+.coverageTicks span {
+  position: absolute;
+  top: 6px;
+  transform: translateX(-50%);
+}
+
+.coverageTicks span:first-child {
+  transform: none;
+}
+
+.coverageTicks span:last-child {
+  transform: translateX(-100%);
+}
+
+.scoreTicks {
+  padding-bottom: 6px;
+}
+
+.scoreTicks span:nth-child(2) {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.value {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-content: center;
+  align-items: baseline;
+  column-gap: 6px;
+  row-gap: 2px;
+  color: var(--muted);
+  text-align: right;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.value strong {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.value small {
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend i {
+  display: inline-block;
+  flex: none;
+}
+
+.directKey,
+.relatedKey,
+.rangeKey {
+  width: 14px;
+  height: 5px;
+  border-radius: 99px;
+  background: var(--chart-blue);
+}
+
+.relatedKey {
+  background: var(--chart-related);
+}
+
+.rangeKey {
+  background: var(--chart-range);
+}
+
+.meanKey {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--chart-blue);
+}
+
+.guideKey {
+  width: 14px;
+  border-top: 1px dashed var(--text-secondary);
+}
+
+.visuallyHidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@container (max-width: 425px) {
+  .row {
+    --chart-columns: max(66px, 25%) minmax(0, 1fr) max(50px, 18%);
+    column-gap: 6px;
+  }
+
+  .coverageTicks span:nth-child(even) {
+    display: none;
+  }
+
+  .coverageTicks span:last-child {
+    display: inline;
+  }
+
+  .value strong {
+    font-size: 13px;
+  }
+}

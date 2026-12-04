@@ -95,6 +95,39 @@ def _player_key(profile):
     return profile.get("player_id") or profile.get("player_key") or profile.get("stable_account")
 
 
+def _fpc_match_key(scope):
+    if value := scope.get("fpc_match_id"):
+        return "fpc-match", value
+    if value := scope.get("jobId"):
+        return "fpc-job", value
+    return None
+
+
+def _scope_match_keys(scopes):
+    """Use a shared physical match key for FPC scopes when its association is unambiguous."""
+    physical_by_fpc = defaultdict(set)
+    for scope in scopes:
+        if (physical := scope.get("physical_match_key")) and (fpc := _fpc_match_key(scope)):
+            physical_by_fpc[fpc].add(("physical-match", physical))
+    aliases = {fpc: next(iter(keys)) for fpc, keys in physical_by_fpc.items() if len(keys) == 1}
+    by_match = defaultdict(set)
+    for scope in scopes:
+        if not (match := scope.get("match_id")):
+            continue
+        if physical := scope.get("physical_match_key"):
+            by_match[match].add(("physical-match", physical))
+        elif fpc := _fpc_match_key(scope):
+            by_match[match].add(aliases.get(fpc, fpc))
+    return {match: next(iter(keys)) for match, keys in by_match.items() if len(keys) == 1}
+
+
+def _sample_match_key(row, scope_matches):
+    if physical := row.get("physical_match_key"):
+        return "physical-match", physical
+    match = row["match_id"]
+    return scope_matches.get(match, ("replay-match", match))
+
+
 def _published_events(source):
     links, repeated = {}, set()
     for row in source.get("published", {}).get("events", []):
@@ -206,6 +239,7 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     active_lookup = event_links(active_events) if excluded else lookup
     detailed_events = raw_events if detail_limit is None else raw_events[:detail_limit]
     event_detail_keys = {event_key(event) for event in detailed_events}
+    scope_matches = _scope_match_keys(source.get("requests", ()))
     distributions = ReplayDistributions(include_related=coverage_pilot)
     nonpositive = defaultdict(set)
     effects = [score_action(effect, config, {}) for event in active_events
@@ -224,9 +258,9 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
         profiles[key] = (row, [])
 
     for effect in effects:
-        distributions.add_action(effect)
         key = event_key(effect)
         event = lookup[key]
+        distributions.add_action(effect, match=_sample_match_key(event, scope_matches))
         event_effects[key].append(effect)
         profile = profiles.get((event["match_id"], event.get("actor_id")))
         if profile is not None:
@@ -265,7 +299,6 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     qualified_players = defaultdict(set)
     qualified_scores = defaultdict(set)
     role_counts = defaultdict(Counter)
-    ovr_scores = defaultdict(list)
     events_by_match = defaultdict(list)
     for event in active_events:
         events_by_match[event["match_id"]].append(event)
@@ -282,8 +315,9 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
         include_details = detail_limit is None or len(displayed_profiles) < detail_limit
         display_axes = []
         player = _player_key(profile)
+        sample_match = _sample_match_key(profile, scope_matches)
         for axis in radar:
-            distributions.add_axis(axis, player=player)
+            distributions.add_axis(axis, player=player, match=sample_match)
             axis_id = axis["axis_id"]
             eligible = axis["status"] == "OBSERVED"
             count = axis["direct_evidence"]
@@ -300,15 +334,11 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
                                      "generalLift": axis["general_lift"], "supportLift": axis["support_lift"],
                                      **({"scoreBasis": axis["score_basis"], "relatedScore": axis["related_score"],
                                          "relatedEvidenceCount": len(related), "relatedEvidence": related} if related else {})})
-        if not include_details and not summarize_roles:
-            continue
         representative, ovr, role_options = _role_scores(radar, roles, position, lineup)
         ovr_score = floor(ovr["ovrScore"] + .5) if ovr is not None else None
-        if summarize_roles:
-            if representative is not None:
-                role_counts[position][representative["id"]] += 1
-            if ovr_score is not None:
-                ovr_scores[position].append(ovr_score)
+        distributions.add_profile(position, radar, match=sample_match, ovr=ovr_score)
+        if summarize_roles and representative is not None:
+            role_counts[position][representative["id"]] += 1
         if not include_details:
             continue
         displayed_profiles.append({"matchId": match, "actorId": actor, "position": position,
@@ -367,8 +397,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
                                         excluded_count=len(raw_events) - len(active_events))
     role_summary = {
         position: {"profileCount": profile_counts[position], "representativeCounts": dict(role_counts[position]),
-                   "ovrCount": len(ovr_scores[position]),
-                   "meanOvr": round(mean(ovr_scores[position]), 4) if ovr_scores[position] else None}
+                   "ovrCount": score_distributions["positions"][position]["ovrCount"],
+                   "meanOvr": score_distributions["positions"][position]["ovrMean"]}
         for position in POSITIONS
     } if summarize_roles else None
     return {"events": displayed_events, "profiles": displayed_profiles, "benchmark": benchmark,

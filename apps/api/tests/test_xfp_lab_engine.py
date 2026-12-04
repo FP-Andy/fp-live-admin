@@ -52,6 +52,7 @@ class XfpLabEngineTest(TestCase):
         self.assertEqual(updated["events"], original["events"])
         self.assertEqual(updated["benchmark"], original["benchmark"])
         self.assertEqual(updated["profiles"][0], original["profiles"][0])
+        self.assertEqual(updated["distributions"]["positions"], original["distributions"]["positions"])
         self.assertEqual([row["ovr"] for row in updated["profiles"]], [row["ovr"] for row in original["profiles"]])
         only, combined, missing = [row["axes"][2] for row in updated["profiles"][1:]]
         self.assertEqual(only["displayScore"], 70)
@@ -320,9 +321,38 @@ class XfpLabEngineTest(TestCase):
             self.assertEqual(fw2["withUnobservedAs50"]["count"], 3)
             self.assertLess(fw2["withUnobservedAs50"]["mean"], fw2["observed"]["mean"])
             self.assertGreater(fw2["withUnobservedAs50"]["density"][0], fw2["observed"]["density"][0])
+            self.assertEqual(fw2["observed"]["matchCount"], 1)
+            position = distributions["positions"]["FW"]
+            self.assertEqual((position["playerMatchCount"], position["matchCount"], position["ovrCount"]), (3, 1, 2))
+            complete_profiles = full[name]["profiles"]
+            self.assertAlmostEqual(position["sixAxisMean"], sum(axis["displayScore"] or 50 for row in complete_profiles
+                                                                 for axis in row["axes"]) / 18, places=4)
+            self.assertEqual(position["ovrMean"], sum(row["ovr"] for row in complete_profiles if row["ovr"] is not None) / 2)
+            self.assertIsNone(distributions["positions"]["GK"]["sixAxisMean"])
         actions = compact["candidate"]["distributions"]["actions"]
         self.assertEqual((actions["P-PASS"]["targetMean"], actions["P-PASS"]["count"]), (75, 2))
         self.assertIsNone(actions["G-SHOT"]["mean"])
+
+    def test_shot_results_keep_all_four_outcomes_and_count_matching_scopes_once(self):
+        outcomes = ("blocked", "off_target", "on_target", "goal", "goal")
+        match_ids = ("first", "left", "right", "left", "right")
+        source = {
+            "events": [event(f"shot-{index}", "Shot", match=match_id, outcome=outcome, xg=.08 + index / 100)
+                       for index, (match_id, outcome) in enumerate(zip(match_ids, outcomes))],
+            "profiles": [],
+            "requests": [{"match_id": "left", "fpc_match_id": "fpc-record", "physical_match_key": "match-key"},
+                         {"match_id": "right", "fpc_match_id": "fpc-record"}],
+        }
+        distributions = compare(source, detail_limit=1)["candidate"]["distributions"]
+        self.assertEqual(distributions["actionCalibrationBinEdges"], list(range(50, 101, 2)))
+        charts = distributions["actions"]["G-SHOT"]
+        self.assertEqual((charts["count"], charts["matchCount"]), (5, 2))
+        self.assertEqual((len(charts["calibrationBins"]), sum(charts["calibrationBins"])), (25, 5))
+        for outcome in set(outcomes):
+            item = charts["byOutcome"][outcome]
+            self.assertEqual((item["count"], item["matchCount"]), (outcomes.count(outcome), 1))
+            self.assertEqual(sum(item["calibrationBins"]), outcomes.count(outcome))
+        self.assertEqual(catalog()["benchmark"]["sigma"], 8)
 
     def test_axis_player_coverage_deduplicates_across_matches_before_detail_limit(self):
         source = {
@@ -396,6 +426,9 @@ class XfpLabEngineTest(TestCase):
         chart = _distribution([50, 54.999, 55, 59.999, 100], missing_at_floor=1)
         self.assertEqual(chart["bins"], [3, 2, 0, 0, 0, 0, 0, 0, 0, 1])
         self.assertEqual(chart["median"], 54.9995)
+        self.assertEqual((chart["min"], chart["max"]), (50, 100))
+        self.assertEqual((_distribution([])["min"], _distribution([])["max"]), (None, None))
+        self.assertEqual((_distribution([61.123456])["min"], _distribution([61.123456])["max"]), (61.123456, 61.123456))
         self.assertIsNone(chart["skew"])
         symmetric = _distribution([65, 85] * 10)
         self.assertEqual((symmetric["mean"], symmetric["median"], symmetric["stdev"]), (75, 75, 10))

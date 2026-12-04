@@ -5,6 +5,9 @@ import { useRouter } from 'next/navigation';
 import { useState, type Dispatch, type ReactNode, type SetStateAction } from 'react';
 import { ConsoleEmpty } from '../../ConsoleTools';
 import { histogram, LabDistribution, type AxisHistogram } from './LabDistribution';
+import { LabAxisOverviewCharts } from './LabAxisOverviewCharts';
+import { LabCalibration } from './LabCalibration';
+import { LabCalibrationIndex } from './LabCalibrationIndex';
 import {
   axisOverviewHref, LAB_AXIS_POSITIONS, labAxisPosition, labHref, mean, profileKey, publishedAxisFor, publishedProfileFor, roleDefinitionError, targetRange,
   type EventDraft, type LabEventDefinition, type LabAction, type LabAxis, type LabCatalog, type LabChanges, type LabDefinition, type LabProfile, type LabRole,
@@ -26,6 +29,11 @@ const locations: Record<string, string> = {
   CENTRAL_DEFENDER: '중앙 수비수', WIDE_DEFENDER: '측면 수비수', GOALKEEPER: '골키퍼',
 };
 const shotOutcomes: Record<string, string> = { goal: '득점', on_target: '유효 슛', off_target: '빗나간 슛', blocked: '차단된 슛' };
+const shotOrder = ['blocked', 'off_target', 'on_target', 'goal'];
+const actionGroups = [
+  { id: 'G', title: '득점·기회' }, { id: 'P', title: '전진' },
+  { id: 'S', title: '소유' }, { id: 'D', title: '상대 위협 차단' },
+];
 const status = (value?: string) => value ? statuses[value] ?? value : '—';
 const location = (name?: string | null) => name ? locations[name] ?? name.replace(/_/g, ' ') : '위치 미확인';
 const profileLabel = (profile: LabProfile) => `${profile.label ?? profile.actorId} · ${profile.requestId != null ? `#${profile.requestId}` : profile.matchId}`;
@@ -280,8 +288,27 @@ type EditableProps = PanelProps & {
 };
 
 export function ActionPanel(props: EditableProps) {
-  const { catalog, detailId } = props;
+  const { catalog, detailId, replay, readOnly, changes, comparisonControls } = props;
+  const displayed = readOnly ? replay?.baseline : replay?.candidate;
   if (!detailId) return <Panel title={`액션 정의 ${catalog.actions.length}종`}>
+    {comparisonControls}
+    {catalog.actionDistribution && <LabCalibrationIndex
+      id="xfp-lab-distribution" title={`전체 ${catalog.actions.length}개 액션의 목표 분포`}
+      groups={actionGroups} sigma={catalog.actionDistribution.sigma} halfWidth={catalog.actionDistribution.halfWidth}
+      items={catalog.actions.map(action => {
+        const stats = displayed?.distributions?.actions[action.id];
+        const configured = readOnly ? action.targetMean : changes.actionMeans?.[action.id] ?? action.targetMean;
+        const targets = action.outcomeMeans ? shotOrder.flatMap(outcome => {
+          const base = action.outcomeMeans?.[outcome];
+          const observed = stats?.byOutcome?.[outcome];
+          return base == null ? [] : [{ mean: observed?.targetMean ?? base + configured - action.targetMean,
+            observedMean: observed?.mean }];
+        }) : [{ mean: stats?.targetMean ?? configured, observedMean: stats?.mean }];
+        return {
+          id: action.id, group: action.id[0], href: labHref('action', action.id),
+          title: `${action.id} ${action.name.split('(')[0].trim()}`, targets,
+        };
+      })} />}
     <CatalogList kind="action" label="액션 정의 목록" columns={['액션', '의미', '연결 이벤트', '가치 모델', '목표 평균']}>
       {catalog.actions.map(item => <CatalogEntry key={item.id} tab="action" id={item.id} title={item.name} meta={<code>{item.id}</code>}>
         <CatalogField label="의미" className={catalogStyles.meaning}>{item.description || '—'}</CatalogField>
@@ -296,12 +323,16 @@ export function ActionPanel(props: EditableProps) {
 }
 
 function ActionDetail({ catalog, replay, changes, setChanges, comparisonControls, readOnly, item }: EditableProps & { item: LabAction }) {
-  const [outcome, setOutcome] = useState('');
+  const router = useRouter();
+  const [outcome, setOutcome] = useState(item.outcomeMeans?.blocked != null ? 'blocked' : '');
   const event = catalog.events.find(entry => entry.id === item.eventId);
   const eventEdit = readOnly ? undefined : changes.eventDefinitions?.[item.eventId];
   const summary = (variant?: LabVariant) => {
     const stats = variant?.distributions?.actions[item.id];
-    return (outcome ? stats?.byOutcome?.[outcome] : stats) ?? histogram(actionScores(variant?.events, item.id, 'effects', outcome));
+    if (stats) return (outcome ? stats.byOutcome?.[outcome] : stats) ?? histogram([]);
+    const events = variant?.events ?? [];
+    return histogram(variant?.eventCount != null && variant.eventCount > events.length
+      ? [] : actionScores(events, item.id, 'effects', outcome));
   };
   const before = summary(replay?.baseline);
   const after = summary(replay?.candidate);
@@ -312,6 +343,19 @@ function ActionDetail({ catalog, replay, changes, setChanges, comparisonControls
   const eventsLimited = replay?.candidate.eventCount != null && replay.candidate.eventCount > replay.candidate.events.length;
   const { min, max } = targetRange(item);
   const value = readOnly ? item.targetMean : changes.actionMeans?.[item.id] ?? item.targetMean;
+  const shownDistributions = (readOnly ? replay?.baseline : replay?.candidate)?.distributions;
+  const shownStats = shownDistributions?.actions[item.id];
+  const selectedStats = outcome ? shownStats?.byOutcome?.[outcome] : shownStats;
+  const selectedHistogram = readOnly ? before : after;
+  const calibrationEdges = shownDistributions?.actionCalibrationBinEdges;
+  const calibrationBins = selectedStats?.calibrationBins;
+  const hasCalibrationBins = calibrationEdges != null && calibrationBins?.length === calibrationEdges.length - 1;
+  const resultTarget = item.outcomeMeans?.[outcome];
+  const visualTarget = item.outcomeMeans
+    ? resultTarget == null ? undefined : shownStats?.byOutcome?.[outcome]?.targetMean ?? resultTarget + value - item.targetMean
+    : shownStats?.targetMean ?? value;
+  const showCalibration = visualTarget != null && catalog.actionDistribution;
+  const edges = replay?.candidate.distributions?.binEdges ?? replay?.baseline.distributions?.binEdges;
   const edit = (next: number) => setChanges(old => {
     const actionMeans = { ...old.actionMeans };
     if (next === item.targetMean) delete actionMeans[item.id];
@@ -341,17 +385,32 @@ function ActionDetail({ catalog, replay, changes, setChanges, comparisonControls
       </span>)}
     </div>}
     {comparisonControls}
-    {replay && <>
-      {item.outcomeMeans && <div className={styles.controls}>
-        <Select label="슛 결과" value={outcome} onChange={setOutcome}>
-          <option value="">전체 결과</option>
-          {Object.keys(item.outcomeMeans).map(key => <option key={key} value={key}>{shotOutcomes[key] ?? key}</option>)}
+    <section id="xfp-lab-distribution" className={styles.section} aria-label="액션 목표 분포와 실측">
+      <div className={styles.controls}>
+        <Select label="분포를 볼 액션" value={item.id} onChange={id => router.push(labHref('action', id), { scroll: false })}>
+          {catalog.actions.map(action => <option value={action.id} key={action.id}>{action.id} · {action.name}</option>)}
         </Select>
-      </div>}
-      <LabDistribution title={`${item.name} 점수 분포${outcome ? ` · ${shotOutcomes[outcome] ?? outcome}` : ''}`} unit="효과"
-        before={before} after={after} edges={replay.candidate.distributions?.binEdges ?? replay.baseline.distributions?.binEdges}
-        densityScores={replay.candidate.distributions?.densityScores ?? replay.baseline.distributions?.densityScores}
-        candidateTarget={candidateTarget} />
+        {item.outcomeMeans && <Select label="슛 결과" value={outcome} onChange={setOutcome}>
+          <option value="">전체 결과</option>
+          {shotOrder.filter(key => item.outcomeMeans?.[key] != null)
+            .map(key => <option key={key} value={key}>{shotOutcomes[key] ?? key}</option>)}
+        </Select>}
+      </div>
+      {showCalibration && <LabCalibration title={`${item.name}${outcome ? ` · ${shotOutcomes[outcome] ?? outcome}` : ''}`}
+        histogram={hasCalibrationBins ? { ...selectedHistogram, bins: calibrationBins } : selectedHistogram}
+        targetMean={visualTarget} edges={hasCalibrationBins ? calibrationEdges : edges}
+        sigma={showCalibration.sigma} halfWidth={showCalibration.halfWidth}
+        unit="효과" observedLabel={readOnly ? 'FPC 정본 실측' : 'FPC 개선본 실측'} />}
+      {!showCalibration && !replay && <p className="field-help">경기 표본을 불러오면 점수 분포가 표시됩니다.</p>}
+      {replay && <details className={styles.diagnostics} open={showCalibration ? undefined : true}>
+        <summary>정본·개선본 밀도 비교</summary>
+        <LabDistribution id={null} title={`${item.name} 점수 분포${outcome ? ` · ${shotOutcomes[outcome] ?? outcome}` : ''}`} unit="효과"
+          before={before} after={after} edges={edges}
+          densityScores={replay.candidate.distributions?.densityScores ?? replay.baseline.distributions?.densityScores}
+          candidateTarget={candidateTarget} />
+      </details>}
+    </section>
+    {replay && <>
       {!outcome && !!(axisOnlyBefore.length || axisOnlyAfter.length) && <dl className={styles.metrics}>
         <div><dt>{eventsLimited ? '상세 응답 내 ' : ''}축 전용 효과 평균 전 → 후</dt>
           <dd><PairValue before={mean(axisOnlyBefore)} after={mean(axisOnlyAfter)} /> <small className="field-help">{axisOnlyAfter.length}건</small></dd>
@@ -449,17 +508,19 @@ function axisDistribution(variant: LabVariant, axisId: string, targetMean: numbe
   };
 }
 
-function AxisOverview({ catalog, replay, comparisonControls, position }: Pick<EditableProps, 'catalog' | 'replay' | 'comparisonControls'> & { position: LabAxisPosition }) {
+function AxisOverview({ catalog, replay, comparisonControls, position, readOnly }: Pick<EditableProps, 'catalog' | 'replay' | 'comparisonControls' | 'readOnly'> & { position: LabAxisPosition }) {
   const router = useRouter();
-  const pilot = replay?.candidate.axisCoveragePilot === true;
+  const pilot = !readOnly && replay?.candidate.axisCoveragePilot === true;
+  const displayed = readOnly ? replay?.baseline : replay?.candidate;
   const rows = catalog.axes.filter(axis => axis.position === position).map(axis => ({ axis,
     before: replay ? axisDistribution(replay.baseline, axis.id, catalog.benchmark.mean) : null,
     after: replay ? axisDistribution(replay.candidate, axis.id, catalog.benchmark.mean) : null,
   }));
   const axesName = axisPositionLabels[position];
-  const firstSummary = rows.find(row => row.after)?.after;
+  const firstSummary = rows.map(row => readOnly ? row.before : row.after).find(Boolean);
   const profileCount = firstSummary ? firstSummary.observedCount + firstSummary.unobservedCount : null;
   const profiledPlayers = firstSummary?.playerCoverage?.profiledPlayers;
+  const positionSummary = displayed?.distributions?.positions?.[position];
   const baseEvidence = replay?.baseline.evidenceCoverage?.byPosition[position]?.models;
   const candidateEvidence = replay?.candidate.evidenceCoverage?.byPosition[position]?.models;
 
@@ -480,7 +541,15 @@ function AxisOverview({ catalog, replay, comparisonControls, position }: Pick<Ed
         </div>
       </div>
       {!replay && <p className="field-help">실경기 표본을 불러오면 축마다 점수를 받은 선수와 관측 평균을 볼 수 있습니다.</p>}
-      {pilot && <p className={styles.description}>산출 목표는 포지션별 고유 선수의 50%입니다. 보조 근거만 확인된 점수는 잠정입니다.</p>}
+      {positionSummary && positionSummary.playerMatchCount > 0 && <dl className={styles.metrics}>
+        <div><dt>6축 평균 · 미관측 50점 포함</dt><dd>{format(positionSummary.sixAxisMean, 2)}점</dd></div>
+        {positionSummary.ovrMean != null && <div><dt>역할 OVR 평균 · {format(positionSummary.ovrCount, 0)}건</dt>
+          <dd>{format(positionSummary.ovrMean, 2)}점</dd></div>}
+      </dl>}
+      <LabAxisOverviewCharts positionName={axesName} rows={rows} pilot={pilot}
+        targetMean={catalog.benchmark.mean} readOnly={readOnly} />
+      <details className={styles.diagnostics}>
+      <summary>축별 집계 비교 표</summary>
       <Table caption={`${axesName} 6축 ${pilot ? '보조 근거 실험 결과' : '정본과 개선본 비교'}`} headers={[
         '축', '점수 산출 선수', ...(pilot ? ['보조만 산출', '산출 비율'] : []), '미관측 선수', '직접 관측 선수–경기', '관측 평균',
       ]}>
@@ -506,6 +575,7 @@ function AxisOverview({ catalog, replay, comparisonControls, position }: Pick<Ed
         </tr>;
         })}
       </Table>
+      </details>
       {baseEvidence && candidateEvidence && <details className={styles.diagnostics}>
         <summary>포지션 채점 근거</summary>
         <dl className={styles.metrics}>
@@ -519,6 +589,14 @@ function AxisOverview({ catalog, replay, comparisonControls, position }: Pick<Ed
         </dl>
       </details>}
     </section>
+    <LabCalibrationIndex title={`전체 ${catalog.axes.length}개 축의 목표 분포`}
+      sigma={catalog.benchmark.sigma ?? 8}
+      groups={LAB_AXIS_POSITIONS.map(id => ({ id, title: `${id} ${axisPositionLabels[id]}` }))}
+      items={catalog.axes.map(axis => {
+        const stats = displayed?.distributions?.axes[axis.id];
+        return { id: axis.id, title: `${axis.id} ${axis.name}`, group: axis.position, href: labHref('axis', axis.id),
+          targets: [{ mean: stats?.targetMean ?? catalog.benchmark.mean, observedMean: stats?.observed.mean }] };
+      })} />
   </Panel>;
 }
 
@@ -530,10 +608,11 @@ export function AxisPanel(props: EditableProps & { position: LabAxisPosition }) 
 }
 
 function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, readOnly, axis }: EditableProps & { axis: LabAxis }) {
+  const router = useRouter();
   const [profileId, setProfileId] = useState('');
   const [actionToAdd, setActionToAdd] = useState('');
   const [cohortSelection, setCohort] = useState<AxisCohort | null>(null);
-  const pilot = replay?.candidate.axisCoveragePilot === true;
+  const pilot = !readOnly && replay?.candidate.axisCoveragePilot === true;
   const cohort = cohortSelection === 'withRelated' && !pilot ? 'observed' : cohortSelection ?? (pilot ? 'withRelated' : 'observed');
   const weights = readOnly ? axis.weights : changes.axisWeights?.[axis.id] ?? axis.weights;
   const weightIds = [...new Set([...Object.keys(axis.weights), ...Object.keys(weights)])];
@@ -546,6 +625,9 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
   const position = labAxisPosition(axis.position);
   const before = replay ? axisDistribution(replay.baseline, axis.id, catalog.benchmark.mean) : null;
   const after = replay ? axisDistribution(replay.candidate, axis.id, catalog.benchmark.mean) : null;
+  const shown = readOnly ? before : after;
+  const shownHistogram = shown?.[cohort];
+  const edges = replay?.candidate.distributions?.binEdges ?? replay?.baseline.distributions?.binEdges;
   const coverageRules = catalog.axisCoverageRules?.[axis.id];
 
   const edit = (values?: Record<string, number>) => setChanges(old => {
@@ -616,10 +698,32 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
       <p className="field-help">가중치 합계가 100%일 때 재계산할 수 있습니다.</p></>}
     </div>
     {comparisonControls}
-    {replay && before && after && <>
+    <section id="xfp-lab-distribution" className={styles.section} aria-label="축 목표 분포와 실측">
       <div className={styles.controls}>
-        <AxisCohortControl cohort={cohort} setCohort={setCohort} pilot={pilot} />
+        <Select label="분포를 볼 축" value={axis.id} onChange={id => router.push(labHref('axis', id), { scroll: false })}>
+          {LAB_AXIS_POSITIONS.map(group => <optgroup key={group} label={axisPositionLabels[group]}>
+            {catalog.axes.filter(item => item.position === group).map(item =>
+              <option key={item.id} value={item.id}>{item.id} · {item.name}</option>)}
+          </optgroup>)}
+        </Select>
+        {shown && <AxisCohortControl cohort={cohort} setCohort={setCohort} pilot={pilot} />}
       </div>
+      <LabCalibration title={`${axis.name} 목표 분포와 실측`} histogram={shownHistogram}
+        targetMean={shown?.targetMean ?? catalog.benchmark.mean} sigma={catalog.benchmark.sigma ?? 8}
+        edges={edges} unit="선수–경기"
+        observedLabel={cohort === 'withRelated' ? 'FPC 직접·보조 관측'
+          : cohort === 'withUnobservedAs50' ? 'FPC 미관측 50점 포함' : 'FPC 직접 관측'} />
+      {replay && before && after && <details className={styles.diagnostics}>
+        <summary>{cohort === 'withRelated' ? '직접·보조 관측 밀도 비교' : '정본·개선본 밀도 비교'}</summary>
+        <LabDistribution id={null} title={`${axis.name} 점수 분포`} unit="선수–경기"
+          before={cohort === 'withRelated' ? after.observed : before[cohort]}
+          after={cohort === 'withRelated' ? after.withRelated ?? after.observed : after[cohort]}
+          beforeLabel={cohort === 'withRelated' ? '직접 관측' : '정본'}
+          edges={edges} densityScores={replay.candidate.distributions?.densityScores ?? replay.baseline.distributions?.densityScores}
+          candidateTarget={after.targetMean} referenceLabel="축 기준점" />
+      </details>}
+    </section>
+    {replay && before && after && <>
       {before.playerCoverage && after.playerCoverage && <dl className={styles.metrics}>
         <div><dt>표본에서 포지션을 확인한 선수</dt><dd>{format(after.playerCoverage.profiledPlayers, 0)}명</dd></div>
         <div><dt>{pilot ? '직접 산출 → 보조 포함' : '점수 산출 선수'}</dt><dd><PairValue
@@ -636,15 +740,8 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
         <div><dt>관측 조건 충족</dt><dd>{before.qualifiedCount} → {after.qualifiedCount}</dd></div>
         <div><dt>직접 관측 · 조건 미충족</dt><dd>{before.provisionalCount} → {after.provisionalCount}</dd></div>
       </dl>
-      <LabDistribution title={`${axis.name} 점수 분포`} unit="선수–경기"
-        before={cohort === 'withRelated' ? after.observed : before[cohort]}
-        after={cohort === 'withRelated' ? after.withRelated ?? after.observed : after[cohort]}
-        beforeLabel={cohort === 'withRelated' ? '직접 관측' : '정본'}
-        edges={replay.candidate.distributions?.binEdges ?? replay.baseline.distributions?.binEdges}
-        densityScores={replay.candidate.distributions?.densityScores ?? replay.baseline.distributions?.densityScores}
-        candidateTarget={after.targetMean} referenceLabel="축 기준점" />
     </>}
-    {replay && !(before && after) && <div id="xfp-lab-distribution">
+    {replay && !(before && after) && <div>
       <ConsoleEmpty title="이 축의 전체 분포를 확인할 수 없습니다." />
     </div>}
     {profilesLimited && <p className="field-help">아래 선수별 비교는 상세 응답에 포함된 일부 표본을 보여줍니다.</p>}

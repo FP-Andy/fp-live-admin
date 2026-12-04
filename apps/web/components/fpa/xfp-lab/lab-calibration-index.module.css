@@ -1,0 +1,96 @@
+.index {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+}
+
+.index summary {
+  color: var(--text);
+  font-size: .96rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.help, .legend {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: .8rem;
+}
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.legend span::before {
+  width: 13px;
+  border-top: 2px solid #5590f6;
+  content: '';
+}
+
+.legend span:nth-child(2)::before {
+  width: 7px;
+  height: 7px;
+  border: 0;
+  border-radius: 50%;
+  background: #f39a55;
+}
+
+.groups {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 14px 18px;
+  margin-top: 12px;
+}
+
+.group h4 {
+  margin: 0;
+  padding: 4px 2px 8px;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--muted);
+  font-size: .8rem;
+  font-weight: 650;
+}
+
+.group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.group a {
+  display: block;
+  padding: 9px 2px 4px;
+  border-bottom: 1px solid var(--border-soft);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.group a:hover, .group a:focus-visible {
+  background: var(--surface-workspace);
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 2px 8px;
+  font-size: .83rem;
+}
+
+.numbers {
+  font-variant-numeric: tabular-nums;
+}
+
+.observed {
+  color: var(--muted);
+}

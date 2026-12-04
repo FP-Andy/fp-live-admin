@@ -117,7 +117,8 @@ def catalog():
             "axisCoverageRules": deepcopy(AXIS_RELATED_RULES),
             "valueModels": deepcopy(list(MODEL_DEFINITIONS)),
             "actionDistribution": {"sigma": ACTION_SIGMA, "halfWidth": ACTION_HALF_WIDTH},
-            "benchmark": {"mean": 75, "minEvents": axes["minEvidence"], "minCoverage": axes["minDirectCoverage"],
+            # Common validation target declared in the v2 calibration. Only the Lab presents this reference.
+            "benchmark": {"mean": 75, "sigma": 8, "minEvents": axes["minEvidence"], "minCoverage": axes["minDirectCoverage"],
                           "minPlayers": 20}}
 
 

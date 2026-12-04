@@ -5,9 +5,11 @@ import styles from './lab.module.css';
 
 export type Histogram = {
   count: number; mean: number | null; median: number | null; stdev?: number | null;
+  min?: number | null; max?: number | null; matchCount?: number;
   skew?: number | null; kurtosis?: number | null; bins: number[]; density?: number[];
 };
-type ActionHistogram = Histogram & { targetMean: number; byOutcome?: Record<string, Histogram & { targetMean: number }> };
+type ActionCalibrationHistogram = Histogram & { targetMean: number; calibrationBins?: number[] };
+type ActionHistogram = ActionCalibrationHistogram & { byOutcome?: Record<string, ActionCalibrationHistogram> };
 export type AxisHistogram = {
   targetMean: number; observedCount: number; unobservedCount: number;
   provisionalCount: number; qualifiedCount: number;
@@ -21,9 +23,13 @@ export type AxisHistogram = {
 };
 export type LabDistributions = {
   binEdges: number[];
+  actionCalibrationBinEdges?: number[];
   densityScores?: number[];
   actions: Record<string, ActionHistogram>;
   axes: Record<string, AxisHistogram>;
+  positions?: Record<string, {
+    playerMatchCount: number; matchCount: number; sixAxisMean: number | null; ovrMean: number | null; ovrCount: number;
+  }>;
 };
 
 const standardEdges = Array.from({ length: 11 }, (_, index) => 50 + index * 5);
@@ -67,7 +73,7 @@ export function histogram(values: number[]): Histogram {
   const stdev = mean === null ? null : Math.sqrt(sorted.reduce((sum, value) => sum + (value - mean) ** 2, 0) / count);
   const bins = standardEdges.slice(0, -1).map((low, index) => sorted.filter(value =>
     value >= low && (value < standardEdges[index + 1] || index === 9 && value === 100)).length);
-  return { count, mean, median, stdev, skew: null, kurtosis: null, bins,
+  return { count, mean, median, stdev, min: sorted[0] ?? null, max: sorted[count - 1] ?? null, skew: null, kurtosis: null, bins,
     density: reflectedDensity(sorted.map(score => [score, 1]), standardDensityScores) };
 }
 
