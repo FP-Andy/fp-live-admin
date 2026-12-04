@@ -22,6 +22,50 @@ def profile(actor="attacker", match="match", player="verified-player", **values)
 
 
 class XfpLabEngineTest(TestCase):
+    def test_midfield_outcomes_use_the_own_event_and_scope_only_three_axes(self):
+        source = {
+            "events": [event("complete", "Pass", actor="passer"),
+                       event("dribble", "Dribble", actor="carrier"),
+                       event("cutout", "Cutout", actor="defender", possession_outcome="loose"),
+                       event("failed", "Tackle", actor="failed", outcome="failure", opponent_epv_before=.2,
+                             opponent_epv_after=.01)],
+            "profiles": [profile(actor, player=actor, position="MF")
+                         for actor in ("passer", "carrier", "defender", "failed")],
+        }
+        default = compare(source)
+        result = compare(source, {"midfieldOutcomeEvidence": True})
+        baseline, candidate = default["candidate"], result["candidate"]
+        self.assertEqual(default["baseline"], result["baseline"])
+        self.assertEqual(default["published"], result["published"])
+        self.assertEqual(baseline["distributions"]["actions"], candidate["distributions"]["actions"])
+        self.assertEqual(baseline["scoredEventCount"], candidate["scoredEventCount"])
+        self.assertTrue(candidate["midfieldOutcomeEvidence"])
+        rows = {row["actorId"]: {axis["id"]: axis for axis in row["axes"]} for row in candidate["profiles"]}
+        for player, axis in (("passer", "MF2"), ("carrier", "MF2"), ("carrier", "MF3"), ("defender", "MF5")):
+            self.assertEqual(rows[player][axis]["evidenceCount"], 1)
+            self.assertIsNotNone(rows[player][axis]["displayScore"])
+        self.assertEqual(rows["failed"]["MF5"]["evidenceCount"], 0)
+        self.assertIsNone(rows["passer"]["MF3"]["displayScore"])
+        for before, after in zip(baseline["profiles"], candidate["profiles"], strict=True):
+            for previous, current in zip(before["axes"], after["axes"], strict=True):
+                if previous["id"] in {"MF1", "MF4", "MF6"}:
+                    self.assertEqual(previous, current)
+
+    def test_midfield_outcome_weights_are_available_only_when_enabled(self):
+        supported = {axis["id"]: axis for axis in catalog()["midfieldOutcomeAxes"]}
+        self.assertEqual(set(supported), {"MF2", "MF3", "MF5"})
+        for axis in supported.values():
+            self.assertEqual(sum(axis["weights"].values()), 100)
+            self.assertEqual(set(axis["weights"]), set(axis["directWeightReasons"]))
+        source = {"events": [event(kind="Dribble")], "profiles": [profile(position="MF")]}
+        changes = {"axisWeights": {"MF2": {"S-PASS": 70, "MF_COMPLETE_PASS": 30}}}
+        with self.assertRaisesRegex(ValueError, "unknown weight key"):
+            compare(source, changes)
+        candidate = compare(source, {**changes, "midfieldOutcomeEvidence": True})["candidate"]
+        self.assertTrue(candidate["midfieldOutcomeEvidence"])
+        self.assertEqual(candidate["distributions"]["axes"]["MF2"]["observedCount"], 0)
+        self.assertEqual(candidate["distributions"]["axes"]["MF3"]["observedCount"], 1)
+
     def test_coverage_pilot_fills_missing_axis_with_capped_related_evidence_only(self):
         source = {"events": [
             event("duel", "Duel", actor="mixed", match="first", opponent_epv_at_stop=.02),

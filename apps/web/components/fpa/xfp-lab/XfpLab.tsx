@@ -115,8 +115,9 @@ function XfpLabWorkspace() {
   const draft = catalog ? normalizeChanges(changes, catalog) : changes;
   const validation = catalog ? validateChanges(draft, catalog) : null;
   const changedRoles = new Set([...Object.keys(draft.roleWeights ?? {}), ...Object.keys(draft.roleDefinitions ?? {})]).size;
+  const changedExperiments = Number(draft.axisCoveragePilot === true) + Number(draft.midfieldOutcomeEvidence === true);
   const changeCount = [draft.eventDefinitions, draft.actionMeans, draft.axisWeights]
-    .reduce((count, group) => count + Object.keys(group ?? {}).length, changedRoles + Number(draft.axisCoveragePilot === true));
+    .reduce((count, group) => count + Object.keys(group ?? {}).length, changedRoles + changedExperiments);
   const changesKey = JSON.stringify(draft);
   const comparisonStale = comparison != null && comparison.changesKey !== changesKey;
   const scopeChanged = pinned != null && (pinned.scope !== scopeMode ||
@@ -414,6 +415,14 @@ function XfpLabWorkspace() {
             setChanges(old => ({ ...old, axisCoveragePilot: checked }));
           }} />
         <span><strong>보조 근거 실험</strong><small>직접 근거가 없는 축에만 관련 액션으로 잠정 점수를 계산합니다.</small></span>
+      </label>}
+      {tab === 'axis' && !readOnly && !!catalog.midfieldOutcomeAxes?.length && <label className={styles.replayOption}>
+        <input type="checkbox" checked={draft.midfieldOutcomeEvidence === true} disabled={!!busy}
+          onChange={event => {
+            const checked = event.target.checked;
+            setChanges(old => ({ ...old, midfieldOutcomeEvidence: checked }));
+          }} />
+        <span><strong>미드필더 이벤트 결과 실험</strong><small>성공한 패스·운반과 수비 개입을 MF2·MF3·MF5의 근거로 반영합니다.</small></span>
       </label>}
       <div className={styles.workspaceActions}>
         <button className="primary" type="button" onClick={() => void repeat()} disabled={!pinned || busy != null || validation != null}>

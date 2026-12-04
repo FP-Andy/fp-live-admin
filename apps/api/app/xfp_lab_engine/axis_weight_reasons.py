@@ -39,6 +39,8 @@ REASONS = {
     },
     "MF2": {
         "S-PASS S-CROSS": "동료에게 연결해 팀의 공 통제 여건을 개선한 정도를 평가합니다.",
+        "P-PASS P-CROSS": "동료에게 성공적으로 연결하면서 팀의 전개 가치를 높인 정도를 평가합니다.",
+        "G-PASS G-CROSS": "동료에게 연결해 슈팅 기회까지 만든 가치를 함께 봅니다.",
         "S-DRIBBLE S-BREAKTHROUGH": "직접 공을 운반하면서 공 통제 여건을 개선한 정도를 평가합니다.",
     },
     "MF3": {
@@ -134,6 +136,8 @@ GATE_REASONS = {
     "gk_long_distribution": "시작·도착 좌표 간 거리가 {distance}m 이상이어야 합니다.",
     "gk_short_buildup": "후방 빌드업과 {distance}m 미만의 유효 이동 거리가 확인되어야 합니다.",
     "gk_sweep": "자기 진영의 페널티 구역 밖에서 골키퍼가 개입한 장면을 사용합니다.",
+    "midfield_controlled_outcome": "같은 이벤트의 성공과 소유 유지 근거를 사용합니다.",
+    "midfield_recovery_outcome": "같은 이벤트의 성공과 공 확보 근거를 사용합니다.",
     "own_buildup": "자기 진영의 후방 빌드업 시작 위치가 확인되어야 합니다.",
     "own_half": "자기 진영에서 시작한 장면을 사용합니다.",
     "press_escape": "같은 이벤트의 전후 프레임에서 시작 PC가 0 미만이고 PC가 상승해야 합니다.",
@@ -147,8 +151,9 @@ SPECIAL_CONDITIONS = {
 }
 
 
-def direct_weight_reasons(axis, weights, long_distance):
+def direct_weight_reasons(axis, weights, long_distance, extra_reasons=None):
     reasons = {code: reason for group, reason in REASONS[axis["id"]].items() for code in group.split()}
+    reasons.update(extra_reasons or {})
     result = {}
     for code in weights:
         gate = axis["gates"].get(code)

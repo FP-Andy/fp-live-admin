@@ -22,12 +22,13 @@ function AxisLink({ axis }: { axis: OverviewRow['axis'] }) {
   </Link>;
 }
 
-export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, readOnly = false }: {
+export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, readOnly = false, coverageTargets }: {
   positionName: string;
   rows: ReadonlyArray<OverviewRow>;
   pilot: boolean;
   targetMean: number;
   readOnly?: boolean;
+  coverageTargets?: Readonly<Partial<Record<string, number>>>;
 }) {
   const showRelated = pilot && !readOnly;
   const charts = rows.map(({ axis, before, after }) => {
@@ -38,6 +39,7 @@ export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, r
     const scorablePlayers = showRelated ? playerCoverage?.scorablePlayers ?? directPlayers : directPlayers;
     return {
       axis, selected, totalPlayers, directPlayers, scorablePlayers,
+      coverageTarget: coverageTargets ? coverageTargets[axis.id] : 50,
       directRate: totalPlayers ? 100 * directPlayers / totalPlayers : null,
       coverageRate: totalPlayers ? 100 * scorablePlayers / totalPlayers : null,
     };
@@ -51,7 +53,7 @@ export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, r
         <p>포지션이 확인된 고유 선수 중 축 점수가 산출된 비율</p>
       </figcaption>
       <div className={styles.plot}>
-        {charts.map(({ axis, directRate, coverageRate, totalPlayers, directPlayers, scorablePlayers }) =>
+        {charts.map(({ axis, directRate, coverageRate, coverageTarget, totalPlayers, directPlayers, scorablePlayers }) =>
           <div className={styles.row} key={axis.id}>
             <AxisLink axis={axis} />
             <span className={styles.coverageTrack} aria-hidden="true">
@@ -60,7 +62,7 @@ export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, r
                 {directRate != null && directRate > 0 && <span className={styles.directPortion}
                   style={{ width: `${100 * directRate / coverageRate}%` }} />}
               </span>}
-              <span className={styles.guide} style={{ left: '50%' }} />
+              {coverageTarget != null && <span className={styles.guide} style={{ left: `${coverageTarget}%` }} />}
             </span>
             <span className={styles.value} title={coverageRate == null ? undefined :
               `직접 관측 ${count(directPlayers)}명 · 산출 ${count(scorablePlayers)}명 · 전체 ${count(totalPlayers)}명`}>
@@ -68,6 +70,7 @@ export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, r
                 <strong>{percent(coverageRate)}</strong>
                 <small>{count(scorablePlayers)}/{count(totalPlayers)}명</small>
               </>}
+              {coverageTargets && coverageTarget != null && <small>목표 {percent(coverageTarget)}</small>}
             </span>
           </div>)}
         <div className={styles.row} aria-hidden="true">
@@ -80,7 +83,7 @@ export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, r
       <div className={styles.legend}>
         <span><i className={styles.directKey} aria-hidden="true" />직접 관측</span>
         {showRelated && <span><i className={styles.relatedKey} aria-hidden="true" />보조 근거만 산출</span>}
-        <span><i className={styles.guideKey} aria-hidden="true" />산출 목표 50%</span>
+        <span><i className={styles.guideKey} aria-hidden="true" />{coverageTargets ? '직접 산출 목표' : '산출 목표 50%'}</span>
       </div>
     </figure>
     <figure className={styles.chart} aria-label={`${positionName} 축별 직접 관측 범위`}>
