@@ -1335,6 +1335,7 @@ export default function FineplayJobsPage() {
           {tag.team === 'home' ? '홈' : '어웨이'}
         </span>
         <span style={{ ...badgeStyle, border: '1px solid var(--border-ghost, #2c2c32)' }}>{tag.goal ? '골' : '장면'}</span>
+        {renderClipScore(i, tag.goal)}
         <button
           style={tag.id === previewTagId
             ? { ...smallBtn, color: 'var(--accent, #3b82f6)', borderColor: 'var(--accent, #3b82f6)' }
@@ -1376,6 +1377,25 @@ export default function FineplayJobsPage() {
       return [home, away] as [number, number];
     });
   })();
+  /** 클립 줄의 '그 클립이 끝난 시점의 점수'(홈 : 원정) — FHL 클립 목록과 같은 표시(12-02 요청 'fpc 하이라이트 클립
+   *  점수 설정'). 그 클립의 골까지 반영한 값이라 점수판·전송(scoreAfter)과 같다. 골 줄은 진하게. */
+  const renderClipScore = (i: number, goal?: boolean) => {
+    const sc = runningScores[i];
+    if (!sc) return null;
+    return (
+      <span
+        title="이 클립이 끝난 시점의 점수(홈 : 원정)"
+        style={{
+          fontSize: 12, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap',
+          color: goal ? 'var(--text, #eee)' : 'var(--muted, #999)',
+          fontWeight: goal ? 700 : 400,
+        }}
+      >
+        {sc[0]} : {sc[1]}
+      </span>
+    );
+  };
+
   const finalScore = runningScores.length
     ? runningScores[runningScores.length - 1]
     : ([scoreboard.startHome, scoreboard.startAway] as [number, number]);
@@ -2827,6 +2847,7 @@ export default function FineplayJobsPage() {
                       >
                         {tag.scoreOnly ? '골·점수만' : tag.goal ? '골' : '장면'}
                       </button>
+                      {renderClipScore(i, tag.goal)}
                       <button
                         style={tag.id === previewTagId
                           ? { ...smallBtn, color: 'var(--accent, #3b82f6)', borderColor: 'var(--accent, #3b82f6)' }
