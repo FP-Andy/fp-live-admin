@@ -116,6 +116,26 @@ class XfpLabMcpTest(TestCase):
         self.tool("preview_xfp_lab_draft", {"requestIds": [496], "scope": "all"}, expect_error=True)
         self.load.assert_not_called()
 
+    def test_midfield_outcome_option_replays_and_reopens_as_a_lab_version(self):
+        self.source.update(events=[event(kind="Dribble")], profiles=[profile(position="MF")])
+        stored = self.client.post("/api/fpa/xfp-lab/versions", json={
+            "name": "이전 소유 설정", "scope": "selected", "requestIds": [496],
+            "changes": {"axisWeights": {"MF2": {"P-PASS": 100}}},
+        }).json()
+        preview = self.tool("preview_xfp_lab_draft", {
+            "baseVersionId": stored["id"], "changes": {"midfieldOutcomeEvidence": True},
+            "resetOverrides": {"axisWeights": ["MF2"]}, "axisIds": ["MF2", "MF3"],
+        })
+        self.load.assert_called_once()
+        self.assertEqual(preview["settingsDiff"]["midfieldOutcomeEvidence"], {"before": False, "after": True})
+        for axis_id in ("MF2", "MF3"):
+            result = preview["comparison"]["axes"][axis_id]
+            self.assertEqual((result["before"]["observedCount"], result["after"]["observedCount"]), (0, 1))
+        saved = self.tool("save_xfp_lab_draft", {"previewId": preview["previewId"], "name": "미드필더 검증"})
+        self.assertFalse(saved["publishedScoresChanged"])
+        version = self.tool("get_xfp_lab_context", {"versionId": saved["version"]["id"]})["version"]
+        self.assertEqual(version["changes"], {"axisWeights": {}, "midfieldOutcomeEvidence": True})
+
     def test_protocol_discovery_and_reset_are_independent_of_match_io(self):
         list_tools = self.client.post("/api/mcp/xfp-lab", headers=self.token, json={
             "jsonrpc": "2.0", "id": 2, "method": "tools/list",

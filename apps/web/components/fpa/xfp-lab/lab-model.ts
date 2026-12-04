@@ -27,6 +27,7 @@ export type LabCatalog = {
   benchmark: { mean: number; sigma?: number; minEvents: number; minCoverage: number; minPlayers: number };
   actionDistribution?: { sigma: number; halfWidth: number };
   axisCoverageRules?: Record<string, { code?: string; label: string; weight: number; reason?: string }[]>;
+  midfieldOutcomeAxes?: LabAxis[];
 };
 
 export type EventDraft = {
@@ -36,6 +37,7 @@ export type RoleDraft = Pick<LabRole, 'name' | 'description'>;
 
 export type LabChanges = {
   axisCoveragePilot?: boolean;
+  midfieldOutcomeEvidence?: boolean;
   eventDefinitions?: Record<string, EventDraft | null>;
   actionMeans?: Record<string, number>;
   axisWeights?: Record<string, Record<string, number>>;
@@ -181,6 +183,7 @@ export type LabVariant = {
   axisAggregation?: 'fixed-total-weight' | 'observed-weight';
   axisEvidenceVersion?: 'legacy' | 'event-local-v1';
   axisCoveragePilot?: boolean;
+  midfieldOutcomeEvidence?: boolean;
   evidenceCoverage?: {
     byPosition: Record<string, LabEvidenceGroup>;
     byEventType: Record<string, LabEvidenceGroup>;
@@ -267,6 +270,7 @@ export function readDraft(raw: string | null): LabDraft | null {
     const scope = value.scope === 'all' || value.scope === 'selected' ? value.scope : undefined;
     return { requestIds, ...(scope ? { scope } : {}), changes: {
       ...(value.changes.axisCoveragePilot === true ? { axisCoveragePilot: true } : {}),
+      ...(value.changes.midfieldOutcomeEvidence === true ? { midfieldOutcomeEvidence: true } : {}),
       actionMeans: numbers(value.changes.actionMeans),
       axisWeights: weightMaps(value.changes.axisWeights),
       ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
@@ -278,18 +282,30 @@ export function readDraft(raw: string | null): LabDraft | null {
   }
 }
 
+export function effectiveLabAxes(catalog: LabCatalog, changes: LabChanges): LabAxis[] {
+  if (!changes.midfieldOutcomeEvidence || !catalog.midfieldOutcomeAxes?.length) return catalog.axes;
+  const experimental = new Map(catalog.midfieldOutcomeAxes.map(axis => [axis.id, axis]));
+  return catalog.axes.map(axis => experimental.get(axis.id) ?? axis);
+}
+
 export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabChanges {
   const actions = new Set(catalog.actions.map(({ id }) => id));
-  const axes = new Map(catalog.axes.map(axis => [axis.id, axis]));
+  const axes = new Map(effectiveLabAxes(catalog, changes).map(axis => [axis.id, axis]));
+  const inactiveOutcomeAxes = new Map((changes.midfieldOutcomeEvidence ? [] : catalog.midfieldOutcomeAxes ?? [])
+    .map(axis => [axis.id, axis.positionEvidence ?? {}]));
   const roles = new Map(catalog.roles.map(role => [role.id, role]));
   const knownEvents = new Set(catalog.events.map(event => event.id));
   const eventDefinitions = Object.fromEntries(Object.entries(eventDrafts(changes.eventDefinitions)).filter(
     ([id, edit]) => knownEvents.has(id) || id.startsWith('draft-') && edit !== null,
   ));
   const actionMeans = Object.fromEntries(Object.entries(changes.actionMeans ?? {}).filter(([id]) => actions.has(id)));
-  const axisWeights = Object.fromEntries(Object.entries(changes.axisWeights ?? {}).filter(([id]) => axes.has(id)).map(
+  const axisWeights = Object.fromEntries(Object.entries(changes.axisWeights ?? {}).filter(([id, weights]) =>
+    axes.has(id) && !Object.keys(weights).some(code =>
+      Object.prototype.hasOwnProperty.call(inactiveOutcomeAxes.get(id) ?? {}, code)),
+  ).map(
     ([id, weights]) => [id, Object.fromEntries(Object.entries(weights).filter(
-      ([action]) => actions.has(action) || Object.prototype.hasOwnProperty.call(axes.get(id)!.weights, action),
+      ([action]) => actions.has(action) || Object.prototype.hasOwnProperty.call(axes.get(id)!.weights, action) ||
+        Object.prototype.hasOwnProperty.call(axes.get(id)!.positionEvidence ?? {}, action),
     ))],
   ));
   const roleWeights = Object.fromEntries(Object.entries(changes.roleWeights ?? {}).filter(([id]) => roles.has(id)).map(
@@ -300,6 +316,7 @@ export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabC
   const roleDefinitions = Object.fromEntries(Object.entries(roleDrafts(changes.roleDefinitions)).filter(([id]) => roles.has(id)));
   return {
     ...(changes.axisCoveragePilot && catalog.axisCoverageRules ? { axisCoveragePilot: true } : {}),
+    ...(changes.midfieldOutcomeEvidence && catalog.midfieldOutcomeAxes?.length ? { midfieldOutcomeEvidence: true } : {}),
     ...(Object.keys(actionMeans).length ? { actionMeans } : {}),
     ...(Object.keys(axisWeights).length ? { axisWeights } : {}),
     ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
@@ -322,8 +339,9 @@ export function validateChanges(changes: LabChanges, catalog: LabCatalog): strin
       return `${action?.name ?? id}의 목표 평균을 ${min}~${max}점으로 입력하세요.`;
     }
   }
+  const axes = new Map(effectiveLabAxes(catalog, changes).map(axis => [axis.id, axis]));
   for (const [id, weights] of Object.entries(changes.axisWeights ?? {})) {
-    const axisName = catalog.axes.find(axis => axis.id === id)?.name ?? id;
+    const axisName = axes.get(id)?.name ?? id;
     if (!hasValidWeightTotal(weights)) {
       return `${axisName}의 가중치는 각각 0~100이며 합계가 100%여야 합니다.`;
     }
@@ -356,6 +374,7 @@ export function targetRange(action?: LabAction) {
 export const profileKey = (profile: LabProfile) => JSON.stringify([profile.matchId, profile.actorId]);
 
 export const LAB_AXIS_POSITIONS = ['FW', 'MF', 'DF', 'GK'] as const;
+export const LAB_ULTIMATE_COVERAGE_TARGET = 50;
 export type LabAxisPosition = typeof LAB_AXIS_POSITIONS[number];
 
 export function labAxisPosition(value?: string | null): LabAxisPosition {

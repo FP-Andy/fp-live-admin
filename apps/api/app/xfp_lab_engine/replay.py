@@ -16,6 +16,7 @@ from .evidence import EvidenceCoverage
 from .fw1 import replay_fw1
 from .fw3 import position_effects
 from .fw5 import link_effect
+from .midfield_outcomes import midfield_outcome_effects
 
 
 def _role_scores(axes, roles, position, lineup_position):
@@ -162,7 +163,28 @@ def _defender_completed_pass(event):
     return {**completed, "axis_context": ["own_half"]} if completed is not None else None
 
 
-def _append_attributed_press(source, excluded, profiles, lookup, config, detail_keys, supplemental):
+def _midfield_profile_evidence(event, underlying, midfield_codes):
+    outcome_effects = midfield_outcome_effects(event, underlying)
+    codes = {effect["code"] for effect in outcome_effects}
+    controlled = bool(codes & {"MF_COMPLETE_PASS", "MF_KEEP_CARRY"})
+    context = set()
+    if controlled:
+        context.add("midfield_controlled_outcome")
+    if codes & {"MF_REGAINED_BALL", "MF_DISRUPT_ATTACK", "MF_VERIFIED_PRESS"}:
+        context.add("midfield_defensive_outcome")
+    if "MF_REGAINED_BALL" in codes:
+        context.add("midfield_recovery_outcome")
+    if context:
+        for effect in underlying:
+            verified = set(effect["axis_context"]).union(context)
+            if controlled and "press_escape" in verified:
+                verified.add("midfield_measured_escape")
+            effect["axis_context"] = sorted(verified)
+    return [effect for effect in outcome_effects if effect["code"] in midfield_codes]
+
+
+def _append_attributed_press(source, excluded, profiles, lookup, config, detail_keys, supplemental,
+                             midfield_codes):
     """Attach verified player-specific press evidence solely to the candidate axis observations."""
     if event_type_key("Press") in excluded:
         return 0
@@ -175,6 +197,8 @@ def _append_attributed_press(source, excluded, profiles, lookup, config, detail_
                    for effect in derive_actions(event, lookup)]
         if profile[0]["position"] == "FW" and (front := score_front_supplement(event, config)) is not None:
             effects.append(front)
+        if profile[0]["position"] == "MF" and midfield_codes:
+            effects.extend(_midfield_profile_evidence(event, effects, midfield_codes))
         if effects:
             profile[1].extend(effects)
             if event_key(event) in detail_keys:
@@ -231,7 +255,7 @@ def _add_coverage_pilot_scores(radar, events, effects):
 
 
 def _play(source, lookup, published_events, definitions, public, event_definitions, excluded, detail_limit,
-          *, aggregation, extended_evidence, coverage_pilot=False, summarize_roles=False):
+          *, aggregation, extended_evidence, coverage_pilot=False, summarize_roles=False, midfield_outcomes=False):
     config, axes, roles = definitions
     raw_events = source["events"]
     active_events = ([event for event in raw_events if event_type_key(event["event_type"]) not in excluded]
@@ -241,6 +265,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     event_detail_keys = {event_key(event) for event in detailed_events}
     scope_matches = _scope_match_keys(source.get("requests", ()))
     distributions = ReplayDistributions(include_related=coverage_pilot)
+    midfield_codes = {code for axis in axes["axes"] if axis["position"] == "MF"
+                      for code in axis.get("position_evidence", {})} if midfield_outcomes else set()
     nonpositive = defaultdict(set)
     effects = [score_action(effect, config, {}) for event in active_events
                for effect in derive_actions(event, active_lookup,
@@ -250,6 +276,7 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     for action in public["actions"]:
         expected[action["eventType"]].update(action["modelIds"])
     event_effects = defaultdict(list)
+    midfield_profile_effects = defaultdict(list)
     profiles = {}
     for row in source["profiles"]:
         key = row["match_id"], row["actor_id"]
@@ -264,8 +291,11 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
         event_effects[key].append(effect)
         profile = profiles.get((event["match_id"], event.get("actor_id")))
         if profile is not None:
-            profile[1].append(_profile_effect(effect, event, extended_evidence,
-                                              support_credit=summaries[key]["linked_support_credit"].get(effect["code"])))
+            row = _profile_effect(effect, event, extended_evidence,
+                                  support_credit=summaries[key]["linked_support_credit"].get(effect["code"]))
+            profile[1].append(row)
+            if midfield_outcomes and profile[0]["position"] == "MF":
+                midfield_profile_effects[key].append(row)
 
     supplemental = defaultdict(list)
     for event in active_events:
@@ -278,6 +308,10 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
             supplemental_effects = (link_effect(event), score_front_supplement(event, config))
         elif position == "DF" and extended_evidence:
             supplemental_effects = (_defender_completed_pass(event),)
+        elif position == "MF" and midfield_outcomes:
+            supplemental_effects = _midfield_profile_evidence(
+                event, midfield_profile_effects.get(event_key(event), ()), midfield_codes,
+            )
         else:
             continue
         for effect in supplemental_effects:
@@ -294,7 +328,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
                 supplemental[key].append(effect)
 
     attributed_press = (_append_attributed_press(source, excluded, profiles, active_lookup, config,
-                                                 event_detail_keys, supplemental) if extended_evidence else 0)
+                                                 event_detail_keys, supplemental, midfield_codes)
+                        if extended_evidence else 0)
     displayed_profiles = []
     qualified_players = defaultdict(set)
     qualified_scores = defaultdict(set)
@@ -404,6 +439,7 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     return {"events": displayed_events, "profiles": displayed_profiles, "benchmark": benchmark,
             **({"roleSummary": role_summary} if role_summary is not None else {}),
             **({"axisCoveragePilot": True} if coverage_pilot else {}),
+            **({"midfieldOutcomeEvidence": True} if midfield_outcomes else {}),
             "axisAggregation": aggregation, "axisEvidenceVersion": "event-local-v1" if extended_evidence else "legacy",
             "axisOnlyPressObservationCount": attributed_press,
             "eventCount": len(raw_events), "scoredEventCount": len(summaries), "profileCount": len(profiles),
@@ -436,7 +472,8 @@ def compare_drafts(source, before, after):
         events, excluded = events_for_draft(public, draft)
         return _play(source, lookup, published_events, definitions, public, events, excluded, 0,
                      aggregation=OBSERVED_WEIGHT, extended_evidence=True,
-                     coverage_pilot=draft.get("axisCoveragePilot", False), summarize_roles=True)
+                     coverage_pilot=draft.get("axisCoveragePilot", False), summarize_roles=True,
+                     midfield_outcomes=draft.get("midfieldOutcomeEvidence", False))
 
     original = play(before)
     return original, original if before == after else play(after)
@@ -460,7 +497,7 @@ def compare(source, changes=None, *, detail_limit=None, candidate_axis_aggregati
     if candidate_definitions != defaults or excluded or candidate_axis_aggregation != FIXED_TOTAL_WEIGHT or candidate_axis_context or coverage_pilot:
         candidate = _play(source, lookup, published_events, candidate_definitions, public, events, excluded, detail_limit,
                           aggregation=candidate_axis_aggregation, extended_evidence=candidate_axis_context,
-                          coverage_pilot=coverage_pilot)
+                          coverage_pilot=coverage_pilot, midfield_outcomes=draft.get("midfieldOutcomeEvidence", False))
     else:
         candidate = deepcopy(baseline)
         candidate["eventDefinitions"] = deepcopy(events)

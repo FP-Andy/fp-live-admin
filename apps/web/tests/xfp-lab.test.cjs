@@ -10,7 +10,8 @@ const context = { exports: {}, URLSearchParams };
 vm.runInNewContext(ts.transpileModule(model, { compilerOptions: {
   module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020,
 } }).outputText, context);
-const { axisOverviewHref, LAB_AXIS_POSITIONS, labAxisPosition, labHref, normalizeChanges, parseRequestIds,
+const { axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, LAB_ULTIMATE_COVERAGE_TARGET, labAxisPosition, labHref,
+  normalizeChanges, parseRequestIds,
   publishedAxisFor, publishedProfileFor, readDraft, validateChanges } = context.exports;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -61,6 +62,30 @@ test('the opt-in coverage pilot survives a draft only when the Lab supports it',
   assert.equal(normalizeChanges(saved.changes, catalog).axisCoveragePilot, undefined);
   assert.equal(normalizeChanges({ axisCoveragePilot: false }, supported).axisCoveragePilot, undefined);
   assert.equal(readDraft('{"requestIds":[],"changes":{"axisCoveragePilot":"true"}}').changes.axisCoveragePilot, undefined);
+});
+
+test('the midfield outcome draft selects only supported alternative axes and position evidence', () => {
+  const standard = { id: 'MF2', name: '소유 능력', weights: { 'P-PASS': 100 } };
+  const alternative = { ...standard, weights: { 'P-PASS': 60, MF_COMPLETE_PASS: 40 },
+    positionEvidence: { MF_COMPLETE_PASS: '성공한 연결' } };
+  const supported = { ...catalog, axes: [...catalog.axes, standard], midfieldOutcomeAxes: [alternative] };
+  const saved = readDraft(JSON.stringify({ requestIds: [], changes: {
+    midfieldOutcomeEvidence: true,
+    axisWeights: { MF2: { 'P-PASS': 70, MF_COMPLETE_PASS: 30 }, FW3: { 'G-SHOT': 100, MF_COMPLETE_PASS: 25 } },
+  } }));
+  const normalized = normalizeChanges(saved.changes, supported);
+  assert.deepEqual(plain(normalized), { midfieldOutcomeEvidence: true,
+    axisWeights: { MF2: { 'P-PASS': 70, MF_COMPLETE_PASS: 30 }, FW3: { 'G-SHOT': 100 } } });
+  assert.equal(validateChanges(normalized, supported), null);
+  assert.equal(effectiveLabAxes(supported, normalized)[0], catalog.axes[0]);
+  assert.equal(effectiveLabAxes(supported, normalized)[1], alternative);
+  assert.equal(effectiveLabAxes(supported, {})[1], standard);
+  const switchedOff = normalizeChanges({ ...saved.changes, midfieldOutcomeEvidence: false }, supported);
+  assert.deepEqual(plain(switchedOff.axisWeights), { FW3: { 'G-SHOT': 100 } });
+  assert.equal(validateChanges(switchedOff, supported), null);
+  assert.equal(normalizeChanges(saved.changes, catalog).midfieldOutcomeEvidence, undefined);
+  assert.equal(readDraft('{"requestIds":[],"changes":{"midfieldOutcomeEvidence":"true"}}').changes.midfieldOutcomeEvidence, undefined);
+  assert.equal(LAB_ULTIMATE_COVERAGE_TARGET, 50);
 });
 
 test('axis edits retain only catalog actions and that axis’s position evidence, with a valid total', () => {

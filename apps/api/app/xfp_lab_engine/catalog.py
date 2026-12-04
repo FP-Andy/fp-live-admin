@@ -12,6 +12,7 @@ from .actions import KEYS, load_config
 from .axes import load_catalog
 from .axis_coverage import AXIS_RELATED_RULES
 from .axis_weight_reasons import direct_weight_reasons
+from .midfield_outcomes import MIDFIELD_LABELS, MIDFIELD_WEIGHTS
 from .model_math import ACTION_HALF_WIDTH, ACTION_SIGMA
 
 
@@ -24,6 +25,17 @@ MODEL_DEFINITIONS = (
 ACTION_EFFECTS = {"G": "득점 기여", "P": "전진 기여", "S": "소유 기여", "D": "상대 위협 차단"}
 POSITION_EVIDENCE = {
     "RECEPTION_POSITION": "검증된 수신 위치", "SHOT_POSITION": "검증된 무볼 슈팅 위치",
+    **MIDFIELD_LABELS,
+}
+MIDFIELD_REASONS = {
+    "MF_COMPLETE_PASS": "성공한 패스·크로스가 소유를 이어간 사실을 반영합니다. 수신 지점의 통제가 확인되면 점수를 더합니다.",
+    "MF_KEEP_CARRY": "공을 놓치지 않고 성공한 드리블·돌파를 소유 유지의 근거로 평가합니다.",
+    "MF_DRIBBLE_ESCAPE": "성공 드리블은 낮은 기본점으로 반영하고, 같은 이벤트에서 압박 탈출을 확인하면 더 강하게 반영합니다.",
+    "MF_BREAKTHROUGH_ESCAPE": "성공 돌파는 상대를 넘어 공을 운반한 근거로 드리블보다 강하게 반영합니다.",
+    "MF_PRESSURE_RELEASE": "경합에 가까운 시작 상태에서 같은 이벤트의 전후 PC를 개선한 성공 연결을 평가합니다.",
+    "MF_REGAINED_BALL": "성공한 수비 개입으로 아군이 공을 확보한 가치를 평가합니다.",
+    "MF_DISRUPT_ATTACK": "루즈볼이나 차단으로 상대 소유와 공격 흐름을 끊은 정도를 공 확보보다 낮게 반영합니다.",
+    "MF_VERIFIED_PRESS": "개인이 확인된 압박으로 상대 위협이나 볼 통제 여건을 바꾼 정도를 평가합니다.",
 }
 FPC_EVENTS = (
     {"id": "FPC-Be-Fouled", "eventType": "Be Fouled", "label": "파울 유도 (Be Fouled)",
@@ -69,6 +81,17 @@ def direct_weights(axis):
     return axis["core"] | axis["major"] | axis.get("position_evidence", {})
 
 
+def _public_axis(axis, long_distance):
+    weights = direct_weights(axis)
+    return {
+        "id": axis["id"], "name": axis["name"], "description": axis["definition"],
+        "position": axis["position"], "weights": weights, "gates": axis["gates"].copy(),
+        "generalActions": axis["general"].copy(), "coreActions": list(axis["core"]),
+        "positionEvidence": {key: POSITION_EVIDENCE[key] for key in axis.get("position_evidence", {})},
+        "directWeightReasons": direct_weight_reasons(axis, weights, long_distance, MIDFIELD_REASONS),
+    }
+
+
 def catalog():
     config, axes, roles = _definitions()
     events = {}
@@ -101,19 +124,14 @@ def catalog():
             if code == "G-SHOT":
                 action["outcomeMeans"] = config["shot_outcomes"].copy()
             actions.append(action)
-    public_axes = []
-    for axis in axes["axes"]:
-        weights = direct_weights(axis)
-        public_axes.append({
-            "id": axis["id"], "name": axis["name"], "description": axis["definition"],
-            "position": axis["position"], "weights": weights, "gates": axis["gates"].copy(),
-            "generalActions": axis["general"].copy(), "coreActions": list(axis["core"]),
-            "positionEvidence": {key: POSITION_EVIDENCE[key] for key in axis.get("position_evidence", {})},
-            "directWeightReasons": direct_weight_reasons(axis, weights, axes["gkLongDistributionMinMeters"]),
-        })
+    distance = axes["gkLongDistributionMinMeters"]
+    public_axes = [_public_axis(axis, distance) for axis in axes["axes"]]
+    midfield_axes = [_public_axis(_midfield_axis(axis, set(axes["actions"])), distance)
+                     for axis in axes["axes"] if axis["id"] in MIDFIELD_WEIGHTS]
     return {"version": axes["version"], "actionVersion": config["version"], "roleVersion": ROLE_CATALOG_VERSION,
             "events": list(events.values()), "runtimeEvents": runtime_events, "actions": actions,
             "axes": public_axes, "roles": deepcopy(roles),
+            "midfieldOutcomeAxes": midfield_axes,
             "axisCoverageRules": deepcopy(AXIS_RELATED_RULES),
             "valueModels": deepcopy(list(MODEL_DEFINITIONS)),
             "actionDistribution": {"sigma": ACTION_SIGMA, "halfWidth": ACTION_HALF_WIDTH},
@@ -226,14 +244,32 @@ def _edit_axis(axis, weights, known_actions):
     return updated
 
 
+def _midfield_axis(axis, known_actions):
+    key = axis["id"]
+    weights = MIDFIELD_WEIGHTS[key]
+    position_evidence = {code: weight for code, weight in weights.items() if code in MIDFIELD_LABELS}
+    return _midfield_direct_gates(_edit_axis({**axis, "position_evidence": position_evidence}, weights, known_actions))
+
+
+def _midfield_direct_gates(axis):
+    default = {"MF2": "midfield_controlled_outcome", "MF3": "midfield_measured_escape",
+               "MF5": "midfield_defensive_outcome"}[axis["id"]]
+    ordinary = axis["core"] | axis["major"]
+    recovery_codes = {"S-TACKLE", "S-INTERCEPT", "S-ACQUISITION", "S-DUEL"} if axis["id"] == "MF5" else set()
+    return {**axis, "gates": {code: "midfield_recovery_outcome" if code in recovery_codes else default
+                              for code in ordinary}}
+
+
 def definitions_for_draft(changes):
     """Build local definitions. A failed draft never changes the cached defaults."""
     config, axes, roles = _definitions()
     draft = _mapping(changes, "draft")
-    if set(draft) - {"actionMeans", "axisWeights", "roleWeights", "roleDefinitions", "eventDefinitions", "axisCoveragePilot"}:
+    if set(draft) - {"actionMeans", "axisWeights", "roleWeights", "roleDefinitions", "eventDefinitions",
+                     "axisCoveragePilot", "midfieldOutcomeEvidence"}:
         raise ValueError("Unknown draft setting")
-    if type(draft.get("axisCoveragePilot", False)) is not bool:
-        raise ValueError("axisCoveragePilot: expected a boolean")
+    for toggle in ("axisCoveragePilot", "midfieldOutcomeEvidence"):
+        if type(draft.get(toggle, False)) is not bool:
+            raise ValueError(f"{toggle}: expected a boolean")
 
     means = _mapping(draft.get("actionMeans", {}), "actionMeans")
     for code, value in means.items():
@@ -251,12 +287,17 @@ def definitions_for_draft(changes):
     if not set(axis_changes) <= by_axis.keys():
         raise ValueError("axisWeights: unknown axis")
     known_actions = set(axes["actions"])
+    if draft.get("midfieldOutcomeEvidence"):
+        for key in MIDFIELD_WEIGHTS:
+            by_axis[key] = _midfield_axis(by_axis[key], known_actions)
     for key, incoming in axis_changes.items():
         axis = by_axis[key]
         allowed = known_actions | axis.get("position_evidence", {}).keys()
         new_weights = _weights(incoming, allowed, key)
         if new_weights != direct_weights(axis):
-            by_axis[key] = _edit_axis(axis, new_weights, known_actions)
+            updated = _edit_axis(axis, new_weights, known_actions)
+            by_axis[key] = (_midfield_direct_gates(updated)
+                            if draft.get("midfieldOutcomeEvidence") and key in MIDFIELD_WEIGHTS else updated)
 
     role_changes = _mapping(draft.get("roleWeights", {}), "roleWeights")
     role_definitions = _mapping(draft.get("roleDefinitions", {}), "roleDefinitions")

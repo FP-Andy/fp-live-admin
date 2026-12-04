@@ -50,6 +50,7 @@ class DraftPatch(ToolInput):
     roleDefinitions: dict[str, Any] = Field(default_factory=dict)
     eventDefinitions: dict[str, Any] = Field(default_factory=dict)
     axisCoveragePilot: bool = Field(default=False, strict=True)
+    midfieldOutcomeEvidence: bool = Field(default=False, strict=True)
 
 
 class PreviewInput(ToolInput):
@@ -91,6 +92,7 @@ TOOLS = [
           "대상은 requestIds 1~25개 또는 scope=all이며, 생략하면 저장본의 경기 범위를 사용합니다. "
           "changes는 설정 그룹별 ID를 수정합니다. 축·역할 가중치는 해당 ID의 전체 맵을 보냅니다. "
           "resetOverrides에는 기본값으로 돌릴 설정 그룹별 ID 배열을 보냅니다. "
+          "midfieldOutcomeEvidence는 미드필더 소유·탈압박·볼 탈취에 이벤트 결과 근거를 사용합니다. "
           "actionIds 또는 axisIds로 변화가 없는 항목도 전후 요약에 포함할 수 있습니다. "
           "이 도구는 운영 점수나 저장본을 수정하지 않으며, 저장에 쓸 previewId를 반환합니다.", PreviewInput, writes=True),
     _tool("save_xfp_lab_draft", "검증한 변경을 새 FPC 개선본으로 저장",
@@ -111,7 +113,7 @@ def _apply_patch(base, changes, resets):
     for group, ids in resets.items():
         merged[group] = {key: value for key, value in merged.get(group, {}).items() if key not in ids}
     for group, value in changes.items():
-        if group == "axisCoveragePilot":
+        if group in {"axisCoveragePilot", "midfieldOutcomeEvidence"}:
             merged[group] = value
         else:
             merged[group] = merged.get(group, {}) | value
@@ -122,7 +124,7 @@ def _setting_diff(before, after):
     diff = {}
     for group in sorted(before.keys() | after.keys()):
         left, right = before.get(group), after.get(group)
-        if group == "axisCoveragePilot":
+        if group in {"axisCoveragePilot", "midfieldOutcomeEvidence"}:
             if bool(left) != bool(right):
                 diff[group] = {"before": bool(left), "after": bool(right)}
             continue

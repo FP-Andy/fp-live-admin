@@ -9,7 +9,8 @@ import { LabAxisOverviewCharts } from './LabAxisOverviewCharts';
 import { LabCalibration } from './LabCalibration';
 import { LabCalibrationIndex } from './LabCalibrationIndex';
 import {
-  axisOverviewHref, LAB_AXIS_POSITIONS, labAxisPosition, labHref, mean, profileKey, publishedAxisFor, publishedProfileFor, roleDefinitionError, targetRange,
+  axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, LAB_ULTIMATE_COVERAGE_TARGET, labAxisPosition, labHref, mean,
+  profileKey, publishedAxisFor, publishedProfileFor, roleDefinitionError, targetRange,
   type EventDraft, type LabEventDefinition, type LabAction, type LabAxis, type LabCatalog, type LabChanges, type LabDefinition, type LabProfile, type LabRole,
   type LabAxisPosition, type LabReplay, type LabReplayEvent, type LabVariant, type PublishedProfile, type RoleDraft,
 } from './lab-model';
@@ -511,6 +512,8 @@ function axisDistribution(variant: LabVariant, axisId: string, targetMean: numbe
 function AxisOverview({ catalog, replay, comparisonControls, position, readOnly }: Pick<EditableProps, 'catalog' | 'replay' | 'comparisonControls' | 'readOnly'> & { position: LabAxisPosition }) {
   const router = useRouter();
   const pilot = !readOnly && replay?.candidate.axisCoveragePilot === true;
+  const directCoverageAxisIds = position === 'MF' && !readOnly && replay?.candidate.midfieldOutcomeEvidence
+    ? catalog.midfieldOutcomeAxes?.map(axis => axis.id) : undefined;
   const displayed = readOnly ? replay?.baseline : replay?.candidate;
   const rows = catalog.axes.filter(axis => axis.position === position).map(axis => ({ axis,
     before: replay ? axisDistribution(replay.baseline, axis.id, catalog.benchmark.mean) : null,
@@ -547,7 +550,7 @@ function AxisOverview({ catalog, replay, comparisonControls, position, readOnly 
           <dd>{format(positionSummary.ovrMean, 2)}점</dd></div>}
       </dl>}
       <LabAxisOverviewCharts positionName={axesName} rows={rows} pilot={pilot}
-        targetMean={catalog.benchmark.mean} readOnly={readOnly} />
+        targetMean={catalog.benchmark.mean} readOnly={readOnly} directCoverageAxisIds={directCoverageAxisIds} />
       <details className={styles.diagnostics}>
       <summary>축별 집계 비교 표</summary>
       <Table caption={`${axesName} 6축 ${pilot ? '보조 근거 실험 결과' : '정본과 개선본 비교'}`} headers={[
@@ -603,20 +606,28 @@ function AxisOverview({ catalog, replay, comparisonControls, position, readOnly 
 export function AxisPanel(props: EditableProps & { position: LabAxisPosition }) {
   const { catalog, detailId } = props;
   if (!detailId) return <AxisOverview {...props} />;
-  const axis = catalog.axes.find(item => item.id === detailId);
-  return axis ? <AxisDetail key={axis.id} {...props} axis={axis} /> : <DefinitionNotFound tab="axis" />;
+  const baselineAxis = catalog.axes.find(item => item.id === detailId);
+  if (!baselineAxis) return <DefinitionNotFound tab="axis" />;
+  const axis = props.readOnly ? baselineAxis : effectiveLabAxes(catalog, props.changes).find(item => item.id === detailId) ?? baselineAxis;
+  return <AxisDetail key={axis.id} {...props} axis={axis} baselineAxis={baselineAxis} />;
 }
 
-function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, readOnly, axis }: EditableProps & { axis: LabAxis }) {
+function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, readOnly, axis, baselineAxis }:
+  EditableProps & { axis: LabAxis; baselineAxis: LabAxis }) {
   const router = useRouter();
   const [profileId, setProfileId] = useState('');
   const [actionToAdd, setActionToAdd] = useState('');
   const [cohortSelection, setCohort] = useState<AxisCohort | null>(null);
   const pilot = !readOnly && replay?.candidate.axisCoveragePilot === true;
+  const showCoverageTarget = !readOnly && replay?.candidate.midfieldOutcomeEvidence &&
+    catalog.midfieldOutcomeAxes?.some(item => item.id === axis.id);
   const cohort = cohortSelection === 'withRelated' && !pilot ? 'observed' : cohortSelection ?? (pilot ? 'withRelated' : 'observed');
   const weights = readOnly ? axis.weights : changes.axisWeights?.[axis.id] ?? axis.weights;
-  const weightIds = [...new Set([...Object.keys(axis.weights), ...Object.keys(weights)])];
+  const weightIds = [...new Set([...Object.keys(baselineAxis.weights), ...Object.keys(axis.weights), ...Object.keys(weights)])];
   const options = catalog.actions.filter(action => !(action.id in weights));
+  const evidenceOptions = [...new Set([...Object.keys(axis.weights), ...Object.keys(axis.positionEvidence ?? {})])]
+    .filter(id => !(id in weights) && !catalog.actions.some(action => action.id === id));
+  const evidenceName = (id: string) => axis.positionEvidence?.[id] ?? baselineAxis.positionEvidence?.[id] ?? positionEvidenceNames[id] ?? id;
   const candidateProfiles = (replay?.candidate.profiles ?? []).filter(profile => profile.position === axis.position);
   const candidate = candidateProfiles.find(profile => profileKey(profile) === profileId) ?? candidateProfiles[0];
   const baseline = replay?.baseline.profiles.find(profile => candidate && profileKey(profile) === profileKey(candidate));
@@ -662,12 +673,12 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
         : ['액션 또는 위치 근거', '정본 (%)', '개선본 (%)', '반영 근거와 조건', '제거']}>
         {weightIds.map(id => {
           const action = catalog.actions.find(item => item.id === id);
-          const actionName = action?.name ?? positionEvidenceNames[id] ?? id;
-          const rationale = axis.directWeightReasons?.[id];
+          const actionName = action?.name ?? evidenceName(id);
+          const rationale = axis.directWeightReasons?.[id] ?? baselineAxis.directWeightReasons?.[id];
           const value = weights[id];
           const included = id in weights;
           return <tr key={id}>
-            <th scope="row">{actionName} <code>{id}</code></th><td>{format(axis.weights[id] ?? 0)}%</td>
+            <th scope="row">{actionName} <code>{id}</code></th><td>{format(baselineAxis.weights[id] ?? 0)}%</td>
             {!readOnly && <td>{included ? <input className={styles.weight} type="number"
               aria-label={`${actionName} 개선본 가중치`} value={value} min="0" max="100" step="0.1"
               onChange={event => edit({ ...weights, [id]: Number(event.target.value) })} /> : '0% · 제외'}</td>}
@@ -686,10 +697,9 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
         <Select label="연결할 기존 액션" value={actionToAdd} onChange={setActionToAdd}>
           <option value="">액션 선택</option>
           {options.map(action => <option key={action.id} value={action.id}>{action.name} · {action.id}</option>)}
-          {Object.keys(axis.weights).filter(id => !(id in weights) && !catalog.actions.some(action => action.id === id))
-            .map(id => <option key={id} value={id}>{positionEvidenceNames[id] ?? id}</option>)}
+          {evidenceOptions.map(id => <option key={id} value={id}>{evidenceName(id)}</option>)}
         </Select>
-        <button type="button" disabled={!actionToAdd || actionToAdd in weights} onClick={() => {
+        <button type="button" disabled={!options.some(action => action.id === actionToAdd) && !evidenceOptions.includes(actionToAdd)} onClick={() => {
           edit({ ...weights, [actionToAdd]: 0 });
           setActionToAdd('');
         }}>추가</button>
@@ -726,6 +736,7 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
     {replay && before && after && <>
       {before.playerCoverage && after.playerCoverage && <dl className={styles.metrics}>
         <div><dt>표본에서 포지션을 확인한 선수</dt><dd>{format(after.playerCoverage.profiledPlayers, 0)}명</dd></div>
+        {showCoverageTarget && <div><dt>최종 직접 산출 목표</dt><dd>{LAB_ULTIMATE_COVERAGE_TARGET}%</dd></div>}
         <div><dt>{pilot ? '직접 산출 → 보조 포함' : '점수 산출 선수'}</dt><dd><PairValue
           before={pilot ? after.playerCoverage.scoredPlayers : before.playerCoverage.scoredPlayers}
           after={pilot ? after.playerCoverage.scorablePlayers : after.playerCoverage.scoredPlayers} /></dd></div>
