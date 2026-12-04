@@ -248,11 +248,16 @@ def _midfield_axis(axis, known_actions):
     key = axis["id"]
     weights = MIDFIELD_WEIGHTS[key]
     position_evidence = {code: weight for code, weight in weights.items() if code in MIDFIELD_LABELS}
-    candidate = _edit_axis({**axis, "position_evidence": position_evidence}, weights, known_actions)
-    gate_by_axis = {"MF2": "midfield_controlled_outcome", "MF5": "midfield_recovery_outcome"}
-    if gate := gate_by_axis.get(key):
-        candidate["gates"] = {code: gate for code in weights if code in known_actions}
-    return candidate
+    return _midfield_direct_gates(_edit_axis({**axis, "position_evidence": position_evidence}, weights, known_actions))
+
+
+def _midfield_direct_gates(axis):
+    default = {"MF2": "midfield_controlled_outcome", "MF3": "midfield_measured_escape",
+               "MF5": "midfield_defensive_outcome"}[axis["id"]]
+    ordinary = axis["core"] | axis["major"]
+    recovery_codes = {"S-TACKLE", "S-INTERCEPT", "S-ACQUISITION", "S-DUEL"} if axis["id"] == "MF5" else set()
+    return {**axis, "gates": {code: "midfield_recovery_outcome" if code in recovery_codes else default
+                              for code in ordinary}}
 
 
 def definitions_for_draft(changes):
@@ -290,7 +295,9 @@ def definitions_for_draft(changes):
         allowed = known_actions | axis.get("position_evidence", {}).keys()
         new_weights = _weights(incoming, allowed, key)
         if new_weights != direct_weights(axis):
-            by_axis[key] = _edit_axis(axis, new_weights, known_actions)
+            updated = _edit_axis(axis, new_weights, known_actions)
+            by_axis[key] = (_midfield_direct_gates(updated)
+                            if draft.get("midfieldOutcomeEvidence") and key in MIDFIELD_WEIGHTS else updated)
 
     role_changes = _mapping(draft.get("roleWeights", {}), "roleWeights")
     role_definitions = _mapping(draft.get("roleDefinitions", {}), "roleDefinitions")

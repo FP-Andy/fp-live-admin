@@ -163,6 +163,26 @@ def _defender_completed_pass(event):
     return {**completed, "axis_context": ["own_half"]} if completed is not None else None
 
 
+def _midfield_profile_evidence(event, underlying, midfield_codes):
+    outcome_effects = midfield_outcome_effects(event, underlying)
+    codes = {effect["code"] for effect in outcome_effects}
+    controlled = bool(codes & {"MF_COMPLETE_PASS", "MF_KEEP_CARRY"})
+    context = set()
+    if controlled:
+        context.add("midfield_controlled_outcome")
+    if codes & {"MF_REGAINED_BALL", "MF_DISRUPT_ATTACK", "MF_VERIFIED_PRESS"}:
+        context.add("midfield_defensive_outcome")
+    if "MF_REGAINED_BALL" in codes:
+        context.add("midfield_recovery_outcome")
+    if context:
+        for effect in underlying:
+            verified = set(effect["axis_context"]).union(context)
+            if controlled and "press_escape" in verified:
+                verified.add("midfield_measured_escape")
+            effect["axis_context"] = sorted(verified)
+    return [effect for effect in outcome_effects if effect["code"] in midfield_codes]
+
+
 def _append_attributed_press(source, excluded, profiles, lookup, config, detail_keys, supplemental,
                              midfield_codes):
     """Attach verified player-specific press evidence solely to the candidate axis observations."""
@@ -178,8 +198,7 @@ def _append_attributed_press(source, excluded, profiles, lookup, config, detail_
         if profile[0]["position"] == "FW" and (front := score_front_supplement(event, config)) is not None:
             effects.append(front)
         if profile[0]["position"] == "MF" and midfield_codes:
-            effects.extend(effect for effect in midfield_outcome_effects(event, effects)
-                           if effect["code"] in midfield_codes)
+            effects.extend(_midfield_profile_evidence(event, effects, midfield_codes))
         if effects:
             profile[1].extend(effects)
             if event_key(event) in detail_keys:
@@ -290,19 +309,9 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
         elif position == "DF" and extended_evidence:
             supplemental_effects = (_defender_completed_pass(event),)
         elif position == "MF" and midfield_outcomes:
-            source_key = event_key(event)
-            underlying = midfield_profile_effects.get(source_key, ())
-            outcome_effects = midfield_outcome_effects(event, underlying)
-            codes = {effect["code"] for effect in outcome_effects}
-            supplemental_effects = [effect for effect in outcome_effects if effect["code"] in midfield_codes]
-            outcome_context = []
-            if codes & {"MF_COMPLETE_PASS", "MF_KEEP_CARRY"}:
-                outcome_context.append("midfield_controlled_outcome")
-            if "MF_REGAINED_BALL" in codes:
-                outcome_context.append("midfield_recovery_outcome")
-            if outcome_context:
-                for effect in underlying:
-                    effect["axis_context"] = sorted(set(effect["axis_context"]).union(outcome_context))
+            supplemental_effects = _midfield_profile_evidence(
+                event, midfield_profile_effects.get(event_key(event), ()), midfield_codes,
+            )
         else:
             continue
         for effect in supplemental_effects:

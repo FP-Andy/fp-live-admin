@@ -53,8 +53,11 @@ export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, r
         <p>포지션이 확인된 고유 선수 중 축 점수가 산출된 비율</p>
       </figcaption>
       <div className={styles.plot}>
-        {charts.map(({ axis, directRate, coverageRate, coverageTarget, totalPlayers, directPlayers, scorablePlayers }) =>
-          <div className={styles.row} key={axis.id}>
+        {charts.map(({ axis, directRate, coverageRate, coverageTarget, totalPlayers, directPlayers, scorablePlayers }) => {
+          const showDirectTarget = coverageTargets != null && coverageTarget != null;
+          const shownRate = showDirectTarget ? directRate : coverageRate;
+          const shownPlayers = showDirectTarget ? directPlayers : scorablePlayers;
+          return <div className={styles.row} key={axis.id}>
             <AxisLink axis={axis} />
             <span className={styles.coverageTrack} aria-hidden="true">
               {coverageRate != null && coverageRate > 0 && <span className={styles.coverageBar}
@@ -66,13 +69,16 @@ export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, r
             </span>
             <span className={styles.value} title={coverageRate == null ? undefined :
               `직접 관측 ${count(directPlayers)}명 · 산출 ${count(scorablePlayers)}명 · 전체 ${count(totalPlayers)}명`}>
-              {coverageRate == null ? '—' : <>
-                <strong>{percent(coverageRate)}</strong>
-                <small>{count(scorablePlayers)}/{count(totalPlayers)}명</small>
+              {shownRate == null ? '—' : <>
+                <strong>{percent(shownRate)}</strong>
+                <small>{count(shownPlayers)}/{count(totalPlayers)}명</small>
               </>}
-              {coverageTargets && coverageTarget != null && <small>목표 {percent(coverageTarget)}</small>}
+              {showDirectTarget && <small>목표 {percent(coverageTarget)}</small>}
+              {showDirectTarget && showRelated && coverageRate != null && coverageRate !== directRate &&
+                <small>보조 포함 {percent(coverageRate)}</small>}
             </span>
-          </div>)}
+          </div>;
+        })}
         <div className={styles.row} aria-hidden="true">
           <span />
           <span className={styles.coverageTicks}>

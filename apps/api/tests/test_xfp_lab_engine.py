@@ -66,6 +66,24 @@ class XfpLabEngineTest(TestCase):
         self.assertEqual(candidate["distributions"]["axes"]["MF2"]["observedCount"], 0)
         self.assertEqual(candidate["distributions"]["axes"]["MF3"]["observedCount"], 1)
 
+    def test_midfield_experiment_rejects_lost_carry_and_failed_defense_despite_model_scores(self):
+        source = {
+            "events": [event("carry", "Dribble", actor="carrier", possession_outcome="lost",
+                             provenance={"tags": ["Success", "Possession Lost"]}, epv_delta=.03,
+                             pc_before=-.30, pc_after=.25, pc_min_tags=3,
+                             pc_state="independent_frames", pc_event_aligned=True),
+                       event("clear", "Clear", actor="defender", outcome="failure",
+                             opponent_epv_before=.2, opponent_epv_after=.01)],
+            "profiles": [profile(actor, player=actor, position="MF") for actor in ("carrier", "defender")],
+        }
+        settings = {"midfieldOutcomeEvidence": True, "axisWeights": {"MF5": {"D-CLEAR": 100}}}
+        candidate = compare(source, settings)["candidate"]
+        actions = candidate["distributions"]["actions"]
+        self.assertEqual(actions["S-DRIBBLE"]["count"], 1)
+        self.assertEqual(actions["D-CLEAR"]["count"], 1)
+        for axis in ("MF2", "MF3", "MF5"):
+            self.assertEqual(candidate["distributions"]["axes"][axis]["observedCount"], 0)
+
     def test_coverage_pilot_fills_missing_axis_with_capped_related_evidence_only(self):
         source = {"events": [
             event("duel", "Duel", actor="mixed", match="first", opponent_epv_at_stop=.02),
