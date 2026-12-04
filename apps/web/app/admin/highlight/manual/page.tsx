@@ -6,6 +6,7 @@ import { parseManualWork, storeManualWork, type SavedWork, type Tag, type TagKin
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import HighlightSubTabs from '../HighlightSubTabs';
 import HighlightBar from '../HighlightBar';
+import { CLIP_PAD_AFTER_DEFAULT, CLIP_PAD_BEFORE_DEFAULT } from '../../../../lib/clipPad';
 import {
   BOARD_ASPECT, DEFAULT_SCOREBOARD, DEFAULT_WATERMARK, LOGO_SIZE_RANGE, MARK_RATIO, MARK_SRC,
   OverlayPlacer, POS_PRESETS, ScoreboardPreview, boardPlacement, markPlacement, readLogoDataUrl,
@@ -563,8 +564,10 @@ export default function ManualHighlightPage() {
   const tagKinds = kindsForSport(sport);
   const plainHotkey = PLAIN_TAG_HOTKEY[isBasketball ? 'BASKETBALL' : 'FOOTBALL'];
 
-  const [padBefore, setPadBefore] = useState(10);
-  const [padAfter, setPadAfter] = useState(3);
+  // 새 작업의 기본 앞/뒤 초 — 2026-12-02 앞 10 → 7초(lib/clipPad). 저장된 작업(파일별 초안)은
+  // 그 작업의 값을 그대로 되살린다 — 이미 찍은 태그의 구간이 조용히 바뀌면 안 된다.
+  const [padBefore, setPadBefore] = useState(CLIP_PAD_BEFORE_DEFAULT);
+  const [padAfter, setPadAfter] = useState(CLIP_PAD_AFTER_DEFAULT);
   // 클립↔클립 전환(디졸브 0.2초). 켜면 장면이 부드럽게 넘어가고, 끄면 하드컷이다.
   const [clipTransition, setClipTransition] = useState(true);
   const [status, setStatus] = useState('');
@@ -764,7 +767,7 @@ export default function ManualHighlightPage() {
         applyDraft(saved);
         setStatus(`이전 작업 복원 — 태그 ${saved.tags.length}개, 앞 ${saved.padBefore}초 / 뒤 ${saved.padAfter}초`);
       } else {
-        setTags([]);setScoreboard(DEFAULT_SCOREBOARD);setCards(DEFAULT_CARDS);setWatermark(DEFAULT_WATERMARK);setPadBefore(10);setPadAfter(3);setClipTransition(true);
+        setTags([]);setScoreboard(DEFAULT_SCOREBOARD);setCards(DEFAULT_CARDS);setWatermark(DEFAULT_WATERMARK);setPadBefore(CLIP_PAD_BEFORE_DEFAULT);setPadAfter(CLIP_PAD_AFTER_DEFAULT);setClipTransition(true);
       }
       setLegacyAvailable(!!localStorage.getItem(legacyStorageKey));
       setLoadedDraftKey(storageKey);
