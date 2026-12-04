@@ -374,7 +374,8 @@ export function targetRange(action?: LabAction) {
 export const profileKey = (profile: LabProfile) => JSON.stringify([profile.matchId, profile.actorId]);
 
 export const LAB_AXIS_POSITIONS = ['FW', 'MF', 'DF', 'GK'] as const;
-export const MIDFIELD_COVERAGE_TARGETS = { MF2: 50, MF3: 30, MF5: 40 } as const;
+export const LAB_ULTIMATE_COVERAGE_TARGET = 50;
+export const MIDFIELD_FIRST_PHASE_COVERAGE_TARGETS: Readonly<Partial<Record<string, number>>> = { MF2: 50, MF3: 30, MF5: 40 };
 export type LabAxisPosition = typeof LAB_AXIS_POSITIONS[number];
 
 export function labAxisPosition(value?: string | null): LabAxisPosition {

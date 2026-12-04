@@ -9,7 +9,8 @@ import { LabAxisOverviewCharts } from './LabAxisOverviewCharts';
 import { LabCalibration } from './LabCalibration';
 import { LabCalibrationIndex } from './LabCalibrationIndex';
 import {
-  axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, labAxisPosition, labHref, mean, MIDFIELD_COVERAGE_TARGETS,
+  axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, LAB_ULTIMATE_COVERAGE_TARGET, labAxisPosition, labHref, mean,
+  MIDFIELD_FIRST_PHASE_COVERAGE_TARGETS,
   profileKey, publishedAxisFor, publishedProfileFor, roleDefinitionError, targetRange,
   type EventDraft, type LabEventDefinition, type LabAction, type LabAxis, type LabCatalog, type LabChanges, type LabDefinition, type LabProfile, type LabRole,
   type LabAxisPosition, type LabReplay, type LabReplayEvent, type LabVariant, type PublishedProfile, type RoleDraft,
@@ -39,7 +40,6 @@ const status = (value?: string) => value ? statuses[value] ?? value : '—';
 const location = (name?: string | null) => name ? locations[name] ?? name.replace(/_/g, ' ') : '위치 미확인';
 const profileLabel = (profile: LabProfile) => `${profile.label ?? profile.actorId} · ${profile.requestId != null ? `#${profile.requestId}` : profile.matchId}`;
 const positionEvidenceNames: Record<string, string> = { RECEPTION_POSITION: '수신 위치', SHOT_POSITION: '슛 준비 위치' };
-const midfieldCoverageTargets: Readonly<Partial<Record<string, number>>> = MIDFIELD_COVERAGE_TARGETS;
 
 function Select({ label, value, onChange, children }: {
   label: string; value: string; onChange: (value: string) => void; children: ReactNode;
@@ -513,8 +513,8 @@ function axisDistribution(variant: LabVariant, axisId: string, targetMean: numbe
 function AxisOverview({ catalog, replay, comparisonControls, position, readOnly }: Pick<EditableProps, 'catalog' | 'replay' | 'comparisonControls' | 'readOnly'> & { position: LabAxisPosition }) {
   const router = useRouter();
   const pilot = !readOnly && replay?.candidate.axisCoveragePilot === true;
-  const coverageTargets = position === 'MF' && !readOnly && replay?.candidate.midfieldOutcomeEvidence
-    ? midfieldCoverageTargets : undefined;
+  const firstPhaseTargets = position === 'MF' && !readOnly && replay?.candidate.midfieldOutcomeEvidence
+    ? MIDFIELD_FIRST_PHASE_COVERAGE_TARGETS : undefined;
   const displayed = readOnly ? replay?.baseline : replay?.candidate;
   const rows = catalog.axes.filter(axis => axis.position === position).map(axis => ({ axis,
     before: replay ? axisDistribution(replay.baseline, axis.id, catalog.benchmark.mean) : null,
@@ -551,7 +551,7 @@ function AxisOverview({ catalog, replay, comparisonControls, position, readOnly 
           <dd>{format(positionSummary.ovrMean, 2)}점</dd></div>}
       </dl>}
       <LabAxisOverviewCharts positionName={axesName} rows={rows} pilot={pilot}
-        targetMean={catalog.benchmark.mean} readOnly={readOnly} coverageTargets={coverageTargets} />
+        targetMean={catalog.benchmark.mean} readOnly={readOnly} firstPhaseTargets={firstPhaseTargets} />
       <details className={styles.diagnostics}>
       <summary>축별 집계 비교 표</summary>
       <Table caption={`${axesName} 6축 ${pilot ? '보조 근거 실험 결과' : '정본과 개선본 비교'}`} headers={[
@@ -620,7 +620,7 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
   const [actionToAdd, setActionToAdd] = useState('');
   const [cohortSelection, setCohort] = useState<AxisCohort | null>(null);
   const pilot = !readOnly && replay?.candidate.axisCoveragePilot === true;
-  const coverageTarget = !readOnly && replay?.candidate.midfieldOutcomeEvidence ? midfieldCoverageTargets[axis.id] : undefined;
+  const firstPhaseTarget = !readOnly && replay?.candidate.midfieldOutcomeEvidence ? MIDFIELD_FIRST_PHASE_COVERAGE_TARGETS[axis.id] : undefined;
   const cohort = cohortSelection === 'withRelated' && !pilot ? 'observed' : cohortSelection ?? (pilot ? 'withRelated' : 'observed');
   const weights = readOnly ? axis.weights : changes.axisWeights?.[axis.id] ?? axis.weights;
   const weightIds = [...new Set([...Object.keys(baselineAxis.weights), ...Object.keys(axis.weights), ...Object.keys(weights)])];
@@ -736,7 +736,10 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
     {replay && before && after && <>
       {before.playerCoverage && after.playerCoverage && <dl className={styles.metrics}>
         <div><dt>표본에서 포지션을 확인한 선수</dt><dd>{format(after.playerCoverage.profiledPlayers, 0)}명</dd></div>
-        {coverageTarget != null && <div><dt>직접 산출 목표</dt><dd>{coverageTarget}%</dd></div>}
+        {firstPhaseTarget != null && <>
+          <div><dt>1차 직접 산출 목표</dt><dd>{firstPhaseTarget}%</dd></div>
+          <div><dt>최종 직접 산출 목표</dt><dd>{LAB_ULTIMATE_COVERAGE_TARGET}%</dd></div>
+        </>}
         <div><dt>{pilot ? '직접 산출 → 보조 포함' : '점수 산출 선수'}</dt><dd><PairValue
           before={pilot ? after.playerCoverage.scoredPlayers : before.playerCoverage.scoredPlayers}
           after={pilot ? after.playerCoverage.scorablePlayers : after.playerCoverage.scoredPlayers} /></dd></div>

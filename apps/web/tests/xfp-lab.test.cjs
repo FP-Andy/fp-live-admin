@@ -10,7 +10,8 @@ const context = { exports: {}, URLSearchParams };
 vm.runInNewContext(ts.transpileModule(model, { compilerOptions: {
   module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020,
 } }).outputText, context);
-const { axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, labAxisPosition, labHref, MIDFIELD_COVERAGE_TARGETS, normalizeChanges, parseRequestIds,
+const { axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, LAB_ULTIMATE_COVERAGE_TARGET, labAxisPosition, labHref,
+  MIDFIELD_FIRST_PHASE_COVERAGE_TARGETS, normalizeChanges, parseRequestIds,
   publishedAxisFor, publishedProfileFor, readDraft, validateChanges } = context.exports;
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -84,7 +85,8 @@ test('the midfield outcome draft selects only supported alternative axes and pos
   assert.equal(validateChanges(switchedOff, supported), null);
   assert.equal(normalizeChanges(saved.changes, catalog).midfieldOutcomeEvidence, undefined);
   assert.equal(readDraft('{"requestIds":[],"changes":{"midfieldOutcomeEvidence":"true"}}').changes.midfieldOutcomeEvidence, undefined);
-  assert.deepEqual(plain(MIDFIELD_COVERAGE_TARGETS), { MF2: 50, MF3: 30, MF5: 40 });
+  assert.deepEqual(plain(MIDFIELD_FIRST_PHASE_COVERAGE_TARGETS), { MF2: 50, MF3: 30, MF5: 40 });
+  assert.equal(LAB_ULTIMATE_COVERAGE_TARGET, 50);
 });
 
 test('axis edits retain only catalog actions and that axis’s position evidence, with a valid total', () => {
