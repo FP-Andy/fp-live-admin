@@ -48,6 +48,7 @@ jobs:
         run: |
           python apps/api/tests/test_manual_clip_results.py -v
           PYTHONPATH=apps/api:apps/api/tests python -m unittest test_fineplay_append_clips -v
+          PYTHONPATH=apps/api:apps/api/tests python -m unittest test_scene_settings -v
           PYTHONPATH=apps/api:apps/api/tests python -m unittest test_fineplay_import_select -v
           python apps/api/tests/test_highlight_render_queue.py
           python apps/api/tests/test_scene_motion_renderer.py -v
@@ -70,6 +71,7 @@ jobs:
         run: |
           node apps/web/node_modules/typescript/bin/tsc --noEmit --incremental false -p apps/web/tsconfig.json
           node --test apps/web/tests/match-control.test.cjs
+          node --test apps/web/tests/scene-settings.test.cjs
           node --test apps/web/tests/courtside-production-routes.test.cjs
           node --test scripts/kbl_grayzone/test_*.mjs
           node --test apps/web/tests/fpa-log-edit.test.cjs
