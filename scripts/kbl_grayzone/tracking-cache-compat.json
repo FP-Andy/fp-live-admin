@@ -3,13 +3,18 @@
   "pairs": [
     {
       "from": "d942245b853793cd6b4042fbe51201da725201c96506f80c7f24ddbfb0bdb8de",
-      "to": "d5b9c515036bb7d7393fb53450486fbe31c11ab1f8df5d307c7984f62e64e297",
-      "basis": "Detection, tracking, classification, court and inference code unchanged; edits only add scene-scoped approved neutral-pose handling, report disclosure and production readiness."
+      "to": "3a8d7d2e3dc8f13befdb1873b1c28287e2d75691086751db6c8663c96033f95e",
+      "basis": "Previously audited tracking compatibility plus camera estimation validation only; detection, tracking, classification, court and inference code unchanged."
     },
     {
       "from": "1d0b4ddb78291f264e3b54070de407659d765c44f14859d7d4bd14447ed054e6",
-      "to": "d5b9c515036bb7d7393fb53450486fbe31c11ab1f8df5d307c7984f62e64e297",
-      "basis": "Detection, tracking, classification, court and inference code unchanged; edits only add scene-scoped approved neutral-pose handling, report disclosure and production readiness."
+      "to": "3a8d7d2e3dc8f13befdb1873b1c28287e2d75691086751db6c8663c96033f95e",
+      "basis": "Previously audited tracking compatibility plus camera estimation validation only; detection, tracking, classification, court and inference code unchanged."
+    },
+    {
+      "from": "d5b9c515036bb7d7393fb53450486fbe31c11ab1f8df5d307c7984f62e64e297",
+      "to": "3a8d7d2e3dc8f13befdb1873b1c28287e2d75691086751db6c8663c96033f95e",
+      "basis": "Previously audited tracking compatibility plus camera estimation validation only; detection, tracking, classification, court and inference code unchanged."
     }
   ]
 }

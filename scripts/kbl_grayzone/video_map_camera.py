@@ -50,7 +50,10 @@ def estimate(frame, packet, scene):
         error, K, _, rv, tv = cv2.calibrateCamera([ground], [pixels], (width, height), K, np.zeros(5), flags=flags)
     except cv2.error as exc:
         raise ValueError('2D 배치 카메라의 초기 방향을 계산하지 못했습니다.') from exc
-    if not np.isfinite(K).all() or not np.isfinite(error) or error > 60*width/1920 or not 300*width/1920 < K[0, 0] < 10000*width/1920:
+    # Match the reviewed-court camera's focal range. A narrow broadcast zoom
+    # may exceed 10,000 pixels even when its projection is otherwise usable;
+    # the geometric and correspondence checks below still apply.
+    if not np.isfinite(K).all() or not np.isfinite(error) or error > 60*width/1920 or not 300*width/1920 < K[0, 0] < 20000*width/1920:
         raise ValueError('2D 배치 카메라의 초기 방향을 안정적으로 추정할 수 없습니다.')
     objects = np.asarray([p[1] for p in points], dtype=float)
     image = np.asarray([p[2] for p in points], dtype=float)
@@ -76,6 +79,10 @@ def estimate(frame, packet, scene):
     depth = (objects @ R.T + t)[:, 2]
     errors = np.linalg.norm(residual(result.x).reshape(-1, 2), axis=1)[len(landmarks):]
     inliers = errors <= 60*width/1920
+    # A robust fit can hide an individual mismatched identity even when most
+    # footpoints are consistent. Never publish a camera over that mismatch.
+    if np.any(errors > 200*width/1920):
+        raise ValueError('2D 인물과 중계 화면의 연결 차이가 큽니다. 인물 위치와 연결을 확인하세요.')
     if (not np.isfinite(centre).all() or not 2 < centre[2] < 40 or np.linalg.norm(centre[:2]) > 150 or
             np.any(depth <= .1) or int(inliers.sum()) < 5 or inliers.mean() < .6 or
             np.median(errors) > 60*width/1920):
