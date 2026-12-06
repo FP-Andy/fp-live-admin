@@ -264,3 +264,5 @@
 !scripts/kbl_grayzone/gpu_eic_bootstrap.py
 !scripts/kbl_grayzone/gpu_eic_transport.py
 !scripts/kbl_grayzone/test_gpu_eic_transport.py
+
+!scripts/kbl_grayzone/test_video_map_camera.py
