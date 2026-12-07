@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import HighlightSubTabs from '../HighlightSubTabs';
 import HighlightBar from '../HighlightBar';
 import { ImportQueuePanel, ManifestRefreshDialog } from './ImportQueuePanel';
@@ -15,6 +15,11 @@ import {
 } from '../../../../components/HighlightOverlay';
 import { ProgressBar, LeaveBadge } from '../../../../components/HlProgress';
 import { fitTagRange, parseClock } from '../../../../lib/tagRange';
+import {
+  PERIOD_DEFAULT_LABEL, PERIOD_MAX_LABEL, nextPeriodKind, normalizePeriod, periodChoices, storedFromTags,
+  type PeriodCard, type StoredPeriod,
+} from '../../../../lib/periodCards';
+import PeriodCardPreview from './PeriodCardPreview';
 
 // FinePlay 연동 태깅: claim 한 작업의 원본을 S3 스트리밍으로 재생하며 태깅하고,
 // 구간을 서버로 보내면 서버가 클립 렌더 → S3 업로드 → 결과 콜백까지 처리한다.
@@ -251,6 +256,8 @@ type Tag = {
   clipKey?: string; fixedStart?: number; fixedEnd?: number; actionCount?: number;
   /** 잠긴 클립이 만들어질 때의 점수(클립 끝). 뒤에 넣는 새 클립의 점수판이 여기서 이어진다. */
   lockedScoreAfter?: [number, number];
+  /** 이 클립 앞 구간 카드(H-2) — 영상에 굽지 않고 결과 JSON periods 로만 나간다. */
+  period?: PeriodCard | null;
 };
 
 /** 클립 추가 모드 — 이 신청에 이미 만든 클립과 지운 클립 구간(서버 existing-clips). */
@@ -1055,6 +1062,7 @@ export default function FineplayJobsPage() {
       });
       setTags(locked.sort((a, b) => (a.videoIdx - b.videoIdx) || (a.t - b.t)));
       setAppendMode(true);
+      await loadPeriods(jobId);
     } catch (err) {
       // 못 불러오면 잠그지 못한다 — 그 상태로 일반 생성을 누르면 기존 액션이 지워지므로 막는다.
       setExistingError(errorMessage(err, '이미 만든 클립을 불러오지 못했습니다. 새로고침 후 다시 열어 주세요.', { fixed: true, context: { '작업 ID': jobId } }));
@@ -1096,6 +1104,8 @@ export default function FineplayJobsPage() {
         padBefore: Math.max(0, t.t - start), padAfter: Math.max(0, end - t.t),
         videoIdx: t.videoIdx, videoId: t.videoId,
         clampEnd: sourceVideos[t.videoIdx]?.durationSeconds || undefined,
+        // 구간 카드는 따라간다 — 다시 만들 때 새 번호에 다시 붙는다.
+        period: t.period,
       };
     }));
   };
@@ -1109,6 +1119,9 @@ export default function FineplayJobsPage() {
     setExisting(null);
     setAppendMode(false);
     setExistingError('');
+    setPeriodEdit(null);
+    setPeriodMsg('');
+    setPeriodWarnings([]);
     setDuration(0);
     setCurrent(0);
     setPlaying(false);
@@ -1314,6 +1327,190 @@ export default function FineplayJobsPage() {
       .sort((a, b) => (a.videoIdx - b.videoIdx) || (a.t - b.t)));
   }, [sourceUrl, activeVideoIdx, sourceVideos]);
 
+  // ── 구간 카드(H-2) ───────────────────────────────────────────────────
+  // "이 클립 앞에 '후반전' 카드". 영상에 굽지 않고 결과 JSON periods 로만 보낸다 — FinePlay 앱이
+  // 전체 하이라이트를 이어 볼 때 그 클립 앞에 카드를 보여 준다(클립 하나만 볼 땐 안 나온다).
+  // 이미 만든 클립 앞 카드는 바로 서버(잡 메타)에 저장하고, 새 태그 앞 카드는 생성할 때 같이 저장된다.
+  const [periodEdit, setPeriodEdit] = useState<{ tagId: string; draft: PeriodCard; isNew: boolean; fromId?: string } | null>(null);
+  const [periodMsg, setPeriodMsg] = useState('');
+  const [periodWarnings, setPeriodWarnings] = useState<string[]>([]);
+  // FinePlay 매니페스트에 종목 칸이 아직 없다 — 들어오면 농구는 쿼터를 위에 둔다.
+  const periodSport: 'FOOTBALL' | 'BASKETBALL' =
+    String((selected?.job_metadata?.manifest as { sport?: string } | null | undefined)?.sport || '').toUpperCase() === 'BASKETBALL'
+      ? 'BASKETBALL' : 'FOOTBALL';
+
+  async function loadPeriods(jobId: string) {
+    try {
+      const res = await apiJson<{ periods: StoredPeriod[]; warnings?: string[] }>(`/highlight/fineplay-jobs/${jobId}/periods`);
+      const byKey = new Map(res.periods.map((p) => [p.beforeClipKey, { kind: p.kind, label: p.label }]));
+      setTags((prev) => prev.map((t) => (t.clipKey && byKey.has(t.clipKey) ? { ...t, period: byKey.get(t.clipKey) } : t)));
+      setPeriodWarnings(res.warnings || []);
+    } catch (err) {
+      setPeriodMsg(errorMessage(err, '구간 카드를 불러오지 못했습니다.', { context: { '작업 ID': jobId } }));
+    }
+  }
+
+  /** 카드를 붙이거나(card) 뺀다(null). 이미 만든 클립이 바뀌면 서버에 바로 저장한다. */
+  const applyPeriod = async (changes: { tagId: string; card: PeriodCard | null }[]) => {
+    const next = tags.map((t) => {
+      const c = changes.find((x) => x.tagId === t.id);
+      return c ? { ...t, period: c.card ? normalizePeriod(c.card) : null } : t;
+    });
+    setTags(next);
+    const touchesLocked = changes.some((c) => next.find((t) => t.id === c.tagId)?.locked);
+    if (!touchesLocked || !selected) {
+      setPeriodMsg('새 클립 앞 카드는 클립을 만들 때 같이 저장됩니다.');
+      return;
+    }
+    try {
+      await apiJson(`/highlight/fineplay-jobs/${selected.id}/periods`, {
+        method: 'PUT',
+        body: JSON.stringify({ periods: storedFromTags(next) }),
+      });
+      setPeriodMsg('구간 카드를 저장했습니다. 다음 전송부터 들어갑니다.');
+    } catch (err) {
+      setPeriodMsg(errorMessage(err, '구간 카드를 저장하지 못했습니다.', { context: { '작업 ID': selected.id } }));
+    }
+  };
+
+  const openPeriodEditor = (tag: Tag) => {
+    const used = tags.map((t) => t.period?.kind).filter(Boolean) as PeriodCard['kind'][];
+    setPeriodEdit({
+      tagId: tag.id,
+      draft: tag.period || { kind: nextPeriodKind(used, periodSport), label: '' },
+      isNew: !tag.period,
+    });
+  };
+
+  /** T — 지금 재생 위치 다음에 시작하는 클립 앞에 카드를 연다(수동 태깅의 T 와 같은 감각). */
+  const addPeriodAtPlayhead = () => {
+    const now = videoRef.current?.currentTime ?? current;
+    const target = tags.find((t) => !t.scoreOnly && (
+      t.videoIdx > activeVideoIdx
+      || (t.videoIdx === activeVideoIdx && clipRangeOf(t).start >= now - 1)));
+    if (!target) {
+      setPeriodMsg('지금 위치 뒤에 클립이 없습니다. 클립을 먼저 찍거나 카드 창에서 위치를 고르세요.');
+      const last = [...tags].reverse().find((t) => !t.scoreOnly);
+      if (last) openPeriodEditor(last);
+      return;
+    }
+    openPeriodEditor(target);
+  };
+
+  /** 클립 줄 위에 끼는 카드 줄 — 앱에서 이 클립 앞에 나오는 화면. */
+  const renderPeriodRow = (tag: Tag) => {
+    if (!tag.period) return null;
+    return (
+      <div style={{
+        display: 'flex', alignItems: 'center', gap: 8, fontSize: 13,
+        padding: '5px 10px', borderRadius: 6,
+        background: 'rgba(255,116,0,0.08)', border: '1px dashed rgba(255,116,0,0.55)',
+      }}>
+        <span style={{ ...badgeStyle, background: 'rgba(255,116,0,.18)', color: '#FF7400' }}>구간 카드</span>
+        <strong>{tag.period.label}</strong>
+        <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>앱 전체 하이라이트에서 아래 클립 앞에 나옵니다</span>
+        <button style={{ ...smallBtn, marginLeft: 'auto' }} onClick={() => openPeriodEditor(tag)}>미리보기·고치기</button>
+        <button style={smallBtn} onClick={() => void applyPeriod([{ tagId: tag.id, card: null }])}>빼기</button>
+      </div>
+    );
+  };
+
+  /** 카드 고치기 창 — Figma 디자인 그대로 미리보기 + 문구 고르기/직접 입력 + 위치. */
+  const renderPeriodEditor = () => {
+    if (!periodEdit) return null;
+    const { draft } = periodEdit;
+    const preview = normalizePeriod(draft)?.label || '';
+    const clipOptions = tags.map((t, i) => ({ t, i })).filter(({ t }) => !t.scoreOnly);
+    const target = tags.find((t) => t.id === periodEdit.tagId);
+    const custom = draft.kind === 'CUSTOM';
+    const save = () => {
+      const card = normalizePeriod(draft);
+      if (!card) return;
+      const changes: { tagId: string; card: PeriodCard | null }[] = [{ tagId: periodEdit.tagId, card }];
+      // 위치를 옮겼으면 원래 자리 카드는 뺀다.
+      const from = tags.find((t) => t.period && t.id !== periodEdit.tagId && t.id === periodEdit.fromId);
+      if (from) changes.push({ tagId: from.id, card: null });
+      setPeriodEdit(null);
+      void applyPeriod(changes);
+    };
+    return (
+      <div
+        role="dialog"
+        aria-label="구간 카드"
+        style={{ position: 'fixed', inset: 0, zIndex: 1000, background: 'rgba(0,0,0,0.6)', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+        onClick={() => setPeriodEdit(null)}
+      >
+        <div
+          style={{ ...card, width: 'min(720px, 94vw)', display: 'flex', flexDirection: 'column', gap: 12 }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <strong style={{ fontSize: 15 }}>구간 카드</strong>
+          <PeriodCardPreview label={preview} width="100%" />
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+            {periodChoices(periodSport).map((k) => (
+              <button
+                key={k}
+                style={draft.kind === k
+                  ? { ...smallBtn, background: '#FF7400', borderColor: 'transparent', color: '#fff' }
+                  : smallBtn}
+                onClick={() => setPeriodEdit({ ...periodEdit, draft: { kind: k, label: '' } })}
+              >
+                {PERIOD_DEFAULT_LABEL[k as Exclude<PeriodCard['kind'], 'CUSTOM'>]}
+              </button>
+            ))}
+          </div>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+            직접 입력
+            <input
+              type="text"
+              value={custom ? draft.label : ''}
+              placeholder={`한 줄, ${PERIOD_MAX_LABEL}자까지`}
+              onChange={(e) => {
+                const label = Array.from(e.target.value.replace(/\s+/g, ' ')).slice(0, PERIOD_MAX_LABEL).join('');
+                setPeriodEdit({ ...periodEdit, draft: { kind: 'CUSTOM', label } });
+              }}
+              style={{ ...numInput, width: 220, textAlign: 'left' }}
+            />
+            <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>
+              {custom ? `${Array.from(draft.label).length}/${PERIOD_MAX_LABEL}` : ''}
+            </span>
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
+            위치
+            <select
+              value={periodEdit.tagId}
+              onChange={(e) => setPeriodEdit({ ...periodEdit, tagId: e.target.value, fromId: periodEdit.fromId ?? periodEdit.tagId })}
+              style={{ ...numInput, width: 'auto', textAlign: 'left' }}
+            >
+              {clipOptions.map(({ t, i }) => (
+                <option key={t.id} value={t.id}>
+                  {`클립 ${i + 1} 앞`}{t.clipKey ? ` (${t.clipKey})` : ''}{t.period && t.id !== periodEdit.tagId ? ` — 지금 '${t.period.label}'` : ''}
+                </option>
+              ))}
+            </select>
+            {target?.period && periodEdit.fromId && target.id !== periodEdit.fromId ? (
+              <span style={{ fontSize: 12, color: '#f59e0b' }}>이 클립 앞 카드 '{target.period.label}'를 바꿉니다</span>
+            ) : null}
+          </label>
+          <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>
+            카드는 클립 영상에 넣지 않습니다. FinePlay 앱에서 전체 하이라이트를 이어 볼 때 이 클립 앞에 3초 나옵니다.
+          </span>
+          <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+            {!periodEdit.isNew ? (
+              <button style={{ ...smallBtn, marginRight: 'auto' }} onClick={() => {
+                const id = periodEdit.fromId ?? periodEdit.tagId;
+                setPeriodEdit(null);
+                void applyPeriod([{ tagId: id, card: null }]);
+              }}>카드 빼기</button>
+            ) : null}
+            <button style={smallBtn} onClick={() => setPeriodEdit(null)}>닫기</button>
+            <button style={primaryBtn} disabled={!preview} onClick={save}>저장</button>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   /** 이미 만든 클립 줄 — 보기·재생만 된다. 고치거나 지우려면 클립 검수에서 한다. */
   const renderLockedTag = (tag: Tag, i: number) => {
     const range = clipRangeOf(tag);
@@ -1459,11 +1656,20 @@ export default function FineplayJobsPage() {
       if (e.code === 'KeyR' || e.key === 'r' || e.key === 'R' || e.key === 'ㄱ') {
         e.preventDefault();
         addTag('away', { goal: true });
+        return;
+      }
+      // 구간 카드 — 수동 태깅과 같은 T(한글 ㅅ).
+      if (e.code === 'KeyT' || e.key === 't' || e.key === 'T' || e.key === 'ㅅ') {
+        e.preventDefault();
+        addPeriodAtPlayheadRef.current();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [togglePlay, seekTo, addTag, sourceUrl]);
+  // 키 처리기는 위 의존성으로만 다시 걸린다 — 카드 열기는 늘 최신 태그를 보도록 ref 로 부른다.
+  const addPeriodAtPlayheadRef = useRef(addPeriodAtPlayhead);
+  addPeriodAtPlayheadRef.current = addPeriodAtPlayhead;
 
   // 점수판 기본형(fineplay-default)을 서버가 그려 미리보기로 준다 — 수동 태깅과 동일한 그림.
   // 팀명·점수·색이 바뀔 때마다 다시 그린다(400ms 디바운스). 끄면 비운다.
@@ -1514,10 +1720,18 @@ export default function FineplayJobsPage() {
     setProducedLink(null);
     try {
       // '점수만' 태그는 장면을 만들지 않는다 — 점수판에만 반영된다(위 runningScores).
+      // 구간 카드가 '점수만' 태그(클립 없음)에 붙어 있으면 다음 클립 앞으로 넘긴다.
+      let carryPeriod: PeriodCard | null = null;
       const clips = tags.flatMap((tag, ti) => {
-        if (tag.scoreOnly) return [];
+        if (tag.scoreOnly) {
+          carryPeriod = carryPeriod || tag.period || null;
+          return [];
+        }
         // 클립 추가 모드 — 이미 만든 클립은 보내지 않는다(서버도 같은 구간을 거절한다).
-        if (appendMode && tag.locked) return [];
+        // 그 클립 카드는 이미 서버에 저장돼 있다(PUT periods).
+        if (appendMode && tag.locked) { carryPeriod = null; return []; }
+        const period = normalizePeriod(tag.period || carryPeriod);
+        carryPeriod = null;
         // 화면에서 미리보기로 확인한 구간과 정확히 같은 값을 보낸다.
         const { start, end } = clipRangeOf(tag);
         const after = runningScores[ti] ?? [scoreboard.startHome, scoreboard.startAway];
@@ -1537,6 +1751,8 @@ export default function FineplayJobsPage() {
           goalAt: tag.goal ? Math.max(0, tag.t - start) : undefined,
           // 골 클립('골' Q/R) vs 주요장면('장면' W/E) — 앱이 골을 가릴 수 있게 필드로 보낸다.
           isGoal: !!tag.goal,
+          // 구간 카드(H-2) — 키는 서버가 렌더 때 정하므로 클립 항목에 실어 보낸다.
+          ...(period ? { period } : {}),
         }];
       });
       await apiJson(`/highlight/fineplay-jobs/${selected.id}/produce`, {
@@ -2710,6 +2926,14 @@ export default function FineplayJobsPage() {
                 >
                   <span style={{ color: '#2158E8', fontWeight: 700 }}>R</span> 원정 골
                 </button>
+                <button
+                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#FF7400', borderStyle: 'dashed' }}
+                  title="구간 카드 — T (한글 ㅅ). 지금 위치 다음 클립 앞에 '전반전'·'후반전' 같은 카드를 넣는다(영상에 넣지 않음)"
+                  disabled={!tags.some((t) => !t.scoreOnly)}
+                  onClick={addPeriodAtPlayhead}
+                >
+                  <span style={{ color: '#FF7400', fontWeight: 700 }}>T</span> 구간 카드
+                </button>
                 <span style={{ fontSize: 13, color: 'var(--muted, #999)' }}>
                   {fmt(current)} / {fmt(duration)}
                 </span>
@@ -2804,7 +3028,13 @@ export default function FineplayJobsPage() {
 
               {tags.length ? (
                 <div style={{ marginTop: 12, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {tags.map((tag, i) => (tag.locked ? renderLockedTag(tag, i) : (
+                  {periodMsg || periodWarnings.length ? (
+                    <div style={{ fontSize: 12, color: 'var(--muted, #999)', display: 'flex', flexDirection: 'column', gap: 2 }}>
+                      {periodMsg ? <span>{periodMsg}</span> : null}
+                      {periodWarnings.map((w) => <span key={w} style={{ color: '#f59e0b' }}>지난 전송: {w}</span>)}
+                    </div>
+                  ) : null}
+                  {tags.map((tag, i) => <Fragment key={`row-${tag.id}`}>{renderPeriodRow(tag)}{tag.locked ? renderLockedTag(tag, i) : (
                     <div key={tag.id} style={{
                       display: 'flex', alignItems: 'center', gap: 10, fontSize: 13,
                       padding: '6px 10px', borderRadius: 6,
@@ -2936,7 +3166,8 @@ export default function FineplayJobsPage() {
                         <span style={{ ...badgeStyle, background: 'rgba(34,197,94,0.15)', color: '#22c55e' }}>새 클립</span>
                       ) : null}
                     </div>
-                  )))}
+                  )}</Fragment>)}
+                  {renderPeriodEditor()}
                 </div>
               ) : (
                 <p style={{ fontSize: 12, color: 'var(--muted, #999)', margin: '10px 0 0' }}>
