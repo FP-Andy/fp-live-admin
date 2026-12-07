@@ -3836,7 +3836,8 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
 
   // 클립 귀속 모드 — 클립 결과 탭에서 새 창(/admin/fpa/live?clipId=...)으로 진입.
   // 여기서 찍은 씬을 '클립에 저장'하면 그 클립의 action 목록이 된다(전체 교체).
-  const [clipTarget, setClipTarget] = useState<{ id: string; label: string } | null>(null);
+  // matchId: 클립 귀속 모드에서 이 클립이 묶인 매치(선수 추가 저장 대상). 편집기 matchId 는 이 모드에서 'ID' 로 남는다.
+  const [clipTarget, setClipTarget] = useState<{ id: string; label: string; matchId?: string | null } | null>(null);
   // 씬모션 편집 설정 이어 적용(2026-12-04) — 전후반·홈 공격 방향·명단을 '이 클립부터' 서버(잡)에 남긴다.
   // 클립 귀속 모드에서만 쓴다. 이 모드에서는 명단 교체 반영을 브라우저(localStorage)에 두지 않는다.
   const [sceneSettings, setSceneSettings] = useState<SceneSettingsView | null>(null);
@@ -4029,10 +4030,14 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
 
   // 명단에 선수 1명 추가(등번호+이름) → 매치 잡 라인업에 저장. 이 경기 모든 클립에 반영된다.
   const addRosterPlayer = async (side: TeamSide) => {
-    const id = matchId.trim();
+    const isUuid = (v: string) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+    // 클립 귀속 모드(클립 검수에서 연 씬모션 편집)는 편집기 matchId 가 'ID' 로 남는다 — 클립이 묶인 매치로 저장한다.
+    // 예전엔 여기서 '매치가 연결돼야…' 로 막혀 명단 '+ 추가' 가 아무 일도 안 했다(12-04 승준).
+    const inClip = !!clipTarget;
+    const id = isUuid(matchId.trim()) ? matchId.trim() : (clipTarget?.matchId ?? '').trim();
     const jersey = addPlayerForm.jersey.trim();
     const name = addPlayerForm.name.trim();
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) { setStatus('매치가 연결돼야 선수를 추가할 수 있습니다'); return; }
+    if (!isUuid(id)) { setStatus(inClip ? '이 클립이 매치에 묶여 있지 않아 선수를 추가할 수 없습니다 — 클립 검수에서 매치를 확인하세요' : '매치가 연결돼야 선수를 추가할 수 있습니다'); return; }
     if (!jersey || !name) { setStatus('등번호와 이름을 입력하세요'); return; }
     setAddingPlayer(true);
     try {
@@ -4042,8 +4047,14 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
       });
       setAddPlayerForm({ jersey: '', name: '' });
       // 매치 단위 저장이라 재조회하면 지금 클립뿐 아니라 이후 모든 클립에도 그대로 뜬다.
-      const d = await apiJson<{ linked: boolean; sides?: LineupSides }>(`/fpa/matches/${id}/fineplay-lineup`);
-      setLineupSides(d.linked ? d.sides ?? {} : {});
+      // 클립 귀속 모드는 명단을 클립 정보에서 받으므로 같은 곳에서 다시 읽는다.
+      if (inClip && clipTarget) {
+        const c = await apiJson<{ lineup_sides?: LineupSides }>(`/highlight/clip-results/clips/${clipTarget.id}`);
+        if (c.lineup_sides) setLineupSides(c.lineup_sides);
+      } else {
+        const d = await apiJson<{ linked: boolean; sides?: LineupSides }>(`/fpa/matches/${id}/fineplay-lineup`);
+        setLineupSides(d.linked ? d.sides ?? {} : {});
+      }
       setStatus(`${name}(${jersey}번) 추가됨 — 이 경기 모든 클립에 반영됩니다`);
     } catch (error) {
       setStatus(errorMessage(error, '선수를 추가하지 못했습니다. 다시 시도해 주세요.'));
@@ -4273,6 +4284,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
         setClipTarget({
           id: d.id,
           label: `${d.team_labels?.home || 'Home'} vs ${d.team_labels?.away || 'Away'}`,
+          matchId: d.match_id ?? null,
         });
         if (d.team_labels?.home) setTeamIdH(d.team_labels.home);
         if (d.team_labels?.away) setTeamIdA(d.team_labels.away);
