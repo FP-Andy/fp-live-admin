@@ -3,7 +3,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { API_BASE, apiFetch, apiJson } from '../../lib/api';
 import { actingToHome, describePoint, pointAt, resolveClipSettings, type SceneSettingsView } from '../../lib/sceneSettings';
-import { FPA_DRAFT_EVENT, FPA_DRAFT_STORAGE_KEY } from '../../lib/fpa-draft';
+import { FPA_DRAFT_EVENT, fpaDraftKey } from '../../lib/fpa-draft';
 import { useSportContext } from '../SportContext';
 import { ErrorFold } from '../ErrorNotice';
 import { errorMessage, responseMessage } from '../../lib/error-messages';
@@ -1269,6 +1269,10 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
 
   // 세션 초안에 실제 작업물이 들어 있었나 — 클립 복원이 그걸 덮어쓰지 않게 하는 잠금.
   const draftHadContentRef = useRef(false);
+  // 초안 키 — 클립 귀속 모드면 클립마다 따로(fpaDraftKey). 다른 클립의 초안이 되살아나지 않게.
+  const draftKeyRef = useRef(
+    fpaDraftKey(typeof window === 'undefined' ? null : new URLSearchParams(window.location.search).get('clipId')),
+  );
   const pitchRef = useRef<HTMLDivElement | null>(null);
   const beforePitchRef = useRef<HTMLDivElement | null>(null);
   const afterPitchRef = useRef<HTMLDivElement | null>(null);
@@ -1651,7 +1655,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
       inputMode: initialScenes.length ? 'dual' : 'single',
       timeline: cvTimeline(workbench.time - (workbench.offsets['1H'] || 0)),
     } : null);
-    const raw = workbench ? JSON.stringify(initialDraft) : window.sessionStorage.getItem(FPA_DRAFT_STORAGE_KEY);
+    const raw = workbench ? JSON.stringify(initialDraft) : window.sessionStorage.getItem(draftKeyRef.current);
     if (!raw) return;
 
     try {
@@ -1744,7 +1748,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
       if (typeof draft.teamIdA === 'string') setTeamIdA(draft.teamIdA);
       setStatus('이전 입력 상태를 복구했습니다');
     } catch {
-      if(!workbench)window.sessionStorage.removeItem(FPA_DRAFT_STORAGE_KEY);
+      if(!workbench)window.sessionStorage.removeItem(draftKeyRef.current);
       setStatus('입력 초안을 복구하지 못했습니다');
     }
   }, []);
@@ -1767,7 +1771,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
       teamIdA !== 'Away';
 
     if (!hasDraft && !workbench) {
-      window.sessionStorage.removeItem(FPA_DRAFT_STORAGE_KEY);
+      window.sessionStorage.removeItem(draftKeyRef.current);
       window.dispatchEvent(new CustomEvent(FPA_DRAFT_EVENT, { detail: { hasDraft: false } }));
       return;
     }
@@ -1811,7 +1815,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
     if (workbench) {
       workbench.send({type:'state', draft, document:{rows:buildRowsForPersistence(), logs:allLogs, sport:'FUTSAL', match_id:matchId, teamid_h:teamIdH, teamid_a:teamIdA}});
     } else {
-      window.sessionStorage.setItem(FPA_DRAFT_STORAGE_KEY, JSON.stringify(draft));
+      window.sessionStorage.setItem(draftKeyRef.current, JSON.stringify(draft));
       window.dispatchEvent(new CustomEvent(FPA_DRAFT_EVENT, { detail: { hasDraft: true } }));
     }
   }, [cvTimeSync, cvSingleEditId, hydrated, afterDots, beforeDots, direction, dots, activeLayer, editAfterDots, editBeforeDots, editDirection, editHalf, editLogs, editPassArrows, editPrimary, editRows, editStatInput, editTeam, editTimeline, editingSceneIndex, half, inputMode, logs, matchId, passArrows, primaryRowIndex, rows, savedScenes, selectedDualDot, selectedRowIndex, statInput, team, teamIdA, teamIdH, storedTimeline]);
