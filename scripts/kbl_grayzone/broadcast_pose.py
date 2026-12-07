@@ -61,10 +61,10 @@ def current(case_id,event_id):
     # Preserve a completed, image-only annotation when a first court transform
     # is added. It remains image-only: no inferred 3D mesh or gaze is created.
     court_changed=record.get('courtRevision')!=frame.get('courtRevision')
-    image_only_carry=bool(court_changed and record.get('courtRevision') is None and
-        frame.get('courtRevision') and s['state']=='complete' and
+    image_only=bool(s['state']=='complete' and
         s['result'].get('poseSource')=='image-only-inferred' and
-        all(p.get('spatialEligible') is False for p in s['result'].get('people',[])))
+        s['result'].get('people') and all(p.get('spatialEligible') is False for p in s['result']['people']))
+    image_only_carry=bool(court_changed and frame.get('courtRevision') and image_only)
     if court_changed and not image_only_carry:return None
     scene_path=CASES[case_id]/'reconstructions'/event_id/'current.json'
     if s['state']=='complete':
@@ -78,7 +78,7 @@ def current(case_id,event_id):
         for p in s['result']['people']:
             e=expected[p['id']]
             if not same_image_person(e,p):return None
-            if image_only_carry:continue
+            if image_only:continue
             # Moving an unchanged, reviewed body in the court does not change
             # its image keypoints or local mesh. Newly placed image-only bodies
             # retain their 2D review and use a neutral template until lifted.
@@ -106,7 +106,7 @@ def submit(case_id,event_id,payload):
     case,event,packet,frame=reconstruction.context(case_id,event_id,require_floor=False)
     if payload.get('selectionRevision')!=case['revision']:raise RuntimeError('기준 프레임이 바뀌었습니다. 새로고침하세요.')
     if payload.get('datasetId',packet['datasetId'])!=packet['datasetId']:raise RuntimeError('객체 보정이 변경됐습니다. 새로고침하세요.')
-    prior=current(case_id,event_id);override=None;preserved_people=None;previous=None;reusable_people=[]
+    prior=current(case_id,event_id);override=None;preserved_people=None;previous=None;reusable_people=[];camera_warning=None
     reuse_source=None
     if prior and not payload.get('parentId'):
         if prior['job']['state'] in ('queued','running','interrupted'):
@@ -116,13 +116,20 @@ def submit(case_id,event_id,payload):
             return prior
     if payload.get('parentId'):
         if not prior or prior['jobId']!=payload['parentId']:raise RuntimeError('현재 자세의 개정만 수정할 수 있습니다.')
-        old=pose_jobs.result(prior['jobId']);anchors=old['anchors'];people=old['people']
+        old=pose_jobs.result(prior['jobId']);anchors=old['anchors'];people=old['people'];camera_warning=prior.get('cameraWarning')
     else:
         saved=reconstruction.current(case_id,event_id) if frame.get('floorPositions') else None
         draft=packet.get('objectReview',{}).get('sceneDraft')
         entities=saved['state']['entities'] if saved else draft['entities'] if draft else None
         people=pose_people(packet,frame,entities)
-        anchors,override=camera_inputs(frame,people)
+        try:anchors,override=camera_inputs(frame,people)
+        except ValueError as exc:
+            if str(exc)!='중계 코트 카메라 추정이 불안정합니다. 코트 보정을 확인하세요.':raise
+            # Joint review uses the image alone. Do not promote an unstable
+            # camera, or change any saved floor placements, to enable it.
+            camera_warning=str(exc)
+            people=[dict(p,x=None,y=None,spatialEligible=False,spatialReason='camera-calibration-unstable') for p in people]
+            anchors,override=[],None
         if packet.get('objectReview'):
             import broadcast_objects
             obj=json.loads((broadcast_objects.folder(case_id,event_id,frame['frameIndex'])/'current.json').read_text())
@@ -153,6 +160,7 @@ def submit(case_id,event_id,payload):
         trusted_images[url]={'base64':base64.b64encode(raw).decode(),'sha256':hashlib.sha256(raw).hexdigest()}
     result=pose_jobs.submit(data,clip,{'datasetId':packet['datasetId'],'analysisSource':'broadcast','inputSha256':packet['inputSha256']},CASES[case_id]/'broadcast'/event['broadcast']['file'],camera_override=override,preserved_people=preserved_people,reusable_people=reusable_people,reuse_source=reuse_source,trusted_people=people,trusted_images=trusted_images)
     record={'caseId':case_id,'eventId':event_id,'jobId':result['jobId'],'frameIndex':frame['frameIndex'],'datasetId':packet['datasetId'],'inputSha256':packet['inputSha256'],'selectionRevision':case['revision'],'labelsReviewed':False,'trainingEligible':False}
+    if camera_warning:record['cameraWarning']=camera_warning
     if frame.get('courtRevision'):record['courtRevision']=frame['courtRevision']
     source_review=prior if payload.get('parentId') else previous
     if source_review and source_review['frameIndex']==frame['frameIndex'] and source_review['inputSha256']==packet['inputSha256']:

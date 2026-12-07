@@ -1,4 +1,7 @@
+import copy
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import broadcast_pose
@@ -7,6 +10,7 @@ import pose_variant
 import video_map_camera
 import video_pose_refit
 import fit_pose
+import pose_jobs
 
 
 class PlacedPoseCameraTests(unittest.TestCase):
@@ -78,6 +82,48 @@ class PlacedPoseCameraTests(unittest.TestCase):
   self.assertEqual(audit['p1']['reviewedImageJoints']['6']['visibility'],1)
   self.assertTrue(any('Occluded reviewed' in text for text in pose['limitations']))
   self.assertEqual(self.person['manualJoints'],{'8':[1,2]})
+
+class UnstableCameraJointReviewTests(unittest.TestCase):
+ def setUp(self):
+  self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
+  self.case='test-case';self.event='review-2';self.root=Path(self.tmp.name)
+  self.case_data={'revision':1};self.event_data={'broadcast':{'durationSeconds':10,'file':'source.mp4'}}
+  self.frame={'frameIndex':90,'courtRevision':'court-a','floorPositions':[{'id':'p1','role':'player','xy':[12,4]}],
+              'boxes':[{'id':'p1','roleHint':'player','box':[.1,.1,.2,.2]}]}
+  self.packet={'datasetId':'dataset','inputSha256':'source','fps':30,'width':1920,'height':1080}
+  self.context=(self.case_data,self.event_data,self.packet,self.frame)
+  self.cases=patch.dict(broadcast_pose.CASES,{self.case:self.root});self.cases.start();self.addCleanup(self.cases.stop)
+  self.ctx=patch.object(broadcast_reconstruction,'context',return_value=self.context);self.ctx.start();self.addCleanup(self.ctx.stop)
+
+ def test_unstable_camera_creates_image_only_job_without_changing_floor(self):
+  original=copy.deepcopy(self.frame['floorPositions'])
+  def submit(data,clip,scene,media,**kwargs):
+   self.assertEqual(data['anchors'],[]);self.assertIsNone(kwargs['camera_override'])
+   p=data['people'][0];self.assertFalse(p['spatialEligible']);self.assertIsNone(p['x']);self.assertIsNone(p['y'])
+   return {'jobId':'a'*24,'state':'queued'}
+  with patch.object(broadcast_pose,'current',return_value=None),patch.object(broadcast_reconstruction,'current',return_value=None),patch.object(broadcast_pose,'camera_inputs',side_effect=ValueError('중계 코트 카메라 추정이 불안정합니다. 코트 보정을 확인하세요.')),patch.object(pose_jobs,'submit',side_effect=submit):
+   result=broadcast_pose.submit(self.case,self.event,{'selectionRevision':1})
+  self.assertEqual(self.frame['floorPositions'],original)
+  self.assertIn('불안정',result['cameraWarning']);self.assertEqual(result['courtRevision'],'court-a')
+
+ def test_other_camera_errors_remain_blocking(self):
+  with patch.object(broadcast_pose,'current',return_value=None),patch.object(broadcast_reconstruction,'current',return_value=None),patch.object(broadcast_pose,'camera_inputs',side_effect=ValueError('코트 보정점이 부족합니다.')),patch.object(pose_jobs,'submit') as submit:
+   with self.assertRaisesRegex(ValueError,'보정점이 부족'):broadcast_pose.submit(self.case,self.event,{'selectionRevision':1})
+   submit.assert_not_called()
+
+ def test_image_only_review_survives_saved_floor_and_new_court_revision(self):
+  person=broadcast_pose.pose_people(self.packet,self.frame)[0]
+  person.update(x=None,y=None,spatialEligible=False)
+  result={'poseSource':'image-only-inferred','people':[person]}
+  record={'jobId':'a'*24,'frameIndex':90,'datasetId':'dataset','inputSha256':'source','courtRevision':'court-a'}
+  path=broadcast_pose.path(self.case,self.event);path.parent.mkdir(parents=True)
+  pose_jobs.write(path,record)
+  with patch.object(pose_jobs,'status',return_value={'state':'complete','result':result}):
+   self.assertIsNotNone(broadcast_pose.current(self.case,self.event))
+   self.frame['courtRevision']='court-b'
+   self.assertTrue(broadcast_pose.current(self.case,self.event)['imageOnlyAfterCourtReview'])
+   self.frame['boxes'][0]['box']=[.2,.1,.3,.2]
+   self.assertIsNone(broadcast_pose.current(self.case,self.event))
 
 
 if __name__=='__main__':unittest.main()
