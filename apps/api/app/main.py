@@ -43,6 +43,7 @@ from .competition_queue import (
     cancel as cancel_competition_send,
     enqueue as enqueue_competition_send,
 )
+from . import scheduled_send
 from .branding_refresh import BrandingRefreshQueue
 from .team_branding import (create_team_logo_router, match_team_names, team_logo_urls, resolve_branding, mark_manual_branding, reset_branding)
 
@@ -249,6 +250,7 @@ system_monitor_task: asyncio.Task | None = None
 schedule_slack_task: asyncio.Task | None = None
 broadcast_asset_task: asyncio.Task | None = None
 gpu_auto_stop_task: asyncio.Task | None = None
+scheduled_send_task: asyncio.Task | None = None
 PUBLIC_HLS_BASE = os.getenv("PUBLIC_HLS_BASE", "https://console.fineludens.kr").rstrip("/")
 # Console 대시보드는 운영 화면을 열 때마다 gateway 상태를 확인한다. 미디어 서버가 꺼진
 # 상태에서는 이 확인이 전체 화면을 기다리게 해서는 안 된다.
@@ -284,6 +286,9 @@ SCHEDULE_SLACK_REMINDER_MINUTES = int(os.getenv("SCHEDULE_SLACK_REMINDER_MINUTES
 SCHEDULE_SLACK_CHECK_SECONDS = int(os.getenv("SCHEDULE_SLACK_CHECK_SECONDS", "1800"))
 SCHEDULE_SLACK_POST_EMPTY_DAILY = os.getenv("SCHEDULE_SLACK_POST_EMPTY_DAILY", "0").strip().lower() in {"1", "true", "yes", "on"}
 SCHEDULE_SLACK_MENTION_MAP_JSON = os.getenv("SCHEDULE_SLACK_MENTION_MAP_JSON", "").strip()
+# FinePlay 예약 전송을 확인하는 주기(초). 예약은 분 단위라 30초면 늦어도 1분 안에 나간다.
+SCHEDULED_SEND_ENABLED = os.getenv("SCHEDULED_SEND_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
+SCHEDULED_SEND_CHECK_SECONDS = int(os.getenv("SCHEDULED_SEND_CHECK_SECONDS", "30"))
 # 일정 알림에 미디어 서버 상태를 붙일 리그. 경기 송출·녹화는 미디어 서버를 거치는데(중계 쪽이 미디어 서버로
 # 송출하고 녹화가 거기서 끌어온다) 켜고 끄기는 사람이 하므로, 켜는 걸 잊지 않게 한다.
 # 기본 "*" = 등록된 모든 일정. 특정 리그만 붙이려면 "KBL,K3" 처럼 쉼표로.
@@ -1833,6 +1838,32 @@ async def gpu_auto_stop_worker(stop_event: asyncio.Event) -> None:
             pass
 
 
+def _scheduled_send_tick() -> list[dict]:
+    """예약 전송 한 차례. 실패 알림은 서버 경고 채널(SYSTEM_MONITOR_SLACK_WEBHOOK_URL)로 보낸다."""
+    return scheduled_send.run_due(
+        SessionLocal,
+        now=datetime.utcnow(),
+        send=_run_scheduled_send,
+        notify=gpu_auto_stop.slack_notifier(SYSTEM_MONITOR_SLACK_WEBHOOK_URL),
+        describe=_scheduled_send_label,
+    )
+
+
+async def scheduled_send_worker(stop_event: asyncio.Event) -> None:
+    # API 프로세스마다 돈다. 같은 예약을 두 곳이 집지 않는 건 scheduled_send.claim 이 맡는다.
+    while not stop_event.is_set():
+        if SCHEDULED_SEND_ENABLED:
+            try:
+                await asyncio.to_thread(_scheduled_send_tick)
+            except Exception as ex:
+                # DB 연결 끊김 같은 예외도 루프를 죽이지 않는다. 다음 차례에 다시 본다.
+                print(f"scheduled send failed: {ex}")
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=max(5, SCHEDULED_SEND_CHECK_SECONDS))
+        except asyncio.TimeoutError:
+            pass
+
+
 def _probe_hls_url(hls_url: str | None) -> dict:
     normalized_url = _normalize_hls_url(hls_url)
     if not normalized_url:
@@ -1864,7 +1895,7 @@ def _probe_hls_url(hls_url: str | None) -> dict:
 
 @app.on_event("startup")
 async def startup() -> None:
-    global worker_task, system_monitor_task, schedule_slack_task, broadcast_asset_task, competition_send_worker, gpu_auto_stop_task
+    global worker_task, system_monitor_task, schedule_slack_task, broadcast_asset_task, competition_send_worker, gpu_auto_stop_task, scheduled_send_task
     Base.metadata.create_all(bind=engine)
     _ensure_runtime_schema()
     gpu_auto_stop.ensure_schema(engine)  # gpu_auto_stop_state 새 컬럼(모두 NULL 허용)
@@ -1883,6 +1914,7 @@ async def startup() -> None:
     schedule_slack_task = asyncio.create_task(schedule_slack_worker(worker_stop_event))
     broadcast_asset_task = asyncio.create_task(broadcast_asset_worker(worker_stop_event))
     gpu_auto_stop_task = asyncio.create_task(gpu_auto_stop_worker(worker_stop_event))
+    scheduled_send_task = asyncio.create_task(scheduled_send_worker(worker_stop_event))
 
 
 @app.on_event("shutdown")
@@ -1900,6 +1932,8 @@ async def shutdown() -> None:
         await broadcast_asset_task
     if gpu_auto_stop_task:
         await gpu_auto_stop_task
+    if scheduled_send_task:
+        await scheduled_send_task
 
 
 def _require_write_lock(match_obj: Match, user: User | None) -> None:
@@ -15951,6 +15985,164 @@ def clip_result_resend(
         raise HTTPException(status_code=502, detail=f"콜백 전송 실패: {exc}")
     update_job(db, job.id, job_metadata=metadata)
     return {"callback_status": "sent", "clips": len(payload["clips"])}
+
+
+# ── 예약 전송 ─────────────────────────────────────────────────────────────
+# 시각이 되면 위 clip_result_resend 를 그대로 부른다 — 사전 작업(홈/어웨이 나눠 보내기)·
+# 자체전(A·B 묶음 둘 다)·실패 기록(callback_status)까지 버튼과 똑같이 간다.
+# 저장·집기는 scheduled_send 모듈이 맡는다.
+
+_SCHEDULED_SIDE_LABELS = {"home": "홈", "away": "어웨이", "A": "A팀", "B": "B팀"}
+
+
+def _scheduled_send_summary(res: dict) -> str:
+    status = res.get("callback_status")
+    if isinstance(status, dict):
+        parts = []
+        for side, st in status.items():
+            text = "보냄" if st == "sent" else str(st)
+            parts.append(f"{_SCHEDULED_SIDE_LABELS.get(side, side)} {text}")
+        return " · ".join(parts) or "보낼 팀이 없습니다"
+    return f"클립 {res.get('clips', 0)}개 보냄"
+
+
+def _run_scheduled_send(match_id: str, include_mp4: bool) -> tuple[bool, str]:
+    """예약 시각이 된 전송 하나. 데이터는 지금 DB 기준으로 만든다 — 예약 뒤에 고친 것도 실린다."""
+    db = SessionLocal()
+    try:
+        try:
+            res = clip_result_resend(UUID(str(match_id)), body={"includeSceneMotionMp4": bool(include_mp4)},
+                                     db=db, user=None)
+        except HTTPException as exc:
+            db.rollback()
+            return False, str(exc.detail)
+        return True, _scheduled_send_summary(res)
+    finally:
+        db.close()
+
+
+def _scheduled_send_label(row: "scheduled_send.ScheduledSend") -> str:
+    """알림에 쓸 경기 이름. 못 찾으면 매치 ID."""
+    db = SessionLocal()
+    try:
+        match_obj = db.get(Match, UUID(str(row.match_id)))
+        job = db.get(HighlightJob, row.job_id)
+        name = (match_obj.name if match_obj else None) or ((job.job_metadata or {}).get("display_name") if job else None)
+        return str(name or f"매치 {row.match_id}")
+    except Exception:  # noqa: BLE001 - 이름은 알림 문구일 뿐이다
+        return f"매치 {row.match_id}"
+    finally:
+        db.close()
+
+
+def _scheduled_send_job(db: Session, match_id: UUID) -> HighlightJob:
+    """전송 버튼과 같은 대상 — 이 매치 첫 클립의 원본 잡."""
+    clip = (
+        db.query(HighlightClip)
+        .filter(HighlightClip.match_id == match_id)
+        .order_by(HighlightClip.order_index)
+        .first()
+    )
+    if not clip:
+        raise HTTPException(status_code=404, detail="이 매치에 클립이 없습니다.")
+    job = db.get(HighlightJob, clip.job_id)
+    if not job:
+        raise HTTPException(status_code=409, detail="클립의 원본 잡이 없습니다.")
+    return job
+
+
+def _scheduled_send_http(exc: scheduled_send.ScheduleError) -> HTTPException:
+    return HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
+@app.get("/api/highlight/clip-results/scheduled-sends")
+def list_scheduled_sends(
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_session_user),
+):
+    """목록 화면용 — 매치별 예약(걸린 것, 없으면 마지막 결과)을 한 번에. 보기만 하므로 로그인이면 된다.
+
+    매치 목록 응답에 섞지 않고 따로 준다 — 목록 조립 코드는 그대로 둔다.
+    """
+    return {"scheduled_sends": scheduled_send.latest_by_match(db)}
+
+
+@app.get("/api/highlight/clip-results/matches/{match_id}/scheduled-send")
+def get_scheduled_send(
+    match_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_session_user),
+):
+    """이 매치의 예약 — 걸린 것이 있으면 그것, 없으면 마지막 결과. 없으면 null."""
+    return {"scheduled_send": scheduled_send.serialize(scheduled_send.latest(db, str(match_id)))}
+
+
+@app.post("/api/highlight/clip-results/matches/{match_id}/scheduled-send")
+def create_scheduled_send(
+    match_id: UUID,
+    body: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_superuser),
+):
+    """FinePlay 전송 예약. body.sendAt 은 KST(시간대 없는 'YYYY-MM-DDTHH:MM' 도 KST 로 읽는다).
+
+    body.includeSceneMotionMp4 는 전송 버튼의 같은 체크와 같다 — 예약할 때 값으로 보낸다.
+    """
+    job = _scheduled_send_job(db, match_id)
+    now = datetime.utcnow()
+    try:
+        send_at = scheduled_send.parse_send_at(body.get("sendAt"))
+        row = scheduled_send.create(
+            db, match_id=str(match_id), job_id=job.id, send_at=send_at,
+            include_mp4=bool(body.get("includeSceneMotionMp4")), actor_id=user.id, now=now,
+        )
+    except scheduled_send.ScheduleError as exc:
+        raise _scheduled_send_http(exc) from None
+    _audit(db, "SCHEDULED_SEND_CREATE", "highlight_job", actor=user, target_id=job.id, match_id=match_id,
+           details={"send_at_kst": scheduled_send.to_kst_iso(send_at), "schedule_id": row.id})
+    db.commit()
+    db.refresh(row)
+    return {"scheduled_send": scheduled_send.serialize(row)}
+
+
+@app.patch("/api/highlight/clip-results/matches/{match_id}/scheduled-send")
+def change_scheduled_send(
+    match_id: UUID,
+    body: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_superuser),
+):
+    """걸린 예약의 시각만 바꾼다. 이미 보내기 시작했으면 409."""
+    now = datetime.utcnow()
+    try:
+        send_at = scheduled_send.parse_send_at(body.get("sendAt"))
+        before = scheduled_send.active(db, str(match_id))
+        before_at = scheduled_send.to_kst_iso(before.send_at) if before else None
+        row = scheduled_send.reschedule(db, match_id=str(match_id), send_at=send_at, now=now)
+    except scheduled_send.ScheduleError as exc:
+        raise _scheduled_send_http(exc) from None
+    _audit(db, "SCHEDULED_SEND_CHANGE", "highlight_job", actor=user, target_id=row.job_id, match_id=match_id,
+           details={"before_kst": before_at, "after_kst": scheduled_send.to_kst_iso(send_at), "schedule_id": row.id})
+    db.commit()
+    db.refresh(row)
+    return {"scheduled_send": scheduled_send.serialize(row)}
+
+
+@app.delete("/api/highlight/clip-results/matches/{match_id}/scheduled-send")
+def cancel_scheduled_send(
+    match_id: UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_superuser),
+):
+    """걸린 예약을 취소한다. 이미 보내기 시작했으면 409."""
+    try:
+        row = scheduled_send.cancel(db, match_id=str(match_id), now=datetime.utcnow())
+    except scheduled_send.ScheduleError as exc:
+        raise _scheduled_send_http(exc) from None
+    _audit(db, "SCHEDULED_SEND_CANCEL", "highlight_job", actor=user, target_id=row.job_id, match_id=match_id,
+           details={"send_at_kst": scheduled_send.to_kst_iso(row.send_at), "schedule_id": row.id})
+    db.commit()
+    return {"scheduled_send": None}
 
 
 def _scrimmage_letters(metadata: dict, side: Any) -> tuple[str, ...] | None:

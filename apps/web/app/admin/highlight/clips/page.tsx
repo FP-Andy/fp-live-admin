@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import HighlightSubTabs from '../HighlightSubTabs';
+import ScheduledSendControl, { ScheduledSendTag, type ScheduledSend } from '../ScheduledSendControl';
 import SceneMotionView, { type SceneData } from '../../../../components/SceneMotionView';
 import { apiFetch, apiJson, type SessionUser } from '../../../../lib/api';
 import { errorDetail, errorFromResponse, errorMessage, foldRaw, FpcError, jobErrorMessage, warnRaw } from '../../../../lib/error-messages';
@@ -378,6 +379,8 @@ function PlanBadge({ plan }: { plan?: MatchRow['plan'] }) {
 export default function ClipResultsPage() {
   const [matches, setMatches] = useState<MatchRow[]>([]);
   const [selectedMatch, setSelectedMatch] = useState<MatchRow | null>(null);
+  // 예약 전송 — 매치 ID별 걸린 예약(없으면 마지막 결과). 매치 목록과 따로 받는다.
+  const [schedules, setSchedules] = useState<Record<string, ScheduledSend>>({});
   // 자체전은 A팀·B팀 묶음을 따로 연다(ADR-X-0010). 일반 경기는 null.
   const [selectedLetter, setSelectedLetter] = useState<ScrimmageLetter | null>(null);
   // 방금 상세로 열어 본 클립. 상세는 목록을 덮으므로, 돌아왔을 때 어디까지 봤는지
@@ -474,6 +477,17 @@ export default function ClipResultsPage() {
   // 아카이브 룸 '열어서 수정' 등 ?matchId= 딥링크 진입 시 해당 매치를 바로 연다 (최초 1회).
   const deepLinkDone = useRef(false);
 
+  const loadSchedules = useCallback(async () => {
+    try {
+      const res = await apiJson<{ scheduled_sends: Record<string, ScheduledSend> }>('/highlight/clip-results/scheduled-sends');
+      setSchedules(res.scheduled_sends || {});
+      return res.scheduled_sends || {};
+    } catch {
+      // 예약 표시를 못 받아도 목록·전송은 그대로 쓴다.
+      return undefined;
+    }
+  }, []);
+
   const loadMatches = useCallback(async (): Promise<MatchRow[] | undefined> => {
     // 딥링크 진입은 대상이 아카이브된 잡일 수 있으므로 항상 포함해서 받아온다 (표시는 아래에서 거른다).
     const params = new URLSearchParams(window.location.search);
@@ -485,6 +499,7 @@ export default function ClipResultsPage() {
         `/highlight/clip-results/matches${include ? '?include_archived=1' : ''}`,
       );
       setMatches(rows);
+      void loadSchedules();
       if (!deepLinkDone.current) {
         const m = targetJob ? rows.find((r) => r.job_id === targetJob)
           : target ? rows.find((r) => r.match_id === target) : null;
@@ -516,6 +531,39 @@ export default function ClipResultsPage() {
   }, [showArchived]);
 
   useEffect(() => { void loadMatches(); }, [loadMatches]);
+
+  // 걸린 예약이 있으면 1분마다 다시 본다. 나갔거나 실패하면 전송 상태도 새로 받는다.
+  const hasActiveSchedule = Object.values(schedules).some((s) => s.status === 'scheduled' || s.status === 'sending');
+  const schedulesRef = useRef(schedules);
+  schedulesRef.current = schedules;
+  useEffect(() => {
+    if (!hasActiveSchedule) return undefined;
+    const timer = window.setInterval(() => {
+      const before = schedulesRef.current;
+      void loadSchedules().then((next) => {
+        if (!next) return;
+        const finished = Object.entries(next).some(([id, s]) => (s.status === 'sent' || s.status === 'failed')
+          && (before[id]?.status === 'scheduled' || before[id]?.status === 'sending'));
+        if (!finished) return;
+        void loadMatches().then((rows) => {
+          setSelectedMatch((prev) => {
+            const fresh = prev && rows?.find((r) => r.match_id === prev.match_id);
+            return prev && fresh ? { ...prev, ...fresh } : prev;
+          });
+        });
+      });
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [hasActiveSchedule, loadSchedules, loadMatches]);
+
+  const onScheduleChange = (matchId: string, next: ScheduledSend | null, message: string) => {
+    setSchedules((prev) => {
+      const copy = { ...prev };
+      if (next) copy[matchId] = next; else delete copy[matchId];
+      return copy;
+    });
+    setMsg(message);
+  };
 
   // 클립 목록. 자체전 묶음이면 서버가 그 묶음에 실제로 나가는 클립만 역할과 함께 준다 —
   // 화면에서 따로 거르지 않는다(전송과 같은 규칙).
@@ -1361,6 +1409,16 @@ export default function ClipResultsPage() {
                       ⬆ FinePlay로 전송{selectedMatch.plan?.tier === 'basic' ? ' (영상만)' : ''}
                     </button>
                   )}
+                  {selectedMatch.scrimmage || !selectedMatch.match_id ? null : (
+                    <ScheduledSendControl
+                      matchId={selectedMatch.match_id}
+                      schedule={schedules[selectedMatch.match_id]}
+                      includeSceneMotionMp4={includeSceneMotionMp4}
+                      disabled={busy}
+                      buttonStyle={smallBtn}
+                      onChange={(next, message) => onScheduleChange(selectedMatch.match_id as string, next, message)}
+                    />
+                  )}
                   {selectedMatch.plan?.tier !== 'basic' && !selectedMatch.scrimmage ? (
                     <label
                       style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}
@@ -1477,6 +1535,17 @@ export default function ClipResultsPage() {
                   />
                   씬모션 mp4 포함(A·B 둘 다)
                 </label>
+              ) : null}
+              {canSend && selectedMatch.match_id ? (
+                <ScheduledSendControl
+                  matchId={selectedMatch.match_id}
+                  schedule={schedules[selectedMatch.match_id]}
+                  includeSceneMotionMp4={includeSceneMotionMp4}
+                  disabled={busy}
+                  hint="정한 시각에 A팀·B팀 둘 다 FinePlay로 보냅니다. 그때까지 고친 내용도 함께 나갑니다."
+                  buttonStyle={smallBtn}
+                  onChange={(next, message) => onScheduleChange(selectedMatch.match_id as string, next, message)}
+                />
               ) : null}
               <button
                 style={{ ...smallBtn, marginLeft: 'auto' }}
@@ -1663,6 +1732,7 @@ export default function ClipResultsPage() {
                           콜백 {m.callback_status}
                         </span>
                       ) : null}
+                      {m.match_id ? <ScheduledSendTag schedule={schedules[m.match_id]} /> : null}
                       <button style={{ ...smallBtn, marginLeft: 'auto' }} onClick={() => void openMatch(m, letter)}>열기</button>
                     </div>
                   );
