@@ -43,25 +43,31 @@ def verified_buildout_action(event):
     return _original_origin(observation) is not None and end is not None and start != end
 
 
-def _completed_link(event, position, observation, origin, scores, long_distribution_min):
+def _completed_links(event, position, observation, origin, scores, long_distribution_min,
+                     include_gk_completed_pass):
     receiver = event.get("receiver_actor_id")
     if (event.get("candidate_coverage_path_verified") is not True or not receiver
             or receiver == event["actor_id"] or link_effect(event) is None):
-        return None
-    before, change = measured_pc(event)
-    if ((change is not None and round(change, 4) < -PC_MAINTENANCE_TOLERANCE)
-            or (before is not None and event["pc_after"] < 0)):
-        return None
+        return []
     end = _coordinate(observation.get("end_xy"))
     if end is None or (distance := dist(observation["start_xy"], end)) == 0:
-        return None
-    if position == "GK" and distance >= long_distribution_min:
-        return "GK5_LONG_LINK", _quality(scores, {"P", "S"}, 60)
+        return []
+    before, change = measured_pc(event)
+    worsened_control = ((change is not None and round(change, 4) < -PC_MAINTENANCE_TOLERANCE)
+                        or (before is not None and event["pc_after"] < 0))
+    links = []
+    if position == "GK" and include_gk_completed_pass:
+        completed_score = 54 if worsened_control else _quality(scores, {"G", "P", "S"}, 58)
+        links.append(("GK4_COMPLETED_PASS", completed_score))
+    if worsened_control:
+        return links
     if position == "DF":
-        return "DF5_BUILDOUT_LINK", _quality(scores, {"P", "S"}, 58)
+        links.append(("DF5_BUILDOUT_LINK", _quality(scores, {"P", "S"}, 58)))
+    elif distance >= long_distribution_min:
+        links.append(("GK5_LONG_LINK", _quality(scores, {"P", "S"}, 60)))
     elif origin <= FIELD_W / 2:
-        return "GK4_SHORT_LINK", _quality(scores, {"P", "S"}, 58)
-    return None
+        links.append(("GK4_SHORT_LINK", _quality(scores, {"P", "S"}, 58)))
+    return links
 
 
 def _defensive_outcomes(event, kind, retained, loose, scores):
@@ -86,7 +92,8 @@ def _advanced_claim(event, kind, scores):
     return "GK3_ADVANCED_CLAIM", _quality(scores, {"D"}, 62 if kind == "Catching" else 58)
 
 
-def coverage_observations(event, position, underlying=(), *, long_distribution_min=30):
+def coverage_observations(event, position, underlying=(), *, long_distribution_min=30,
+                          include_gk_completed_pass=False):
     """Return axis-only scores for one attributed event without reusing a published score."""
     identity = {key: event.get(key) for key in ("match_id", "event_id", "clip_id", "actor_id")}
     if (position not in {"DF", "GK"} or not all(identity.values()) or event.get("profile_bound") is not True
@@ -106,8 +113,8 @@ def coverage_observations(event, position, underlying=(), *, long_distribution_m
     scores = _own_event_scores(event, underlying)
     evidence = []
     if kind == "Pass" and not loose:
-        if link := _completed_link(event, position, observation, origin, scores, long_distribution_min):
-            evidence.append(link)
+        evidence = _completed_links(event, position, observation, origin, scores, long_distribution_min,
+                                    include_gk_completed_pass)
     elif position == "DF":
         evidence = _defensive_outcomes(event, kind, retained, loose, scores)
     else:

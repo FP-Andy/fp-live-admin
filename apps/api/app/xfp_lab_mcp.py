@@ -26,6 +26,8 @@ from .xfp_validation_api import (
 router = APIRouter()
 MCP_PATH = "/api/mcp/xfp-lab"
 MAX_BODY_BYTES = 512 * 1024
+GK_DISTANCE_SETTING = "gkLongDistributionMinMeters"
+BOOLEAN_SETTINGS = {"axisCoveragePilot", "midfieldOutcomeEvidence", "verifiedCoverageEvidence"}
 Id = Annotated[int, Field(strict=True, ge=1, le=999999999999999)]
 MapSetting = Literal["actionMeans", "axisWeights", "axisConditions", "roleWeights", "roleDefinitions", "eventDefinitions"]
 
@@ -47,6 +49,7 @@ class DraftPatch(ToolInput):
     actionMeans: dict[str, Any] = Field(default_factory=dict)
     axisWeights: dict[str, Any] = Field(default_factory=dict)
     axisConditions: dict[str, Any] = Field(default_factory=dict)
+    gkLongDistributionMinMeters: float | None = Field(default=None, ge=1, le=105, strict=True)
     roleWeights: dict[str, Any] = Field(default_factory=dict)
     roleDefinitions: dict[str, Any] = Field(default_factory=dict)
     eventDefinitions: dict[str, Any] = Field(default_factory=dict)
@@ -95,6 +98,8 @@ TOOLS = [
           "changes는 설정 그룹별 ID를 수정합니다. 축·역할 가중치는 해당 ID의 전체 맵을 보냅니다. "
           "axisConditions는 축 ID → 직접 근거 코드 → 조건이며, 해당 축의 조건 맵 전체를 보냅니다. "
           "좌표·거리·PC·EPV·xG는 [최소, 최대]이고 한쪽은 null로 둘 수 있습니다. "
+          "useDefaultGate=false는 해당 항목의 기본 조건을 해제하며, excludeGoalsConceded=true는 실점 기록을 제외합니다. "
+          "gkLongDistributionMinMeters는 긴 배급의 최소 거리이며 null이면 기본값으로 돌립니다. "
           "resetOverrides에는 기본값으로 돌릴 설정 그룹별 ID 배열을 보냅니다. "
           "midfieldOutcomeEvidence는 미드필더 소유·탈압박·볼 탈취에 이벤트 결과 근거를 사용합니다. "
           "verifiedCoverageEvidence는 위치·수신·실제 수비 개입이 확인된 축 근거를 추가합니다. "
@@ -118,7 +123,9 @@ def _apply_patch(base, changes, resets):
     for group, ids in resets.items():
         merged[group] = {key: value for key, value in merged.get(group, {}).items() if key not in ids}
     for group, value in changes.items():
-        if group in {"axisCoveragePilot", "midfieldOutcomeEvidence", "verifiedCoverageEvidence"}:
+        if group == GK_DISTANCE_SETTING and value is None:
+            merged.pop(group, None)
+        elif group == GK_DISTANCE_SETTING or group in BOOLEAN_SETTINGS:
             merged[group] = value
         else:
             merged[group] = merged.get(group, {}) | value
@@ -129,9 +136,13 @@ def _setting_diff(before, after):
     diff = {}
     for group in sorted(before.keys() | after.keys()):
         left, right = before.get(group), after.get(group)
-        if group in {"axisCoveragePilot", "midfieldOutcomeEvidence", "verifiedCoverageEvidence"}:
+        if group in BOOLEAN_SETTINGS:
             if bool(left) != bool(right):
                 diff[group] = {"before": bool(left), "after": bool(right)}
+            continue
+        if group == GK_DISTANCE_SETTING:
+            if left != right:
+                diff[group] = {"before": left, "after": right}
             continue
         left, right = left or {}, right or {}
         entries = {
@@ -227,7 +238,8 @@ def _preview(body, db, user, fetcher, context_fetcher):
         "actions": _distributions(original, candidate, "actions", set(body.actionIds) | diff.get("actionMeans", {}).keys(),
                                   _compact_distribution),
         "axes": _distributions(original, candidate, "axes", set(body.axisIds) | diff.get("axisWeights", {}).keys()
-                               | diff.get("axisConditions", {}).keys(),
+                               | diff.get("axisConditions", {}).keys()
+                               | ({"GK4", "GK5"} if GK_DISTANCE_SETTING in diff else set()),
                                _axis_summary),
         "rolesByPosition": {"before": original["roleSummary"], "after": candidate["roleSummary"]},
         "binEdges": candidate["distributions"]["binEdges"],

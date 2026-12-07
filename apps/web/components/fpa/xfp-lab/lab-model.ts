@@ -21,6 +21,7 @@ export type AxisConditionRange = typeof AXIS_CONDITION_RANGES[number];
 export type AxisConditionOutcome = typeof AXIS_CONDITION_OUTCOMES[number];
 export type AxisCondition = Partial<Record<AxisConditionRange, [number | null, number | null]>> & {
   enabled?: boolean; outcome?: AxisConditionOutcome; requireReceiver?: boolean; requireRetention?: boolean;
+  useDefaultGate?: boolean; excludeGoalsConceded?: boolean;
 };
 export type LabCatalog = {
   version: string;
@@ -37,6 +38,8 @@ export type LabCatalog = {
   midfieldOutcomeAxes?: LabAxis[];
   verifiedCoverageAxes?: LabAxis[];
   axisConditionRanges?: Partial<Record<AxisConditionRange, { name: string; min: number; max: number }>>;
+  axisConditionOptions?: { useDefaultGate?: boolean; excludeGoalsConceded?: boolean };
+  gkLongDistribution?: { defaultMeters: number; minMeters: number; maxMeters: number };
 };
 
 export type EventDraft = {
@@ -52,6 +55,7 @@ export type LabChanges = {
   actionMeans?: Record<string, number>;
   axisWeights?: Record<string, Record<string, number>>;
   axisConditions?: Record<string, Record<string, AxisCondition>>;
+  gkLongDistributionMinMeters?: number;
   roleWeights?: Record<string, Record<string, number>>;
   roleDefinitions?: Record<string, RoleDraft>;
 };
@@ -243,6 +247,8 @@ function axisCondition(value: unknown): AxisCondition {
   if (value.enabled === false) rule.enabled = false;
   if (value.requireReceiver === true) rule.requireReceiver = true;
   if (value.requireRetention === true) rule.requireRetention = true;
+  if (value.useDefaultGate === false) rule.useDefaultGate = false;
+  if (value.excludeGoalsConceded === true) rule.excludeGoalsConceded = true;
   const outcome = AXIS_CONDITION_OUTCOMES.find(name => name === value.outcome);
   if (outcome) rule.outcome = outcome;
   for (const key of AXIS_CONDITION_RANGES) {
@@ -315,6 +321,7 @@ export function readDraft(raw: string | null): LabDraft | null {
     const roleDefinitions = roleDrafts(value.changes.roleDefinitions);
     const eventDefinitions = eventDrafts(value.changes.eventDefinitions);
     const axisConditions = axisConditionMaps(value.changes.axisConditions);
+    const gkDistance = value.changes.gkLongDistributionMinMeters;
     const scope = value.scope === 'all' || value.scope === 'selected' ? value.scope : undefined;
     return { requestIds, ...(scope ? { scope } : {}), changes: {
       ...(value.changes.axisCoveragePilot === true ? { axisCoveragePilot: true } : {}),
@@ -323,6 +330,7 @@ export function readDraft(raw: string | null): LabDraft | null {
       actionMeans: numbers(value.changes.actionMeans),
       axisWeights: weightMaps(value.changes.axisWeights),
       ...(Object.keys(axisConditions).length ? { axisConditions } : {}),
+      ...(typeof gkDistance === 'number' && Number.isFinite(gkDistance) ? { gkLongDistributionMinMeters: gkDistance } : {}),
       ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
       ...(Object.keys(roleDefinitions).length ? { roleDefinitions } : {}),
       ...(Object.keys(eventDefinitions).length ? { eventDefinitions } : {}),
@@ -375,6 +383,8 @@ export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabC
       const active = Object.fromEntries(Object.entries(rules).flatMap(([action, rule]) => {
         if (!(weights[action] > 0)) return [];
         for (const key of AXIS_CONDITION_RANGES) if (!catalog.axisConditionRanges?.[key]) delete rule[key];
+        if (!catalog.axisConditionOptions?.useDefaultGate) delete rule.useDefaultGate;
+        if (!catalog.axisConditionOptions?.excludeGoalsConceded) delete rule.excludeGoalsConceded;
         return Object.keys(rule).length ? [[action, rule]] : [];
       }));
       if (Object.keys(active).length) axisConditions[id] = active;
@@ -393,6 +403,8 @@ export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabC
     ...(Object.keys(actionMeans).length ? { actionMeans } : {}),
     ...(Object.keys(axisWeights).length ? { axisWeights } : {}),
     ...(Object.keys(axisConditions).length ? { axisConditions } : {}),
+    ...(catalog.gkLongDistribution && changes.gkLongDistributionMinMeters !== undefined
+      ? { gkLongDistributionMinMeters: changes.gkLongDistributionMinMeters } : {}),
     ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
     ...(Object.keys(roleDefinitions).length ? { roleDefinitions } : {}),
     ...(Object.keys(eventDefinitions).length ? { eventDefinitions } : {}),
@@ -406,6 +418,14 @@ function hasValidWeightTotal(weights: Record<string, number>) {
 }
 
 export function validateChanges(changes: LabChanges, catalog: LabCatalog): string | null {
+  const gkDistance = changes.gkLongDistributionMinMeters;
+  if (gkDistance !== undefined) {
+    const range = catalog.gkLongDistribution;
+    if (!range) return '이 카탈로그에서는 긴 배급 기준을 편집할 수 없습니다.';
+    if (!Number.isFinite(gkDistance) || gkDistance < range.minMeters || gkDistance > range.maxMeters) {
+      return `긴 배급 기준을 ${range.minMeters}~${range.maxMeters}m로 입력하세요.`;
+    }
+  }
   for (const [id, value] of Object.entries(changes.actionMeans ?? {})) {
     const action = catalog.actions.find(action => action.id === id);
     const { min, max } = targetRange(action);
@@ -429,6 +449,10 @@ export function validateChanges(changes: LabChanges, catalog: LabCatalog): strin
     const weights = changes.axisWeights?.[id] ?? axis.weights;
     for (const [action, rule] of Object.entries(rules)) {
       if (!(weights[action] > 0)) return `${axis.name}에서 양의 가중치가 있는 액션에만 장면 조건을 설정하세요.`;
+      if ((rule.useDefaultGate !== undefined && !catalog.axisConditionOptions?.useDefaultGate) ||
+          (rule.excludeGoalsConceded !== undefined && !catalog.axisConditionOptions?.excludeGoalsConceded)) {
+        return `${axis.name}에서 지원하지 않는 장면 조건이 있습니다.`;
+      }
       for (const key of AXIS_CONDITION_RANGES) {
         const bounds = rule[key];
         if (!bounds) continue;
