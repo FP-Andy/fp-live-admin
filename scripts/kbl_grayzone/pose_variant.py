@@ -152,7 +152,11 @@ def lift_placed_people(case,event,scene,pose,mesh,path):
  fitted=fit(fitted)
  row,new_mesh=refit.build(refit.prepare(scene,fitted),path,'placed2d')
  built={p['id']:p for p in row['people'] if p.get('accepted') and p.get('meshKey') in new_mesh.get('assets',{})}
- if not built:raise RuntimeError('배치된 선수의 관절로 안전한 3D 인체를 만들지 못했습니다.')
+ if not built:
+  accepted=sum(bool(p.get('accepted')) for p in fitted['people'])
+  meshes=sum(p.get('meshKey') in new_mesh.get('assets',{}) for p in row['people'])
+  heights=','.join(str(round(p.get('spineDirection',[0,0,0])[2],2)) for p in fitted['people'])
+  raise RuntimeError(f'배치된 선수의 관절로 안전한 3D 인체를 만들지 못했습니다. (진단: 통과 {accepted}/{len(missing)}, 메시 {meshes}, 초점 {round(camera["K"][0][0])}, 척추 {heights})')
  result=copy.deepcopy(pose);result['camera']=camera
  if provenance:result['videoCameraProvenance']=provenance
  result['people']=[copy.deepcopy(built.get(p['id'],p)) for p in pose['people']]
