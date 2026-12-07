@@ -32,6 +32,8 @@ LETTERS = ("A", "B")
 META_KEY = "scrimmage"
 # 선수를 가리키는 필드 — 표시용 클립과 원래 클립의 반대편 액션에서 뗀다.
 IDENTITY_KEYS = ("playerId", "userId", "playerName", "jersey")
+# 번호 모르는 선수 표시(연결성/33 §1)도 같이 뗀다 — 남으면 서버가 '확인 필요' 행을 만든다.
+UNKNOWN_KEYS = ("needsCheck", "unknownRef", "guessJersey", "receiverUnknownRef")
 TEAM_LABELS = {"A": "A팀", "B": "B팀"}
 
 
@@ -100,7 +102,7 @@ def strip_identity(actions: list[dict[str, Any]], *, keep_side: str | None) -> l
     """keep_side 가 아닌 액션에서 선수 식별 필드를 뗀다(제자리). keep_side=None 이면 전부."""
     for action in actions:
         if keep_side is None or _side(action.get("teamSide")) != keep_side:
-            for key in IDENTITY_KEYS:
+            for key in IDENTITY_KEYS + UNKNOWN_KEYS:
                 action.pop(key, None)
     return actions
 

@@ -498,6 +498,78 @@ def build_scene_data(
     return data
 
 
+_CAPTION_NUMBER = re.compile(r"\s*#(\d+)\s*$")
+
+
+def hide_unknown_players(
+    data: Any,
+    scene_state: Any,
+    *,
+    is_unknown_number: Any,
+) -> Any:
+    """FinePlay 전송용 sceneData 사본 — 번호 모르는 점의 번호를 빼고 `unknown: true` 를 단다.
+
+    번호 모르는 점 = FPC 안 임시 번호('팀원 N', 100번대) 또는 분석가가 '확인필요' 를 붙인 점
+    (볼트 연결성/33 §1). 확인필요 점은 추측 번호라도 앱에 보이면 안 된다(D1).
+    sceneData 에는 확인필요 표시가 없어 원본 sceneState 점의 좌표로 찾는다 — build_scene_data 와
+    같은 규칙(_parse_dots → _to_handoff)이라 좌표가 그대로 맞는다. 번호가 없는 확인필요 점도
+    좌표로 잡힌다.
+
+    콘솔 검수 화면·mp4 는 원본 sceneData 를 그대로 쓴다(분석가는 103 을 봐야 한다).
+    원본은 건드리지 않고 바뀐 게 있을 때만 새 dict 를 돌려준다.
+    is_unknown_number: 등번호 문자열 → 임시 번호인가.
+    """
+    if not isinstance(data, dict):
+        return data
+    state = scene_state if isinstance(scene_state, dict) else {}
+    flagged_raw: list[dict[str, Any]] = []
+    flagged_numbers: set[str] = set()
+    for key in ("beforeDots", "afterDots", "before", "after"):
+        for dot in state.get(key) or []:
+            if not isinstance(dot, dict) or dot.get("ghost") is True:
+                continue
+            number = str(dot.get("number") or "").strip()
+            needs_check = bool(dot.get("needsCheck") or dot.get("needs_check"))
+            if needs_check or (number and is_unknown_number(number)):
+                flagged_raw.append(dot)
+                if number:
+                    flagged_numbers.add(number)
+    points = {_to_handoff(d["x"], d["y"]) for d in _parse_dots(flagged_raw)}
+
+    changed = False
+    players: list[Any] = []
+    for player in data.get("players") or []:
+        if not isinstance(player, dict):
+            players.append(player)
+            continue
+        number = str(player.get("number") or "").strip()
+        hit = (
+            (number and is_unknown_number(number))
+            or (player.get("x"), player.get("y")) in points
+            or (player.get("toX"), player.get("toY")) in points
+        )
+        if hit:
+            player = {k: v for k, v in player.items() if k != "number"}
+            player["unknown"] = True
+            changed = True
+        players.append(player)
+
+    caption = data.get("caption")
+    new_caption = caption
+    if isinstance(caption, str):
+        m = _CAPTION_NUMBER.search(caption)
+        if m and (is_unknown_number(m.group(1)) or m.group(1) in flagged_numbers):
+            # "골! #103" → "골!"
+            new_caption = caption[: m.start()]
+    if not changed and new_caption == caption:
+        return data
+    out = dict(data)
+    out["players"] = players
+    if new_caption != caption:
+        out["caption"] = new_caption
+    return out
+
+
 # 장면 그룹핑용 경계 센티널 — sceneState 없는 행을 만나면 그룹을 끊는다.
 _GROUP_BOUNDARY = object()
 

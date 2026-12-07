@@ -17,8 +17,8 @@
 클립마다, 작업자마다 '팀원 1' 의 번호가 달라진다. 잡 하나를 모든 클립이 같이 쓰므로
 (HighlightClip.job_id) 매니페스트 라인업에 넣으면 어디서 열어도 같은 번호가 보인다.
 
-FinePlay 로 보낼 때 — 이 선수들은 playerId 가 없다. 100번대·'팀원 N' 이름은 FinePlay 로 보내지 않는 것이
-설계(§4-3)지만 **아직 전송 쪽은 안 고쳤다**(로컬 사용성 확인 단계).
+FinePlay 로 보낼 때 — 이 선수들은 playerId 가 없다. 100번대·'팀원 N' 이름은 FinePlay 로 보내지 않는다(§4-3) —
+전송 조립(fineplay_fpa.analysis_from_actions)이 번호·이름을 빼고 unknownRef 로 보낸다(계약 연결성/33 §1).
 
 manualAdded=True 를 같이 단다 — 매니페스트를 다시 받아도(fineplay_import.keep_manual_players)
 새 라인업에 없는 등번호면 남는다. memberFill=True 는 이 함수가 넣은 것이라는 표시다.

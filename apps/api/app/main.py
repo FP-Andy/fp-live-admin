@@ -136,11 +136,13 @@ from .fineplay_fpa import (
     annotate_action_codes as fineplay_annotate_action_codes,
     base_action_name as fineplay_base_action_name,
     canonical_action_name as fineplay_canonical_action_name,
+    clip_highlight_team as fineplay_clip_highlight_team,
     equal_split_offsets as fineplay_equal_split_offsets,
     pick_primary as fineplay_pick_primary,
     rematch_action_players as fineplay_rematch_action_players,
     scene_action_rows as fineplay_scene_action_rows,
     scrimmage_opponent_lineup as fineplay_scrimmage_opponent_lineup,
+    temp_jerseys_of as fineplay_temp_jerseys_of,
 )
 from .fineplay_models import parse_manifest as fineplay_parse_manifest
 from . import fineplay_scrimmage
@@ -15409,6 +15411,7 @@ def _build_clip_result_payload(
     on_clip: Callable[[str], None] | None = None,
     opponent_lineup: list[dict] | None = None,
     scrimmage_side: str | None = None,
+    hide_unknown_actors: bool = True,
 ) -> dict:
     """DB의 clip·action 으로 FinePlay 결과 페이로드를 조립한다.
 
@@ -15428,9 +15431,15 @@ def _build_clip_result_payload(
     (opponent_lineup 무시). 원래 클립 안 반대편 액션도 식별 필드(등번호 포함)를 뗀다 — 남기면
     서버가 '확인 필요' 매칭을 만들어 이중 집계로 이어진다. 최상위에 scrimmageSide 를 싣는다.
     주지 않으면(일반·사전 작업·대회) 출력은 이전과 같다.
+
+    모든 클립에 최상위 highlightTeam(OURS/OPPONENT, 팀 모르면 생략)을 싣는다 — 하이라이트만 건도.
+    hide_unknown_actors(기본 켬): 번호 모르는 행위자(FPC 임시 100번대 '팀원 N'·확인필요)는
+    번호·선수 없이 unknownRef 로 내보낸다(볼트 연결성/33 §1). 대회 인입은 다른 계약이라 끈다.
     """
     metadata = dict(job.job_metadata or {})
     fpa_match_id = (metadata.get("fpa_link") or {}).get("match_id")
+    # 임시 번호('팀원 N', memberFill) — 일반 잡은 lineup 을 안 넘기므로 잡 매니페스트 라인업에서도 모은다.
+    temp_jerseys = fineplay_temp_jerseys_of((metadata.get("manifest") or {}).get("lineup"), lineup)
     if scrimmage_side:
         # 반대편은 이 묶음에서 아무도 매칭하지 않는다 — 그 편 기록은 그 편 묶음에서만 센다.
         opponent_lineup = None
@@ -15471,6 +15480,10 @@ def _build_clip_result_payload(
                 entry["title"] = c.title
             # 골/장면 구분 — 하이라이트만 건도 앱이 골 클립을 가릴 수 있게 항상 실어 보낸다.
             entry["isGoal"] = bool(c.is_goal)
+            # 우리 팀 장면/상대 팀 장면 — 앱이 '상대 골' 제목을 가린다. 팀 모르면 생략.
+            highlight_team = fineplay_clip_highlight_team(c.team_side, our_side)
+            if highlight_team:
+                entry["highlightTeam"] = highlight_team
             if display_only:
                 entry["displayOnly"] = True
             payload_clips.append(entry)
@@ -15519,6 +15532,9 @@ def _build_clip_result_payload(
             # 표시용은 압박 분배로도 선수가 생기면 안 된다.
             lineup=None if display_only else lineup,
             opponent_lineup=opponent_lineup,
+            clip_key=c.id,
+            hide_unknown=hide_unknown_actors,
+            temp_jerseys=temp_jerseys,
         )
         video: dict = {}
         if c.horizontal_s3_key:
@@ -15552,6 +15568,9 @@ def _build_clip_result_payload(
             entry["involvedPlayers"] = involved
         # 골/장면 구분 — xFP 건에도 동일 필드로 실어, 앱이 경로에 상관없이 같은 키를 읽게 한다.
         entry["isGoal"] = bool(c.is_goal)
+        highlight_team = fineplay_clip_highlight_team(c.team_side, our_side)
+        if highlight_team:
+            entry["highlightTeam"] = highlight_team
         if display_only:
             fineplay_scrimmage.mark_display_only(entry)
         payload_clips.append(entry)
@@ -15923,6 +15942,8 @@ def _build_competition_payload(
             include_analysis=True,
             render_scene_motion_mp4=bool(metadata.get("include_scene_motion_mp4")),
             on_clip=on_clip,
+            # 대회 결과는 unknownRef 계약이 없다 — 지금처럼 보낸다.
+            hide_unknown_actors=False,
         )
         for clip in side_payload.get("clips") or []:
             key = str(clip.get("clipKey") or clip.get("fpcClipId") or "")

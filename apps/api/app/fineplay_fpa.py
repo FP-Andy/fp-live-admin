@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .fpa import press_movement_shares
+from .scene_motion import hide_unknown_players
 from .xfp_score import (
     BEFOULED_CODE,
     GK_CLAIM_CODE,
@@ -162,6 +163,11 @@ def _parse_scene_state(value: Any) -> dict[str, Any] | None:
     return state or None
 
 
+def _dot_side(dot: dict[str, Any]) -> str | None:
+    side = str(dot.get("teamSide") or dot.get("team_side") or "").strip().lower()
+    return side if side in ("home", "away") else None
+
+
 def _actor_needs_check(row: dict[str, Any]) -> bool:
     """이 행의 행위자 등번호가 '확인필요' 로 표시됐나.
 
@@ -169,9 +175,16 @@ def _actor_needs_check(row: dict[str, Any]) -> bool:
     달려 있으므로(SceneState 의 before/after 점 스냅샷) 행의 등번호와 같은 점을 찾아 읽는다.
     프런트 원본은 camelCase(needsCheck), dual_pitch 페이로드는 snake_case(needs_check) 라
     둘 다 본다.
+
+    번호를 아예 못 읽은 경우(12-07, 볼트 연결성/32 §4-2) — 행 번호가 비어 있으면 같은 팀의
+    **번호 없는** 확인필요 점이 장면에 있을 때 확인필요로 본다. 행과 점을 잇는 키가 번호뿐이라
+    이 경우는 장면 안 번호 없는 확인필요 점을 그 행의 행위자로 볼 수밖에 없다.
+    압박은 팀 단위로 번호 없이 찍히는 액션이라 제외한다.
+    점과 행의 팀 사이드가 둘 다 있으면 같은 팀일 때만 맞춘다(상대 9번 점의 표시가 우리 9번에 붙지 않게).
     """
     jersey = str(row.get("Player") or "").strip()
-    if not jersey:
+    side = str(row.get("Team") or "").strip().lower() or None
+    if not jersey and base_action_name(row.get("Action")) == "Press":
         return False
     state = _parse_scene_state(row.get("SceneState"))
     if not state:
@@ -180,11 +193,133 @@ def _actor_needs_check(row: dict[str, Any]) -> bool:
         for dot in state.get(key) or []:
             if not isinstance(dot, dict):
                 continue
-            if str(dot.get("number") or "").strip() != jersey:
+            if not (dot.get("needsCheck") or dot.get("needs_check")):
                 continue
-            if dot.get("needsCheck") or dot.get("needs_check"):
+            dot_side = _dot_side(dot)
+            if side and dot_side and dot_side != side:
+                continue
+            if str(dot.get("number") or "").strip() == jersey:
                 return True
     return False
+
+
+# ── 번호 모르는 선수 (볼트 연결성/32 D1·D3·D5, 전송 계약 연결성/33 §1) ──────────────
+# FPC 안 임시 번호 '팀원 N' = 100+N(fineplay_lineup_fill). 실제 등번호는 0~99(12-07 운영 실측)라
+# 100번대는 전부 임시로 본다. 라인업에 memberFill 로 표시된 번호도 임시다(번호가 밀려 199 를 넘을 때).
+TEMP_JERSEY_MIN = 100
+TEMP_JERSEY_MAX = 199
+# 번호 모르는 행위자 액션에서 떼는 필드 — FinePlay 로 번호·사람이 넘어가면 안 된다.
+UNKNOWN_ACTOR_DROP_KEYS = ("jersey", "playerId", "userId", "playerName")
+
+
+def temp_jerseys_of(*lineups: list[dict[str, Any]] | None) -> set[str]:
+    """라인업에서 '팀원 N'(memberFill) 등번호만 모은다."""
+    out: set[str] = set()
+    for lineup in lineups:
+        for entry in lineup or []:
+            if isinstance(entry, dict) and entry.get("memberFill"):
+                number = str(entry.get("jerseyNumber") or "").strip()
+                if number:
+                    out.add(number)
+    return out
+
+
+def is_temp_jersey(jersey: Any, temp_jerseys: set[str] | None = None) -> bool:
+    """FPC 안에서만 쓰는 임시 번호인가 — 100~199 또는 라인업 memberFill 번호."""
+    text = str(jersey or "").strip()
+    if not text:
+        return False
+    if temp_jerseys and text in temp_jerseys:
+        return True
+    return text.isdigit() and TEMP_JERSEY_MIN <= int(text) <= TEMP_JERSEY_MAX
+
+
+def _needs_check_numbers(state: dict[str, Any] | None, side: str | None) -> set[str]:
+    """장면에서 확인필요가 붙은 점의 번호(그 팀 것만, 사이드 모르면 전부)."""
+    out: set[str] = set()
+    for key in ("beforeDots", "afterDots", "before", "after"):
+        for dot in (state or {}).get(key) or []:
+            if not isinstance(dot, dict) or dot.get("ghost") is True:
+                continue
+            if not (dot.get("needsCheck") or dot.get("needs_check")):
+                continue
+            dot_side = _dot_side(dot)
+            if side and dot_side and dot_side != side:
+                continue
+            number = str(dot.get("number") or "").strip()
+            if number:
+                out.add(number)
+    return out
+
+
+def _unknown_actor_marks(
+    actions: list[dict[str, Any]],
+    *,
+    clip_key: str | None,
+    temp_jerseys: set[str] | None,
+) -> tuple[dict[int, dict[str, Any]], dict[int, str]]:
+    """번호 모르는 행위자·받는 사람 표시 — ({id(action): 행위자 표시}, {id(action): 받는 사람 ref}).
+
+    행위자 표시 = {"ref": "unknown:<clipKey>:<n>", "needsCheck": bool, "guess": "9"|None}.
+    같은 클립 안 같은 행위자(같은 100번대 번호 / 같은 팀의 같은 확인필요 번호)는 같은 n,
+    클립이 다르면 다른 사람이다(D2). n 은 seq 순서로 처음 나온 차례 — 첫 전송·재전송이 같은 값.
+    """
+    refs: dict[tuple[str, str, str], str] = {}
+    key_prefix = str(clip_key or "clip")
+
+    def ref_for(kind: str, side: str, number: str) -> str:
+        k = (kind, side, number)
+        if k not in refs:
+            refs[k] = f"unknown:{key_prefix}:{len(refs) + 1}"
+        return refs[k]
+
+    actor_marks: dict[int, dict[str, Any]] = {}
+    receiver_refs: dict[int, str] = {}
+    for a in sorted(actions, key=lambda x: float(x.get("seq") or 0)):
+        side = str(a.get("teamSide") or "").strip().lower()
+        jersey = str(a.get("jersey") or "").strip()
+        extra = a.get("extra") or {}
+        flagged = bool(a.get("needsCheck") or extra.get("needsCheck"))
+        temp = is_temp_jersey(jersey, temp_jerseys)
+        if temp or flagged:
+            guess = jersey if (flagged and not temp and jersey.isdigit() and int(jersey) < TEMP_JERSEY_MIN) else None
+            actor_marks[id(a)] = {
+                "ref": ref_for("temp" if temp else "check", side, jersey),
+                "needsCheck": flagged,
+                "guess": guess,
+            }
+        receiver = str(a.get("receiver") or extra.get("receiver") or "").strip()
+        if receiver:
+            if is_temp_jersey(receiver, temp_jerseys):
+                receiver_refs[id(a)] = ref_for("temp", side, receiver)
+            elif receiver in _needs_check_numbers(_parse_scene_state(extra.get("sceneState")), side or None):
+                receiver_refs[id(a)] = ref_for("check", side, receiver)
+    return actor_marks, receiver_refs
+
+
+def hide_unknown_scene_players(
+    payload_actions: list[dict[str, Any]] | None,
+    source_actions: list[dict[str, Any]] | None,
+    *,
+    temp_jerseys: set[str] | None = None,
+) -> None:
+    """전송 액션의 sceneData 에서 번호 모르는 점의 번호를 뺀다(제자리, sceneData 는 사본으로 교체).
+
+    source_actions 는 extra.sceneState 를 가진 상세 액션 — seq 로 짝짓는다. 첫 전송 경로는
+    sceneData 가 채점 뒤(attach_scene_motions)에 붙어서 여기를 따로 불러야 한다.
+    """
+    by_seq = {a.get("seq"): a for a in (source_actions or [])}
+
+    def unknown_number(number: str) -> bool:
+        return is_temp_jersey(number, temp_jerseys)
+
+    for pa in payload_actions or []:
+        data = pa.get("sceneData")
+        if not data:
+            continue
+        src = by_seq.get(pa.get("seq")) or {}
+        state = _parse_scene_state((src.get("extra") or {}).get("sceneState"))
+        pa["sceneData"] = hide_unknown_players(data, state, is_unknown_number=unknown_number)
 
 
 def _pick_primary(rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -603,6 +738,9 @@ def analysis_from_actions(
     primary_seq: int | None = None,
     lineup: list[dict[str, Any]] | None = None,
     opponent_lineup: list[dict[str, Any]] | None = None,
+    clip_key: str | None = None,
+    hide_unknown: bool = True,
+    temp_jerseys: set[str] | None = None,
 ) -> tuple[str | None, dict[str, Any], list[dict[str, Any]]]:
     """액션 목록 → (mainAction, teamView, involvedPlayers).
 
@@ -617,6 +755,12 @@ def analysis_from_actions(
     lineup 은 압박(S9) 점수 분배에만 쓴다 — 압박은 번호 없이 찍혀 액션 행에 행위자가
     없으므로, 프레임 이동량으로 가려낸 등번호를 라인업에서 playerId 로 바꿔야 한다.
     없으면 이미 involvedPlayers 에 있는 선수의 점수만 올린다(`_attach_press_shares`).
+
+    hide_unknown(기본 켬): 번호 모르는 행위자(100번대 임시 번호·확인필요)를 FinePlay 계약대로
+    내보낸다(볼트 연결성/33 §1) — 번호·선수 필드를 빼고 unknownRef 를 달며, 대표 선수·제목·
+    관여 번호·주요선수·장면 점 번호에도 남기지 않는다. 채점은 원래 번호로 끝낸 뒤에 뗀다.
+    대회 인입(competition-results)은 다른 계약이라 끈다. temp_jerseys 는 라인업 밖에서 받은
+    임시 번호(잡 매니페스트 memberFill) — lineup·opponent_lineup 의 memberFill 은 알아서 더한다.
     """
     if not actions:
         fallback = clip_team_fallback_view(clip_team, our_side, team_labels)
@@ -644,6 +788,12 @@ def analysis_from_actions(
         for a in actions
     ]
     shot_rows = [a for a in actions if str(a.get("action") or "") in _SHOT_ACTIONS]
+    temp_set = set(temp_jerseys or ()) | temp_jerseys_of(lineup, opponent_lineup)
+    if hide_unknown:
+        unknown_actor, unknown_receiver = _unknown_actor_marks(
+            actions, clip_key=clip_key, temp_jerseys=temp_set)
+    else:
+        unknown_actor, unknown_receiver = {}, {}
     for a, pa in zip(actions, payload_actions):
         # 그룹(FPA 태깅 장면) 정보 — DB 재전송 경로는 extra 에만 있으므로 승격.
         ex = a.get("extra") or {}
@@ -724,7 +874,8 @@ def analysis_from_actions(
     )
     if primary_code:
         team_view["mainActionCode"] = primary_code
-    jersey = str(primary.get("jersey") or "").strip()
+    # 대표 행위자가 번호 모르는 선수면 번호·이름을 싣지 않는다 — 제목도 번호 없이("패스 후 슈팅").
+    jersey = "" if id(primary) in unknown_actor else str(primary.get("jersey") or "").strip()
     if jersey:
         team_view["mainPlayerJersey"] = jersey
         if primary.get("playerName"):
@@ -743,6 +894,8 @@ def analysis_from_actions(
     # 관여 등번호 — 행위자(액션 찍힌 선수) 기준, 등장 순서 유지·중복 제거.
     involved_jerseys: list[str] = []
     for a in ordered:
+        if id(a) in unknown_actor:
+            continue
         j = str(a.get("jersey") or "").strip()
         if j and j not in involved_jerseys:
             involved_jerseys.append(j)
@@ -753,7 +906,8 @@ def analysis_from_actions(
     involved: list[dict[str, Any]] = []
     by_player: dict[str, list[dict[str, Any]]] = {}
     for a in actions:
-        if a.get("playerId"):
+        # 확인필요 추측 번호가 라인업 회원 번호와 같아도 그 회원에게 붙이지 않는다(D1).
+        if a.get("playerId") and id(a) not in unknown_actor:
             by_player.setdefault(str(a["playerId"]), []).append(a)
     for player_id, player_actions in by_player.items():
         best = min(player_actions, key=lambda a: _significance(str(a.get("action") or "")))
@@ -794,7 +948,30 @@ def analysis_from_actions(
         involved.append(player)
 
     _attach_press_shares(actions, payload_actions, involved, our_side=our_side, lineup=lineup,
-                         opponent_lineup=opponent_lineup)
+                         opponent_lineup=opponent_lineup,
+                         skip_temp=temp_set if hide_unknown else None)
+
+    if hide_unknown:
+        # 번호 모르는 행위자 — 채점·대표 선정이 끝난 뒤에 번호·선수 필드를 뗀다(채점이 번호를 쓴다).
+        for a, pa in zip(actions, payload_actions):
+            mark = unknown_actor.get(id(a))
+            if mark is not None:
+                for key in UNKNOWN_ACTOR_DROP_KEYS:
+                    pa.pop(key, None)
+                pa["unknownRef"] = mark["ref"]
+                if mark["needsCheck"]:
+                    pa["needsCheck"] = True
+                else:
+                    pa.pop("needsCheck", None)
+                if mark["guess"]:
+                    # 운영 참고용 — 백엔드가 저장만 하고 앱 응답엔 안 낸다(계약 33 §1).
+                    pa["guessJersey"] = mark["guess"]
+            receiver_ref = unknown_receiver.get(id(a))
+            if receiver_ref is not None:
+                pa.pop("receiver", None)
+                pa["receiverUnknownRef"] = receiver_ref
+        # 재전송 경로는 sceneData 가 이미 붙어 있다 — 장면 점 번호도 뺀다.
+        hide_unknown_scene_players(payload_actions, actions, temp_jerseys=temp_set)
 
     main_action = ACTION_LABELS_KO.get(primary_action) or (primary_action or None)
     return main_action, team_view, involved
@@ -808,6 +985,7 @@ def _attach_press_shares(
     our_side: str,
     lineup: list[dict[str, Any]] | None,
     opponent_lineup: list[dict[str, Any]] | None = None,
+    skip_temp: set[str] | None = None,
 ) -> None:
     """압박(S9) 점수를 프레임 이동량 비율로 압박자들에게 붙인다(제자리).
 
@@ -821,6 +999,9 @@ def _attach_press_shares(
 
     라인업이 없으면(상대 팀 클립·매칭 실패) playerId 를 만들 수 없어 새 선수는 못 넣는다.
     이미 있는 선수의 점수만 올린다 — 조용히 틀린 playerId 를 만드는 것보다 낫다.
+
+    skip_temp 를 주면(번호 모르는 선수 숨김) 임시 번호·확인필요 점은 압박자로 세지 않는다 —
+    추측 번호가 그 번호 회원에게 점수를 붙이면 안 된다(D1).
     """
     by_id = {str(p["playerId"]): p for p in involved}
     side = str(our_side or "").strip().lower()
@@ -842,6 +1023,12 @@ def _attach_press_shares(
         shares = press_movement_shares(state, actor_side or side)
         if not shares:
             continue
+        if skip_temp is not None:
+            flagged = _needs_check_numbers(state, actor_side or side or None)
+            shares = {
+                j: v for j, v in shares.items()
+                if not is_temp_jersey(j, skip_temp) and j not in flagged
+            }
         # 비율 자체는 페이로드에 싣지 않는다 — fineplay_plan._ACTION_ANALYSIS_KEYS 는
         # 무료(basic) 건에서 **떼어낼** 키 목록이라, 거기 없는 새 필드는 그대로 새어 나간다.
         # 분배 결과는 involvedPlayers.clipScore 로 이미 드러나고 그건 basic 에서 제거된다.
@@ -874,6 +1061,7 @@ def build_clip_analysis(
     lineup: list[dict[str, Any]],
     fpa_match_id: str,
     opponent_lineup: list[dict[str, Any]] | None = None,
+    clip_key: str | None = None,
 ) -> tuple[str | None, dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """씬 하나 → (mainAction, teamView, involvedPlayers, actionRows).
 
@@ -891,6 +1079,7 @@ def build_clip_analysis(
         lineup=lineup,
         opponent_lineup=opponent_lineup,
         scene_index=scene.index,
+        clip_key=clip_key,
     )
     return main_action, team_view, involved, action_rows
 
@@ -1081,6 +1270,19 @@ def clip_team_fallback_view(clip_team: str | None, our_side: str, team_labels: d
     }
 
 
+def clip_highlight_team(team_side: Any, our_side: Any) -> str | None:
+    """클립 최상위 highlightTeam — 클립 팀이 신청 팀 사이드면 "OURS", 반대면 "OPPONENT", 모르면 None.
+
+    하이라이트만·xFP 둘 다 싣는다(계약 연결성/33 §1). 앱이 xFP 없는 클립 제목을
+    'N번 클립 · 상대 골' 로 가르는 데 쓴다. teamView.highlightTeam 은 그대로 둔다.
+    """
+    side = str(team_side or "").strip().lower()
+    ours = str(our_side or "").strip().lower()
+    if side not in ("home", "away") or ours not in ("home", "away"):
+        return None
+    return "OURS" if side == ours else "OPPONENT"
+
+
 def enrich_result_payload(
     payload: dict[str, Any],
     saved_log: Any,
@@ -1134,6 +1336,7 @@ def enrich_result_payload(
             lineup=lineup,
             fpa_match_id=str(saved_log.match_id),
             opponent_lineup=opponent_lineup,
+            clip_key=clip_key,
         )
         if main_action and not clip.get("mainAction"):
             clip["mainAction"] = main_action
