@@ -5863,11 +5863,12 @@ def fill_fineplay_lineup_members(
     db: Session = Depends(get_db),
     user: User = Depends(_require_superuser),
 ):
-    """신청 팀 선발이 정원(11명)보다 적으면 모자란 만큼 '팀원 1, 팀원 2 …' 를 잡 라인업에 넣는다.
+    """신청 팀 선발 중 번호 없는 자리('정보 없는 선수')를 그 자리 그대로 '팀원 1, 팀원 2 …'(101, 102 …)로 바꾸고,
+    선발이 정원(11명)보다 적으면 모자란 만큼 더 넣는다.
 
-    신청·태깅 화면이 작업을 열 때 부른다. 이미 찼으면 아무것도 안 바꾼다(여러 번 불러도 한 번).
-    등번호는 그 팀이 안 쓰는 번호에서 고르고, 잡 매니페스트에 저장해 모든 클립·작업자에게 같게 보인다.
-    FinePlay 로 보낼 때는 playerId 가 없어 실제 회원에 붙지 않는다(등번호만 — 미매칭). fineplay_lineup_fill 참고.
+    신청·태깅 화면이 작업을 열 때 부른다. 이미 바꿨으면 아무것도 안 바꾼다(여러 번 불러도 한 번).
+    잡 매니페스트에 저장해 모든 클립·작업자에게 같게 보인다. fineplay_lineup_fill 참고.
+    starters 는 **번호 있는** 선발 수다.
     """
     job = db.get(HighlightJob, job_id)
     if not job or job.mode != "fineplay":
@@ -5880,11 +5881,11 @@ def fill_fineplay_lineup_members(
         return {"ok": True, "side": our_side, "added": [], "starters": 0, "target": 0}
     lineup = [e for e in (manifest.get("lineup") or []) if isinstance(e, dict)]
     formation = str(manifest.get("formation") or "").strip()
-    added = fineplay_lineup_fill.plan_member_fill(lineup, formation)
+    new_lineup, added = fineplay_lineup_fill.apply_member_fill(lineup, formation)
     target = fineplay_lineup_fill.starter_target(formation)
-    starters = sum(1 for e in lineup if fineplay_lineup_fill.is_starter(e))
+    starters = sum(1 for e in lineup if fineplay_lineup_fill.is_starter(e) and str(e.get("jerseyNumber") or "").strip())
     if added:
-        _store_job_lineup(db, job, our_side, lineup + added, use_manifest=True)
+        _store_job_lineup(db, job, our_side, new_lineup, use_manifest=True)
         _audit(
             db, "FINEPLAY_LINEUP_MEMBERS_FILLED", "highlight_job",
             actor=user, target_id=job.id,
@@ -5892,12 +5893,19 @@ def fill_fineplay_lineup_members(
                      "added": [{"jersey": e["jerseyNumber"], "name": e["name"]} for e in added]},
         )
         db.commit()
+    stored = new_lineup if added else lineup
     return {
         "ok": True,
         "side": our_side,
         "starters": starters,
         "target": target,
         "added": [{"jerseyNumber": e["jerseyNumber"], "name": e["name"]} for e in added],
+        # 지금 라인업의 '팀원' 전부 — 화면이 번호 규칙(101~)을 늘 보여 주는 데 쓴다(다시 열어도).
+        "members": [
+            {"jerseyNumber": str(e.get("jerseyNumber") or ""), "name": str(e.get("name") or ""),
+             "positionSlot": str(e.get("positionSlot") or "")}
+            for e in stored if e.get("memberFill")
+        ],
     }
 
 

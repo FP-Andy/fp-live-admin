@@ -24,8 +24,8 @@ class PlanMemberFillTest(unittest.TestCase):
         added = fill.plan_member_fill(lineup, "4-3-3")
         self.assertEqual(len(added), 8)  # 선발 3명 → 11명
         self.assertEqual([a["name"] for a in added][:3], ["팀원 1", "팀원 2", "팀원 3"])
-        # 1·2·4(선발)와 3(교체)은 쓰는 번호 — 5부터
-        self.assertEqual([a["jerseyNumber"] for a in added][:3], ["5", "6", "7"])
+        # 12-07 D5: 팀원 N 은 100+N — 진짜 번호(0~99)와 겹치지 않는다
+        self.assertEqual([a["jerseyNumber"] for a in added][:3], ["101", "102", "103"])
         self.assertTrue(all(not a["isSubstitute"] and a["manualAdded"] and a["memberFill"] for a in added))
         self.assertTrue(all("playerId" not in a for a in added))
 
@@ -48,6 +48,41 @@ class PlanMemberFillTest(unittest.TestCase):
         lineup = [_starter(1, "골키퍼"), {"jerseyNumber": "2", "name": "팀원 2", "memberFill": True}]
         added = fill.plan_member_fill(lineup, "4-3-3")
         self.assertEqual(added[0]["name"], "팀원 3")
+
+    def test_numberless_slots_become_members_in_place(self):
+        """앱이 빈자리를 '정보 없는 선수'(isUnknown, 번호 없음)로 채워 11명으로 보낸다 — 그 자리를 팀원으로."""
+        slots = ["gk"] + [f"player_{i}" for i in range(1, 11)]
+        lineup = [_starter(10, "본인", "77", "player_5")]
+        lineup += [{"playerId": None, "name": "정보 없는 선수", "jerseyNumber": None, "positionSlot": s,
+                    "isUnknown": True, "gridX": 1, "gridY": 2} for s in slots if s != "player_5"]
+        new, added = fill.apply_member_fill(lineup, "4-3-3")
+        self.assertEqual(len(new), 11)            # 자리 수 그대로 — 끝에 더 붙이지 않는다
+        self.assertEqual(len(added), 10)
+        self.assertEqual(new[0]["name"], "본인")
+        self.assertEqual(new[1]["name"], "팀원 1")
+        self.assertEqual(new[1]["jerseyNumber"], "101")
+        self.assertEqual(new[1]["positionSlot"], "gk")  # 자리 유지 → before 미리 배치
+        self.assertEqual(new[1]["gridX"], 1)
+        self.assertNotIn("isUnknown", new[1])
+        self.assertEqual(new[-1]["jerseyNumber"], "110")
+        # 두 번째 호출은 아무것도 안 바꾼다
+        again, added2 = fill.apply_member_fill(new, "4-3-3")
+        self.assertEqual(added2, [])
+        self.assertEqual(again, new)
+
+    def test_member_without_number_kept(self):
+        """회원인데 번호만 없는 선수는 누군지 아는 사람 — 팀원으로 바꾸지 않는다."""
+        lineup = [{"playerId": "55", "name": "회원", "jerseyNumber": None, "positionSlot": "gk"}]
+        new, added = fill.apply_member_fill(lineup, "4-3-3")
+        self.assertEqual(new[0]["name"], "회원")
+        self.assertEqual(len(added), 10)
+
+    def test_skips_real_numbers_at_or_above_100(self):
+        lineup = [_starter(101, "백일번", "9")]
+        added = fill.plan_member_fill(lineup, "4-3-3")
+        self.assertEqual(added[0]["name"], "팀원 1")
+        self.assertEqual(added[0]["jerseyNumber"], "102")
+        self.assertNotIn("101", [a["jerseyNumber"] for a in added])
 
     def test_starter_target_from_formation(self):
         self.assertEqual(fill.starter_target("4-2-3-1"), 11)

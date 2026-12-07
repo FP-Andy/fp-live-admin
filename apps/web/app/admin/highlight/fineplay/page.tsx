@@ -192,6 +192,8 @@ type FpJob = {
 type MemberFillResult = {
   starters: number; target: number;
   added: { jerseyNumber: string; name: string }[];
+  /** 지금 라인업의 '팀원' 전부(번호 101~). 다시 열어도 온다. */
+  members?: { jerseyNumber: string; name: string; positionSlot?: string }[];
 };
 
 const XFP_OPTION_TYPES = ['FREE_XFP_TOKEN', 'XFP_SINGLE', 'FULL_REPORT'];
@@ -2310,14 +2312,21 @@ export default function FineplayJobsPage() {
                   상대 유니폼 색 없음 · 영상에서 확인
                 </span>
               ) : null}
-              {memberFill && memberFill.jobId === selected.id && memberFill.added.length ? (
+              {memberFill && memberFill.jobId === selected.id && (memberFill.members?.length || memberFill.added.length) ? (
                 <span
-                  style={{ fontSize: 12, color: 'var(--muted, #999)' }}
-                  title="신청 라인업이 모자라 채운 선수입니다. 이 작업의 모든 클립에 같은 등번호로 보입니다. FinePlay 로 보내면 회원에 붙지 않고 등번호만 갑니다."
+                  style={{ fontSize: 12, color: '#b94b00', fontWeight: 600 }}
+                  title={'신청 라인업에서 번호를 모르는 선발 자리입니다(앱의 \'정보 없는 선수\'). 이 작업의 모든 클립에 같은 번호로 보입니다.\n'
+                    + '번호를 모르는 동안은 이 번호로 찍고(예: 103ss7), 영상에서 번호를 알아보면 그 번호로 찍으세요.\n'
+                    + (memberFill.members ?? memberFill.added).map((p) => `${p.jerseyNumber} ${p.name}`).join('\n')}
                 >
-                  선발 {memberFill.starters}명이라 {memberFill.added.length > 3
-                    ? `${memberFill.added[0].name}~${memberFill.added[memberFill.added.length - 1].name.replace(/^\D+/, '')}(등번호 ${memberFill.added.map((p) => p.jerseyNumber).join('·')})`
-                    : memberFill.added.map((p) => `${p.name}(${p.jerseyNumber}번)`).join(' · ')} 추가
+                  {(() => {
+                    const list = memberFill.members?.length ? memberFill.members : memberFill.added;
+                    const first = list[0];
+                    const last = list[list.length - 1];
+                    return list.length > 1
+                      ? `번호 모르는 선수 ${list.length}명 = ${first.name}~${last.name.replace(/^\D+/, '')} (${first.jerseyNumber}~${last.jerseyNumber}) · 번호를 알아보면 그 번호로`
+                      : `번호 모르는 선수 = ${first.name} (${first.jerseyNumber}) · 번호를 알아보면 그 번호로`;
+                  })()}
                 </span>
               ) : null}
               <strong style={{ fontSize: 14 }}>

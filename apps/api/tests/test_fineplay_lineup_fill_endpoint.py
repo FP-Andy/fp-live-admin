@@ -48,7 +48,8 @@ class FillEndpointTest(unittest.TestCase):
             res = main.fill_fineplay_lineup_members('j1', db=db, user=None)
         self.assertEqual(res['starters'], 2)
         self.assertEqual(len(res['added']), 9)
-        self.assertEqual(res['added'][0], {'jerseyNumber': '2', 'name': '팀원 1'})
+        self.assertEqual(res['added'][0], {'jerseyNumber': '101', 'name': '팀원 1'})
+        self.assertEqual(len(res['members']), 9)
         with self.sessions() as db:
             stored = db.get(HighlightJob, 'j1').job_metadata['manifest']['lineup']
             self.assertEqual(len(stored), 11)
@@ -60,6 +61,7 @@ class FillEndpointTest(unittest.TestCase):
         with self.sessions() as db:
             again = main.fill_fineplay_lineup_members('j1', db=db, user=None)
         self.assertEqual(again['added'], [])
+        self.assertEqual(len(again['members']), 9)  # 다시 열어도 번호 규칙을 보여 줄 수 있게
         with self.sessions() as db:
             self.assertEqual(len(db.get(HighlightJob, 'j1').job_metadata['manifest']['lineup']), 11)
             self.assertEqual(db.query(AuditLog).count(), 1)
