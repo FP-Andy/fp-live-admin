@@ -52,5 +52,32 @@ class PlacedPoseCameraTests(unittest.TestCase):
   self.assertEqual(pose['people'][0]['manualJoints'],{'8':[1,2]});self.assertIn('mesh1',mesh['assets'])
   self.assertEqual(audit['p1']['cameraSource'],'saved-map-and-image-footpoints')
 
+ def test_only_current_matching_review_can_supply_low_confidence_joint(self):
+  self.person['scores'][6]=.24
+  record={'jobId':'job1','reviewedPeople':{'p1':{'role':'player','keypoints':self.person['keypoints'],'visibility':[0]*6+[1]+[0]*10}}}
+  expected={'6':{'visibility':1,'source':'reviewed-2d-visibility'}}
+  self.assertEqual(pose_variant.reviewed_low_confidence_joints(self.person,record,'job1'),expected)
+  self.assertEqual(pose_variant.reviewed_low_confidence_joints(self.person,record,'old-job'),{})
+  bad={**record,'reviewedPeople':{'p1':{**record['reviewedPeople']['p1'],'keypoints':[[9,9]]*17}}}
+  self.assertEqual(pose_variant.reviewed_low_confidence_joints(self.person,bad,'job1'),{})
+  record['reviewedPeople']['p1']['visibility'][6]=0
+  self.assertEqual(pose_variant.reviewed_low_confidence_joints(self.person,record,'job1'),{})
+
+ def test_reviewed_occluded_joint_is_audited_without_changing_manual_edits(self):
+  self.pose['jobId']='job1';self.person['scores'][6]=.24
+  record={'jobId':'job1','reviewedPeople':{'p1':{'role':'player','keypoints':self.person['keypoints'],'visibility':[0]*6+[1]+[0]*10}}}
+  def fit(frame):
+   self.assertEqual(frame['people'][0]['manualJoints'],{'8':[1,2],'6':[1,2]})
+   return frame
+  def build(fitted,path,prefix):
+   person={**fitted['people'][0],'accepted':True,'meshKey':'mesh1'}
+   return {'people':[person]},{'assets':{'mesh1':{'geometry':'test'}}}
+  with patch.object(broadcast_pose,'current',return_value=record),patch.object(pose_variant,'placed_people_camera',return_value=([],self.camera,self.provenance)),patch.object(fit_pose,'fit',side_effect=fit),patch.object(video_pose_refit,'prepare',side_effect=lambda scene,fitted:fitted),patch.object(video_pose_refit,'build',side_effect=build):
+   pose,mesh,audit=pose_variant.lift_placed_people('case','review-2',self.scene,self.pose,{'assets':{}},'/tmp/test-only')
+  self.assertEqual(pose['people'][0]['manualJoints'],{'8':[1,2]})
+  self.assertEqual(audit['p1']['reviewedImageJoints']['6']['visibility'],1)
+  self.assertTrue(any('Occluded reviewed' in text for text in pose['limitations']))
+  self.assertEqual(self.person['manualJoints'],{'8':[1,2]})
+
 
 if __name__=='__main__':unittest.main()

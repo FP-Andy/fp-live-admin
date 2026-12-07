@@ -3,23 +3,28 @@
   "pairs": [
     {
       "from": "d942245b853793cd6b4042fbe51201da725201c96506f80c7f24ddbfb0bdb8de",
-      "to": "5002edbc5a7baa5aa1a2ee3f3c187bb1b3933ebcb309721a58473f8ebe2b52e8",
+      "to": "42e8fff6f21e24fe28a33e5718e961d3ce08b8a91b79acc61d01120dd72e939d",
       "basis": "Previously audited tracking compatibility plus camera estimation validation only; detection, tracking, classification, court and inference code unchanged."
     },
     {
       "from": "1d0b4ddb78291f264e3b54070de407659d765c44f14859d7d4bd14447ed054e6",
-      "to": "5002edbc5a7baa5aa1a2ee3f3c187bb1b3933ebcb309721a58473f8ebe2b52e8",
+      "to": "42e8fff6f21e24fe28a33e5718e961d3ce08b8a91b79acc61d01120dd72e939d",
       "basis": "Previously audited tracking compatibility plus camera estimation validation only; detection, tracking, classification, court and inference code unchanged."
     },
     {
       "from": "d5b9c515036bb7d7393fb53450486fbe31c11ab1f8df5d307c7984f62e64e297",
-      "to": "5002edbc5a7baa5aa1a2ee3f3c187bb1b3933ebcb309721a58473f8ebe2b52e8",
+      "to": "42e8fff6f21e24fe28a33e5718e961d3ce08b8a91b79acc61d01120dd72e939d",
       "basis": "Previously audited tracking compatibility plus camera estimation validation only; detection, tracking, classification, court and inference code unchanged."
     },
     {
       "from": "3a8d7d2e3dc8f13befdb1873b1c28287e2d75691086751db6c8663c96033f95e",
-      "to": "5002edbc5a7baa5aa1a2ee3f3c187bb1b3933ebcb309721a58473f8ebe2b52e8",
+      "to": "42e8fff6f21e24fe28a33e5718e961d3ce08b8a91b79acc61d01120dd72e939d",
       "basis": "Only pose error diagnostics changed; tracking, detection, classification and inference are unchanged."
+    },
+    {
+      "from": "5002edbc5a7baa5aa1a2ee3f3c187bb1b3933ebcb309721a58473f8ebe2b52e8",
+      "to": "42e8fff6f21e24fe28a33e5718e961d3ce08b8a91b79acc61d01120dd72e939d",
+      "basis": "Only reviewed 2D joint consumption for spatial pose fitting changed; tracking, detection, classification and inference are unchanged."
     }
   ]
 }
