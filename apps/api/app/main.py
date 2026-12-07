@@ -14562,6 +14562,25 @@ def _clip_job_context(db: Session, clip: HighlightClip) -> tuple[HighlightJob | 
     return job, our_side, labels, lineup
 
 
+def _clip_team_routes(job: HighlightJob | None) -> bool:
+    """클립 팀(홈/어웨이)이 클립을 받는 팀을 가르는 잡인가.
+
+    사전 작업(사이드별로 나눠 보냄)·자체전(A·B 묶음)·대회는 그렇다 — 틀리면 반대 팀에게 간다.
+    일반 신청은 클립이 전부 신청한 팀에게 가고, 클립 팀은 앱에서 우리 팀 장면/상대 팀 장면만
+    가른다(최상위 highlightTeam). 어느 쪽인지 모르는 잡(수동 작업 등)은 True — 예전 경고를 유지한다.
+    """
+    if job is None:
+        return True
+    metadata = dict(job.job_metadata or {})
+    if metadata.get("standalone"):
+        return True
+    if fineplay_scrimmage.bundle_sides(metadata) is not None:
+        return True
+    if (metadata.get("manifest") or {}).get("competition"):
+        return True
+    return not (job.mode == "fineplay" and metadata.get("analysis_request_id"))
+
+
 @app.get("/api/highlight/clip-results/matches")
 def clip_result_matches(
     include_archived: bool = False,
@@ -14626,6 +14645,8 @@ def clip_result_matches(
             "callback_status": metadata.get("callback_status"),
             # 자체전이면 A팀·B팀 묶음별 전송 상태·클립 수(ADR-X-0010). 아니면 None.
             "scrimmage": scrimmage,
+            # 클립 팀 변경 확인 문구용 — 클립 팀이 받는 팀을 가르는 잡인가(_clip_team_routes).
+            "clip_team_routes": _clip_team_routes(job),
             # 대회 인입은 뒤에서 도는 작업이라, 화면이 이 값을 보고 끝난 것을 안다.
             "competition_callback_status": metadata.get("competition_callback_status"),
             # 어디까지 갔는지. 서버에 남는 값이라 탭을 옮겼다 와도 그대로 보인다.
@@ -14868,6 +14889,8 @@ def clip_result_detail(
         "team_side": clip.team_side,
         "our_side": our_side,
         "team_labels": labels,
+        # 클립 팀 변경 확인 문구용 — 클립 팀이 받는 팀을 가르는 잡인가(_clip_team_routes).
+        "clip_team_routes": _clip_team_routes(job),
         # 태깅(클립 귀속 dual)의 등번호 검증용 — 사이드별 신청 라인업.
         "lineup_sides": _fineplay_lineup_sides(job),
         # dual 태깅 원본 — 팝업이 이걸 받아 찍었던 장면을 그대로 되살린다.
@@ -15058,8 +15081,12 @@ def clip_result_set_team(
 ):
     """클립의 홈/어웨이 귀속을 고친다 (관리자 전용).
 
-    태깅 시점에 잘못 고른 팀을 나중에 바로잡기 위한 것이다. 이 값이 전송 대상 팀을
-    가르므로(사전 작업은 사이드별로 나눠 보낸다) 틀리면 클립이 반대 팀에게 간다.
+    태깅 시점에 잘못 고른 팀을 나중에 바로잡기 위한 것이다. 이 값이 하는 일은 잡에 따라 다르다
+    (_clip_team_routes):
+    - 일반 신청: 클립은 전부 신청한 팀에게 간다. 이 값은 앱에서 그 클립을 우리 팀 장면으로 볼지
+      상대 팀 장면으로 볼지만 정한다(최상위 highlightTeam·teamView.highlightTeam).
+    - 사전 작업·자체전·대회: 전송 대상 팀을 가른다(사전 작업은 사이드별, 자체전은 A·B 묶음으로
+      나눠 보낸다) — 틀리면 클립이 반대 팀에게 간다.
 
     클립 행과 잡 메타데이터 양쪽을 함께 고친다 — 메타데이터를 두면 클립을 다시 만들 때
     옛 값으로 되돌아간다.
