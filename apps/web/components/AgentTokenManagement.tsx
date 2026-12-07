@@ -95,7 +95,9 @@ export default function AgentTokenManagement() {
       </div>
       {t.state === 'active' && <button type="button" className="btn-danger" disabled={busy} onClick={() => revoke(t)}>폐기</button>}
     </div>)}
-    <h4 style={{ marginTop: 16 }}>최근 에이전트 수정</h4>
+    {/* 수정 이력은 길어져 토큰 관리를 밀어낸다 — 기본 접힘, 열면 전부(12-04 승준). 시스템 화면의 다른 접기와 같은 모양. */}
+    <details className="console-disclosure" style={{ marginTop: 16 }}>
+    <summary>최근 에이전트 수정{changes.length ? ` ${changes.length}건` : ''}</summary>
     {!changes.length ? <p className="muted">아직 없습니다.</p> : changes.map((c) => <div key={c.change_id} className="log-row">
       <div className="grid" style={{ gap: 4 }}>
         <strong>{c.actor_name} · {c.summary}</strong>
@@ -105,5 +107,6 @@ export default function AgentTokenManagement() {
       <div className="muted">{when(c.applied_at)}{c.status === 'reverted' ? ` · 되돌림 ${when(c.reverted_at)}${c.reverted_by ? ` (${c.reverted_by})` : ''}` : ''}
         {c.status === 'applied' && <button type="button" className="btn-secondary" style={{ marginLeft: 8 }} disabled={busy} onClick={() => revertChange(c)}>되돌리기</button>}</div>
     </div>)}
+    </details>
   </section>;
 }
