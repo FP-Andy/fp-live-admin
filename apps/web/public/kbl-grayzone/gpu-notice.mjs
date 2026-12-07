@@ -60,7 +60,9 @@ async function call(path, body) {
 
 /**
  * @param {{surface:'console'|'courtside', render?:(view:any)=>void, shouldShow?:()=>boolean, getPath?:()=>string}} options
- * render(view): view = null(닫기) 또는 {kind, text, stopInSeconds, keep(), dismiss()}
+ * render(view): view = null(닫기) 또는 {kind, text, stopInSeconds, keep(), dismiss(), close()}
+ * close(): 창 오른쪽 위 X — 이번 끄기 주기(예고→끄는 중→꺼짐) 동안 창을 다시 띄우지 않는다.
+ *   GPU 를 끄는 건 막지 않는다(그건 [계속 사용]). GPU 가 다시 켜지면(on·starting) 풀린다. (12-07 승준)
  */
 export function startGpuNotice(options) {
   const surface = options.surface;
@@ -74,6 +76,8 @@ export function startGpuNotice(options) {
   let seenWarningOrStopping = false;
   let dismissedStopAt = null;
   let shownStoppedFor = null;
+  // X 로 닫은 사람 — 이번 끄기 주기 동안 예고·끄는 중·꺼짐 창을 다시 띄우지 않는다(10초마다 다시 그려도).
+  let quietCycle = false;
   let timers = [];
   let stopped = false;
   let pollTimer = null;
@@ -113,15 +117,23 @@ export function startGpuNotice(options) {
     try { window.parent !== window && window.parent.__fpcGpuNotice?.refresh(); } catch { /* 다른 출처 */ }
   }
 
+  function close() {
+    quietCycle = true;
+    seenWarningOrStopping = false;
+    render(null);
+  }
+
   function draw() {
     if (stopped) return;
     if (!status || !status.enabled || !shouldShow()) { render(null); return; }
     const phase = status.phase;
+    if (phase === 'on' || phase === 'starting') quietCycle = false;
+    if (quietCycle && (phase === 'warning' || phase === 'stopping' || phase === 'off')) { render(null); return; }
     if (phase === 'warning') {
       seenWarningOrStopping = true;
       const left = Math.max(0, (status.stopInSeconds ?? 0) - (Date.now() - statusAt) / 1000);
       render({ kind: 'warning', stopInSeconds: left,
-        text: GPU_NOTICE_TEXT.warning(status.idleMinutes ?? 30, formatClock(left)), keep, dismiss: null });
+        text: GPU_NOTICE_TEXT.warning(status.idleMinutes ?? 30, formatClock(left)), keep, dismiss: null, close });
       return;
     }
     if (phase === 'stopping') {
@@ -129,13 +141,13 @@ export function startGpuNotice(options) {
       if (dismissedStopAt === status.stoppedAt) { render(null); return; }
       render({ kind: 'stopping', text: status.startAfterStop ? GPU_NOTICE_TEXT.stoppingThenStart : GPU_NOTICE_TEXT.stopping,
         keep: null, progress: phaseProgress(status, statusAt),
-        dismiss: () => { dismissedStopAt = status.stoppedAt; render(null); } });
+        dismiss: () => { dismissedStopAt = status.stoppedAt; render(null); }, close });
       return;
     }
     if (phase === 'off' && seenWarningOrStopping && shownStoppedFor !== status.stoppedAt) {
       // 화면을 보고 있던 사람에게만 1회.
       render({ kind: 'stopped', text: GPU_NOTICE_TEXT.stopped, keep: null,
-        dismiss: () => { shownStoppedFor = status.stoppedAt; seenWarningOrStopping = false; render(null); } });
+        dismiss: () => { shownStoppedFor = status.stoppedAt; seenWarningOrStopping = false; render(null); }, close });
       return;
     }
     if (phase === 'starting') {
@@ -193,13 +205,17 @@ function domRenderer() {
       }
       box = document.createElement('div');
       box.className = 'gpu-notice-backdrop';
-      box.innerHTML = '<div class="gpu-notice" role="alertdialog" aria-modal="true" aria-labelledby="gpuNoticeTitle">'
+      box.innerHTML = '<div class="gpu-notice" role="status" aria-live="polite" aria-labelledby="gpuNoticeTitle">'
+        + '<button type="button" class="gpu-notice-close" aria-label="닫기" title="닫기 — GPU 는 예정대로 꺼집니다">×</button>'
         + '<strong id="gpuNoticeTitle">GPU 안내</strong><p></p>'
         + '<div class="gpu-notice-progress" hidden><div class="gpu-notice-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><span></span></div><small></small></div>'
         + '<div class="gpu-notice-actions"></div></div>';
       document.body.append(box);
     }
     box.dataset.kind = view.kind;
+    const closeButton = box.querySelector('.gpu-notice-close');
+    closeButton.hidden = !view.close;
+    closeButton.onclick = () => view.close?.();
     box.querySelector('strong').textContent = NOTICE_TITLES[view.kind] || 'GPU 안내';
     box.querySelector('p').textContent = view.text;
     const progress = box.querySelector('.gpu-notice-progress');
