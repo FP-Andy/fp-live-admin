@@ -15,6 +15,13 @@ export type LabAxis = LabDefinition & {
   directWeightReasons?: Record<string, { reason: string; condition?: string }>;
 };
 export type LabRole = LabDefinition & { position: string; weights: Record<string, number>; lineupPositions: string[] };
+export const AXIS_CONDITION_RANGES = ['startX', 'endX', 'interventionX', 'distanceM', 'pcDelta', 'epvDelta', 'xg'] as const;
+export const AXIS_CONDITION_OUTCOMES = ['success', 'failure', 'goal', 'on_target', 'off_target', 'blocked'] as const;
+export type AxisConditionRange = typeof AXIS_CONDITION_RANGES[number];
+export type AxisConditionOutcome = typeof AXIS_CONDITION_OUTCOMES[number];
+export type AxisCondition = Partial<Record<AxisConditionRange, [number | null, number | null]>> & {
+  enabled?: boolean; outcome?: AxisConditionOutcome; requireReceiver?: boolean; requireRetention?: boolean;
+};
 export type LabCatalog = {
   version: string;
   actionVersion?: string;
@@ -28,6 +35,8 @@ export type LabCatalog = {
   actionDistribution?: { sigma: number; halfWidth: number };
   axisCoverageRules?: Record<string, { code?: string; label: string; weight: number; reason?: string }[]>;
   midfieldOutcomeAxes?: LabAxis[];
+  verifiedCoverageAxes?: LabAxis[];
+  axisConditionRanges?: Partial<Record<AxisConditionRange, { name: string; min: number; max: number }>>;
 };
 
 export type EventDraft = {
@@ -38,9 +47,11 @@ export type RoleDraft = Pick<LabRole, 'name' | 'description'>;
 export type LabChanges = {
   axisCoveragePilot?: boolean;
   midfieldOutcomeEvidence?: boolean;
+  verifiedCoverageEvidence?: boolean;
   eventDefinitions?: Record<string, EventDraft | null>;
   actionMeans?: Record<string, number>;
   axisWeights?: Record<string, Record<string, number>>;
+  axisConditions?: Record<string, Record<string, AxisCondition>>;
   roleWeights?: Record<string, Record<string, number>>;
   roleDefinitions?: Record<string, RoleDraft>;
 };
@@ -184,6 +195,7 @@ export type LabVariant = {
   axisEvidenceVersion?: 'legacy' | 'event-local-v1';
   axisCoveragePilot?: boolean;
   midfieldOutcomeEvidence?: boolean;
+  verifiedCoverageEvidence?: boolean;
   evidenceCoverage?: {
     byPosition: Record<string, LabEvidenceGroup>;
     byEventType: Record<string, LabEvidenceGroup>;
@@ -223,6 +235,41 @@ function weightMaps(value: unknown): Record<string, Record<string, number>> {
   return isRecord(value) ? Object.fromEntries(
     Object.entries(value).filter(([, weights]) => isRecord(weights)).map(([id, weights]) => [id, numbers(weights)]),
   ) : {};
+}
+
+function axisCondition(value: unknown): AxisCondition {
+  if (!isRecord(value)) return {};
+  const rule: AxisCondition = {};
+  if (value.enabled === false) rule.enabled = false;
+  if (value.requireReceiver === true) rule.requireReceiver = true;
+  if (value.requireRetention === true) rule.requireRetention = true;
+  const outcome = AXIS_CONDITION_OUTCOMES.find(name => name === value.outcome);
+  if (outcome) rule.outcome = outcome;
+  for (const key of AXIS_CONDITION_RANGES) {
+    const bounds = value[key];
+    if (!Array.isArray(bounds) || bounds.length !== 2) continue;
+    const [min, max] = bounds;
+    if ((min === null || typeof min === 'number' && Number.isFinite(min)) &&
+        (max === null || typeof max === 'number' && Number.isFinite(max)) && (min !== null || max !== null)) {
+      rule[key] = [min, max];
+    }
+  }
+  return rule;
+}
+
+function axisConditionMaps(value: unknown): NonNullable<LabChanges['axisConditions']> {
+  const result: NonNullable<LabChanges['axisConditions']> = {};
+  if (!isRecord(value)) return result;
+  for (const [axis, map] of Object.entries(value)) {
+    if (!/^(?:FW|MF|DF|GK)[1-6]$/.test(axis) || !isRecord(map)) continue;
+    const rules = Object.fromEntries(Object.entries(map).flatMap(([action, values]) => {
+      if (!/^[A-Z0-9][A-Z0-9_-]*$/.test(action)) return [];
+      const rule = axisCondition(values);
+      return Object.keys(rule).length ? [[action, rule]] : [];
+    }));
+    if (Object.keys(rules).length) result[axis] = rules;
+  }
+  return result;
 }
 
 function eventDrafts(input: unknown): NonNullable<LabChanges['eventDefinitions']> {
@@ -267,12 +314,15 @@ export function readDraft(raw: string | null): LabDraft | null {
     const roleWeights = weightMaps(value.changes.roleWeights);
     const roleDefinitions = roleDrafts(value.changes.roleDefinitions);
     const eventDefinitions = eventDrafts(value.changes.eventDefinitions);
+    const axisConditions = axisConditionMaps(value.changes.axisConditions);
     const scope = value.scope === 'all' || value.scope === 'selected' ? value.scope : undefined;
     return { requestIds, ...(scope ? { scope } : {}), changes: {
       ...(value.changes.axisCoveragePilot === true ? { axisCoveragePilot: true } : {}),
       ...(value.changes.midfieldOutcomeEvidence === true ? { midfieldOutcomeEvidence: true } : {}),
+      ...(value.changes.verifiedCoverageEvidence === true ? { verifiedCoverageEvidence: true } : {}),
       actionMeans: numbers(value.changes.actionMeans),
       axisWeights: weightMaps(value.changes.axisWeights),
+      ...(Object.keys(axisConditions).length ? { axisConditions } : {}),
       ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
       ...(Object.keys(roleDefinitions).length ? { roleDefinitions } : {}),
       ...(Object.keys(eventDefinitions).length ? { eventDefinitions } : {}),
@@ -283,16 +333,26 @@ export function readDraft(raw: string | null): LabDraft | null {
 }
 
 export function effectiveLabAxes(catalog: LabCatalog, changes: LabChanges): LabAxis[] {
-  if (!changes.midfieldOutcomeEvidence || !catalog.midfieldOutcomeAxes?.length) return catalog.axes;
-  const experimental = new Map(catalog.midfieldOutcomeAxes.map(axis => [axis.id, axis]));
+  const enabled = [
+    ...(changes.midfieldOutcomeEvidence ? catalog.midfieldOutcomeAxes ?? [] : []),
+    ...(changes.verifiedCoverageEvidence ? catalog.verifiedCoverageAxes ?? [] : []),
+  ];
+  if (!enabled.length) return catalog.axes;
+  const experimental = new Map(enabled.map(axis => [axis.id, axis]));
   return catalog.axes.map(axis => experimental.get(axis.id) ?? axis);
 }
 
 export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabChanges {
   const actions = new Set(catalog.actions.map(({ id }) => id));
   const axes = new Map(effectiveLabAxes(catalog, changes).map(axis => [axis.id, axis]));
-  const inactiveOutcomeAxes = new Map((changes.midfieldOutcomeEvidence ? [] : catalog.midfieldOutcomeAxes ?? [])
-    .map(axis => [axis.id, axis.positionEvidence ?? {}]));
+  const inactiveExperimentalAxes = [
+    ...(changes.midfieldOutcomeEvidence ? [] : catalog.midfieldOutcomeAxes ?? []),
+    ...(changes.verifiedCoverageEvidence ? [] : catalog.verifiedCoverageAxes ?? []),
+  ];
+  const inactivePositionCodes = new Map(inactiveExperimentalAxes.map(axis => [axis.id,
+    new Set(Object.keys(axis.positionEvidence ?? {}).filter(code =>
+      !Object.prototype.hasOwnProperty.call(axes.get(axis.id)?.positionEvidence ?? {}, code))),
+  ]));
   const roles = new Map(catalog.roles.map(role => [role.id, role]));
   const knownEvents = new Set(catalog.events.map(event => event.id));
   const eventDefinitions = Object.fromEntries(Object.entries(eventDrafts(changes.eventDefinitions)).filter(
@@ -300,14 +360,26 @@ export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabC
   ));
   const actionMeans = Object.fromEntries(Object.entries(changes.actionMeans ?? {}).filter(([id]) => actions.has(id)));
   const axisWeights = Object.fromEntries(Object.entries(changes.axisWeights ?? {}).filter(([id, weights]) =>
-    axes.has(id) && !Object.keys(weights).some(code =>
-      Object.prototype.hasOwnProperty.call(inactiveOutcomeAxes.get(id) ?? {}, code)),
+    axes.has(id) && !Object.keys(weights).some(code => inactivePositionCodes.get(id)?.has(code)),
   ).map(
     ([id, weights]) => [id, Object.fromEntries(Object.entries(weights).filter(
       ([action]) => actions.has(action) || Object.prototype.hasOwnProperty.call(axes.get(id)!.weights, action) ||
         Object.prototype.hasOwnProperty.call(axes.get(id)!.positionEvidence ?? {}, action),
     ))],
   ));
+  const axisConditions: NonNullable<LabChanges['axisConditions']> = {};
+  if (catalog.axisConditionRanges) {
+    for (const [id, rules] of Object.entries(axisConditionMaps(changes.axisConditions))) {
+      const weights = axisWeights[id] ?? axes.get(id)?.weights;
+      if (!weights) continue;
+      const active = Object.fromEntries(Object.entries(rules).flatMap(([action, rule]) => {
+        if (!(weights[action] > 0)) return [];
+        for (const key of AXIS_CONDITION_RANGES) if (!catalog.axisConditionRanges?.[key]) delete rule[key];
+        return Object.keys(rule).length ? [[action, rule]] : [];
+      }));
+      if (Object.keys(active).length) axisConditions[id] = active;
+    }
+  }
   const roleWeights = Object.fromEntries(Object.entries(changes.roleWeights ?? {}).filter(([id]) => roles.has(id)).map(
     ([id, weights]) => [id, Object.fromEntries(Object.entries(weights).filter(
       ([axis]) => Object.prototype.hasOwnProperty.call(roles.get(id)!.weights, axis),
@@ -317,8 +389,10 @@ export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabC
   return {
     ...(changes.axisCoveragePilot && catalog.axisCoverageRules ? { axisCoveragePilot: true } : {}),
     ...(changes.midfieldOutcomeEvidence && catalog.midfieldOutcomeAxes?.length ? { midfieldOutcomeEvidence: true } : {}),
+    ...(changes.verifiedCoverageEvidence && catalog.verifiedCoverageAxes?.length ? { verifiedCoverageEvidence: true } : {}),
     ...(Object.keys(actionMeans).length ? { actionMeans } : {}),
     ...(Object.keys(axisWeights).length ? { axisWeights } : {}),
+    ...(Object.keys(axisConditions).length ? { axisConditions } : {}),
     ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
     ...(Object.keys(roleDefinitions).length ? { roleDefinitions } : {}),
     ...(Object.keys(eventDefinitions).length ? { eventDefinitions } : {}),
@@ -347,6 +421,25 @@ export function validateChanges(changes: LabChanges, catalog: LabCatalog): strin
     }
     if (!catalog.actions.some(action => (weights[action.id] ?? 0) > 0)) {
       return `${axisName}에 양의 가중치를 가진 액션이 하나 이상 필요합니다.`;
+    }
+  }
+  for (const [id, rules] of Object.entries(changes.axisConditions ?? {})) {
+    const axis = axes.get(id);
+    if (!axis || !catalog.axisConditionRanges) return '편집할 축의 장면 조건을 찾을 수 없습니다.';
+    const weights = changes.axisWeights?.[id] ?? axis.weights;
+    for (const [action, rule] of Object.entries(rules)) {
+      if (!(weights[action] > 0)) return `${axis.name}에서 양의 가중치가 있는 액션에만 장면 조건을 설정하세요.`;
+      for (const key of AXIS_CONDITION_RANGES) {
+        const bounds = rule[key];
+        if (!bounds) continue;
+        const field = catalog.axisConditionRanges[key];
+        const [low, high] = bounds;
+        if (!field || low === null && high === null ||
+            bounds.some(value => value !== null && (!Number.isFinite(value) || value < field.min || value > field.max)) ||
+            low !== null && high !== null && low > high) {
+          return `${axis.name} ${action}의 ${field?.name ?? key} 범위를 확인하세요.`;
+        }
+      }
     }
   }
   for (const [id, weights] of Object.entries(changes.roleWeights ?? {})) {

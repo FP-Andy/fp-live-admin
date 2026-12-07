@@ -46,6 +46,8 @@ tool_timeout_sec = 125
 
 `changes`에는 액션 목표 평균, 축·역할 가중치, 이벤트·역할 정의, 보조 근거 실험 설정을 담는다. 예를 들어 `{"actionMeans":{"P-PASS":73}}`은 `P-PASS`만 변경한다. 축·역할 가중치와 이벤트·역할 정의는 해당 ID의 설정 단위로 교체한다. 기존 저장본의 일부 설정을 기본값으로 복귀시킬 때는 `resetOverrides`에 설정 그룹과 ID 목록을 지정한다.
 
+직접 반영 항목의 장면 조건은 `changes.axisConditions`에서 수정한다. 예를 들어 `{"axisConditions":{"DF5":{"P-PASS":{"startX":[null,52.5],"epvDelta":[0.01,null]}}}}`는 DF5의 전진 패스 중 출발점과 EPV 범위를 모두 충족한 장면을 고른다. 전후 PC, 거리, 도착·개입 위치, 슈팅 위치 xG, 이벤트 결과, 수신과 소유도 설정할 수 있다. 수치 범위는 양 끝을 포함하며 `axisConditionRanges`로 허용 범위를 조회한다. 현재 버전의 해당 축 조건 전체를 교체하므로 다른 항목 조건을 유지하려면 함께 전송한다. 축 조건을 모두 해제하려면 `resetOverrides: {"axisConditions":["DF5"]}`를 사용한다. DF5의 전 구역 빌드업은 `verifiedCoverageEvidence` 옵션에서 사용한다.
+
 MF2·MF3·MF5의 이벤트 결과 근거를 실험할 때는 `changes: {"midfieldOutcomeEvidence":true}`를 사용한다. 이 축들의 별도 가중치가 들어 있는 저장본을 기준으로 새 기본 가중치까지 비교하려면 `resetOverrides: {"axisWeights":["MF2","MF3","MF5"]}`를 함께 보낸다. 원래 저장본은 계속 열 수 있다.
 
 브리지는 `node --test scripts/xfp-lab-mcp.test.mjs`로 테스트할 수 있다.

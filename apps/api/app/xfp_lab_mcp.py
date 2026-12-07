@@ -27,7 +27,7 @@ router = APIRouter()
 MCP_PATH = "/api/mcp/xfp-lab"
 MAX_BODY_BYTES = 512 * 1024
 Id = Annotated[int, Field(strict=True, ge=1, le=999999999999999)]
-MapSetting = Literal["actionMeans", "axisWeights", "roleWeights", "roleDefinitions", "eventDefinitions"]
+MapSetting = Literal["actionMeans", "axisWeights", "axisConditions", "roleWeights", "roleDefinitions", "eventDefinitions"]
 
 
 class ToolInput(BaseModel):
@@ -46,11 +46,13 @@ class ContextInput(ToolInput):
 class DraftPatch(ToolInput):
     actionMeans: dict[str, Any] = Field(default_factory=dict)
     axisWeights: dict[str, Any] = Field(default_factory=dict)
+    axisConditions: dict[str, Any] = Field(default_factory=dict)
     roleWeights: dict[str, Any] = Field(default_factory=dict)
     roleDefinitions: dict[str, Any] = Field(default_factory=dict)
     eventDefinitions: dict[str, Any] = Field(default_factory=dict)
     axisCoveragePilot: bool = Field(default=False, strict=True)
     midfieldOutcomeEvidence: bool = Field(default=False, strict=True)
+    verifiedCoverageEvidence: bool = Field(default=False, strict=True)
 
 
 class PreviewInput(ToolInput):
@@ -91,8 +93,11 @@ TOOLS = [
           "기존 개선본(baseVersionId)과 변경 후보를 한 실경기 스냅샷으로 비교합니다. "
           "대상은 requestIds 1~25개 또는 scope=all이며, 생략하면 저장본의 경기 범위를 사용합니다. "
           "changes는 설정 그룹별 ID를 수정합니다. 축·역할 가중치는 해당 ID의 전체 맵을 보냅니다. "
+          "axisConditions는 축 ID → 직접 근거 코드 → 조건이며, 해당 축의 조건 맵 전체를 보냅니다. "
+          "좌표·거리·PC·EPV·xG는 [최소, 최대]이고 한쪽은 null로 둘 수 있습니다. "
           "resetOverrides에는 기본값으로 돌릴 설정 그룹별 ID 배열을 보냅니다. "
           "midfieldOutcomeEvidence는 미드필더 소유·탈압박·볼 탈취에 이벤트 결과 근거를 사용합니다. "
+          "verifiedCoverageEvidence는 위치·수신·실제 수비 개입이 확인된 축 근거를 추가합니다. "
           "actionIds 또는 axisIds로 변화가 없는 항목도 전후 요약에 포함할 수 있습니다. "
           "이 도구는 운영 점수나 저장본을 수정하지 않으며, 저장에 쓸 previewId를 반환합니다.", PreviewInput, writes=True),
     _tool("save_xfp_lab_draft", "검증한 변경을 새 FPC 개선본으로 저장",
@@ -113,7 +118,7 @@ def _apply_patch(base, changes, resets):
     for group, ids in resets.items():
         merged[group] = {key: value for key, value in merged.get(group, {}).items() if key not in ids}
     for group, value in changes.items():
-        if group in {"axisCoveragePilot", "midfieldOutcomeEvidence"}:
+        if group in {"axisCoveragePilot", "midfieldOutcomeEvidence", "verifiedCoverageEvidence"}:
             merged[group] = value
         else:
             merged[group] = merged.get(group, {}) | value
@@ -124,7 +129,7 @@ def _setting_diff(before, after):
     diff = {}
     for group in sorted(before.keys() | after.keys()):
         left, right = before.get(group), after.get(group)
-        if group in {"axisCoveragePilot", "midfieldOutcomeEvidence"}:
+        if group in {"axisCoveragePilot", "midfieldOutcomeEvidence", "verifiedCoverageEvidence"}:
             if bool(left) != bool(right):
                 diff[group] = {"before": bool(left), "after": bool(right)}
             continue
@@ -221,7 +226,8 @@ def _preview(body, db, user, fetcher, context_fetcher):
         "scoredEvents": {"before": original["scoredEventCount"], "after": candidate["scoredEventCount"]},
         "actions": _distributions(original, candidate, "actions", set(body.actionIds) | diff.get("actionMeans", {}).keys(),
                                   _compact_distribution),
-        "axes": _distributions(original, candidate, "axes", set(body.axisIds) | diff.get("axisWeights", {}).keys(),
+        "axes": _distributions(original, candidate, "axes", set(body.axisIds) | diff.get("axisWeights", {}).keys()
+                               | diff.get("axisConditions", {}).keys(),
                                _axis_summary),
         "rolesByPosition": {"before": original["roleSummary"], "after": candidate["roleSummary"]},
         "binEdges": candidate["distributions"]["binEdges"],

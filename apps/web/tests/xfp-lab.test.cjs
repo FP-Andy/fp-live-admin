@@ -46,6 +46,32 @@ test('local draft restores only IDs and supported edit fields', () => {
   assert.equal(readDraft('{'), null);
 });
 
+test('axis condition drafts preserve explicit exclusions and valid open bounds', () => {
+  const conditions = { FW3: { 'G-SHOT': { enabled: false, outcome: 'goal', startX: [50, null],
+    pcDelta: [null, .4], requireRetention: true, invalidCode: 'ignored' },
+    SHOT_POSITION: { distanceM: [null, null], outcome: 'forged', requireReceiver: 'true' } } };
+  const saved = readDraft(JSON.stringify({ requestIds: [], changes: { axisConditions: conditions } }));
+  assert.deepEqual(plain(saved.changes.axisConditions), { FW3: { 'G-SHOT': {
+    enabled: false, requireRetention: true, outcome: 'goal', startX: [50, null], pcDelta: [null, .4],
+  } } });
+  assert.equal(readDraft('{"requestIds":[],"changes":{}}').changes.axisConditions, undefined);
+});
+
+test('axis conditions normalize against supported fields and current positive action weights', () => {
+  const supported = { ...catalog, axisConditionRanges: { startX: { name: '출발 X', min: 0, max: 105 } } };
+  const changes = { axisWeights: { FW3: { 'P-PASS': 100, 'G-SHOT': 0 } }, axisConditions: { FW3: {
+    'P-PASS': { outcome: 'success', startX: [null, 60], epvDelta: [.2, null] },
+    'G-SHOT': { enabled: false }, 'S-UNKNOWN': { requireReceiver: true },
+  } } };
+  const draft = normalizeChanges(changes, supported);
+  assert.deepEqual(plain(draft.axisConditions), { FW3: { 'P-PASS': { outcome: 'success', startX: [null, 60] } } });
+  assert.equal(validateChanges(draft, supported), null);
+  assert.equal(normalizeChanges(changes, catalog).axisConditions, undefined);
+  assert.match(validateChanges({ axisConditions: { FW3: { 'G-SHOT': { startX: [70, 50] } } } }, supported), /출발 X 범위/);
+  assert.match(validateChanges({ axisConditions: { FW3: { 'G-SHOT': { startX: [null, 106] } } } }, supported), /출발 X 범위/);
+  assert.match(validateChanges({ axisConditions: { FW3: { 'P-PASS': { enabled: false } } } }, supported), /양의 가중치/);
+});
+
 test('browser drafts retain candidate-only event changes and discard unknown official IDs', () => {
   const entry = { name: '회복 질주', eventType: 'Recovery Sprint', documentedCode: 'qa', tags: ['Success'], description: '실험용' };
   const saved = readDraft(JSON.stringify({ requestIds: [], changes: {
@@ -86,6 +112,22 @@ test('the midfield outcome draft selects only supported alternative axes and pos
   assert.equal(normalizeChanges(saved.changes, catalog).midfieldOutcomeEvidence, undefined);
   assert.equal(readDraft('{"requestIds":[],"changes":{"midfieldOutcomeEvidence":"true"}}').changes.midfieldOutcomeEvidence, undefined);
   assert.equal(LAB_ULTIMATE_COVERAGE_TARGET, 50);
+});
+
+test('verified match evidence preserves existing position weights when the option is off', () => {
+  const standard = { ...catalog.axes[0], positionEvidence: { SHOT_POSITION: '슈팅 위치' } };
+  const alternative = { ...standard, weights: { 'G-SHOT': 50, SHOT_POSITION: 35, OFF_BALL_RUN_POSITION: 15 },
+    positionEvidence: { ...standard.positionEvidence, OFF_BALL_RUN_POSITION: '침투 위치' } };
+  const supported = { ...catalog, axes: [standard], verifiedCoverageAxes: [alternative] };
+  const { changes } = readDraft(JSON.stringify({ requestIds: [], changes: { verifiedCoverageEvidence: true,
+    axisWeights: { FW3: { 'G-SHOT': 60, OFF_BALL_RUN_POSITION: 40 } },
+  } }));
+  assert.equal(normalizeChanges(changes, supported).verifiedCoverageEvidence, true);
+  assert.equal(effectiveLabAxes(supported, changes)[0], alternative);
+  assert.equal(validateChanges(normalizeChanges(changes, supported), supported), null);
+  assert.equal(normalizeChanges({ ...changes, verifiedCoverageEvidence: false }, supported).axisWeights, undefined);
+  const existing = { FW3: { 'G-SHOT': 60, SHOT_POSITION: 40 } };
+  assert.deepEqual(plain(normalizeChanges({ axisWeights: existing }, supported).axisWeights), existing);
 });
 
 test('axis edits retain only catalog actions and that axis’s position evidence, with a valid total', () => {
