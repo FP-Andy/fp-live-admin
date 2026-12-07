@@ -2,10 +2,11 @@
 
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
+import { isGpuNoticePage } from '../lib/gpuNoticePaths';
 
 // GPU 자동 끄기 안내창 — 콘솔 전체에서 한 번만 띄운다(AdminShell). 동작은 코트사이드와 같은
 // 모듈(public/kbl-grayzone/gpu-notice.mjs)을 쓰고, 그리기만 콘솔 기존 확인 창 모양으로 한다.
-// GPU 를 쓰는 화면(서버 설정 screenPaths)에서만 띄운다 — 경기 입력 화면을 가리지 않게.
+// GPU 를 실제로 쓰는 화면(lib/gpuNoticePaths)에서만 띄운다 — 태깅·경기 입력 화면을 가리지 않게(12-07).
 
 type NoticeView = {
   kind: 'warning' | 'stopping' | 'stopped' | 'starting';
@@ -25,11 +26,6 @@ type NoticeModule = {
   }) => { refresh: () => void; stop: () => void };
 };
 
-const DEFAULT_PATHS = ['/admin/highlight', '/admin/fpa/tracking', '/admin/futsal/fpa/tracking', '/admin/basketball/courtside', '/admin/system'];
-
-function onGpuPage(path: string, prefixes: string[]) {
-  return prefixes.some((prefix) => path === prefix || path.startsWith(`${prefix.replace(/\/$/, '')}/`));
-}
 
 export default function GpuNotice() {
   const pathname = usePathname() || '';
@@ -41,7 +37,6 @@ export default function GpuNotice() {
   useEffect(() => {
     let instance: { refresh: () => void; stop: () => void } | null = null;
     let cancelled = false;
-    const paths = DEFAULT_PATHS;
     // 런타임에 public 파일을 그대로 불러온다(번들에 넣지 않음 — 코트사이드와 같은 파일).
     import(/* webpackIgnore: true */ '/kbl-grayzone/gpu-notice.mjs?mode=manual' as string)
       .then((mod: NoticeModule) => {
@@ -49,7 +44,7 @@ export default function GpuNotice() {
         instance = mod.startGpuNotice({
           surface: 'console',
           render: setView,
-          shouldShow: () => onGpuPage(pathRef.current, paths),
+          shouldShow: () => isGpuNoticePage(pathRef.current),
           getPath: () => pathRef.current,
         });
         (window as unknown as { __fpcGpuNotice?: unknown }).__fpcGpuNotice = instance;
