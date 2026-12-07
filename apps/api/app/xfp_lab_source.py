@@ -619,10 +619,10 @@ def _observed_model_fields(event, row, actor, reference, frame_uses, roster, dia
     elif pc_state == "unverified_event_alignment" and frame_source in {"invalid_event_dual_state", "conflicting_dual_frames"}:
         event["pc_evidence_issue"] = frame_source
     diagnostics["pc_" + pc_state] += 1
-    _candidate_axis_evidence(event, row, actor, geometry, explicit_stop, tagged_pairs, roster, diagnostics)
+    _candidate_axis_evidence(event, row, actor, author_row, geometry, explicit_stop, tagged_pairs, roster, diagnostics)
 
 
-def _candidate_axis_evidence(event, row, actor, geometry, explicit_stop, tagged_pairs, roster, diagnostics):
+def _candidate_axis_evidence(event, row, actor, original, geometry, explicit_stop, tagged_pairs, roster, diagnostics):
     """Keep new attribution out of the original Lab calculation and published data."""
     kind, team = event["event_type"], event["team"]
     jersey = row.get("jersey")
@@ -634,11 +634,32 @@ def _candidate_axis_evidence(event, row, actor, geometry, explicit_stop, tagged_
     start, end = geometry["start_xy"], geometry["end_xy"]
     conflict = geometry["axis_end_conflict"] or bool(explicit_stop and end and dist(explicit_stop, end) > .025)
     if conflict:
+        event["candidate_coverage_geometry_conflict"] = True
         diagnostics["candidate_axis_geometry_conflict"] += 1
         if team_press:
             event["candidate_team_press_issue"] = "geometry_conflict"
         return
     context = location_context(event, actor.get("position"))
+    direction = geometry["attack_direction"]
+    actor_bound = team in SIDES and jersey in roster and roster[jersey]["actor_id"] == event["actor_id"]
+    tags = {tag.casefold() for tag in event["provenance"]["tags"]}
+    if (kind in {"Tackle", "Cutout"} and actor_bound and event.get("outcome") == "success" and (explicit_stop or end or start)
+            and (tags & {"contact duel", "physical contact", "shoulder challenge"}
+                 or str(original.get("ContactContestVerified") or "").strip().casefold() == "true")):
+        event["candidate_contact_contest_verified"] = True
+    if (event.get("outcome") == "success" and actor_bound and direction in {"left", "right"}
+            and start and end and start != end):
+        controlled = (event.get("possession_outcome") not in {"lost", "opponent_controlled", "loose", "loose_ball", "out"}
+                      and not tags & {"lost", "possession lost", "loose ball", "ball out"})
+        if kind == "Penetration":
+            event["attacking_position_geometry_verified"] = True
+        elif kind in CLAIMS:
+            event["candidate_coverage_claim_path_verified"] = True
+        elif kind in TRANSFERS and controlled and event.get("pass_receiver_verified") is True:
+            event["candidate_coverage_path_verified"] = True
+        elif (kind == "Dribble" and controlled and actor.get("position") == "MF" and positive(event.get("epv_delta"))
+              and (FIELD_W - end[0] if direction == "left" else end[0]) > FIELD_W / 2):
+            context.add("verified_attacking_carry")
     if kind == "Press" and event.get("press_actor_verified"):
         context.add("verified_individual_press")
     if kind == "Duel" and end is None:

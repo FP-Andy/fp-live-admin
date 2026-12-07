@@ -262,6 +262,48 @@
   width: 80px;
 }
 
+.axisCondition {
+  margin-top: 6px;
+}
+
+.axisCondition summary {
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.axisConditionFields {
+  display: grid;
+  gap: 8px;
+  min-width: min(235px, 65vw);
+  padding: 0;
+  margin: 8px 0;
+  border: 0;
+}
+
+.axisConditionToggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.axisConditionRange {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+}
+
+.axisConditionRange > span {
+  grid-column: 1 / -1;
+  color: var(--text-secondary);
+}
+
+.axisConditionRange input {
+  width: 100%;
+  min-width: 0;
+}
+
 .pairValue {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;

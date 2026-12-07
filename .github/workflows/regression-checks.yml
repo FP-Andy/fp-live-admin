@@ -53,7 +53,11 @@ jobs:
           python apps/api/tests/test_scene_motion_renderer.py -v
           python apps/api/tests/test_scene_motion_queue.py -v
       - name: xFP Lab reads, snapshot integrity, replay and MCP versions
-        run: PYTHONPATH=apps/api:apps/api/tests python -m unittest test_xfp_validation test_xfp_lab_source test_xfp_lab_api test_xfp_lab_engine test_xfp_lab_mcp_auth test_xfp_lab_mcp_versions test_xfp_lab_mcp test_xfp_lab_midfield_outcomes -v
+        run: |
+          PYTHONPATH=apps/api:apps/api/tests python -m unittest \
+            test_xfp_validation test_xfp_lab_source test_xfp_lab_api test_xfp_lab_engine \
+            test_xfp_lab_mcp_auth test_xfp_lab_mcp_versions test_xfp_lab_mcp test_xfp_lab_midfield_outcomes \
+            test_xfp_lab_attacking_observations test_xfp_lab_coverage_observations test_xfp_lab_axis_conditions -v
 
   web:
     runs-on: ubuntu-latest

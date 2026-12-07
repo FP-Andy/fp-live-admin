@@ -8,6 +8,8 @@ from unittest.mock import patch
 from app import xfp_lab_source as lab
 from app import xfp_validation as validation
 from app.fpa import _compact_dual_pitch_state
+from app.xfp_lab_engine.actions import derive_actions
+from app.xfp_lab_engine.attacking_observations import attacking_position_effects
 from app.xfp_lab_engine.replay import compare
 
 
@@ -209,7 +211,22 @@ class SourceTest(unittest.TestCase):
         scene["rows"][0].update(EndX=83, EndY=34)
         conflict = self.load(material([scene], roster=keeper))
         self.assertNotIn("candidate_axis_context", conflict["events"][0])
+        self.assertTrue(conflict["events"][0]["candidate_coverage_geometry_conflict"])
         self.assertEqual(conflict["diagnostics"]["candidate_axis_geometry_conflict"], 1)
+
+    def test_claim_path_and_contact_require_original_event_evidence(self):
+        catch = original("Catching")
+        broken = deepcopy(catch)
+        broken["rows"][0].update(EndX=30, EndY=34)
+        cutout = original("Cutout")
+        contact = original("Cutout", tags="Success, Physical Contact")
+        tackle = original("Tackle")
+        tackle["rows"][0]["ContactContestVerified"] = True
+        mixed = self.load(material([catch, broken, cutout, contact, tackle]))["events"]
+        self.assertEqual([event.get("candidate_coverage_claim_path_verified") for event in mixed],
+                         [True, None, None, None, None])
+        self.assertEqual([event.get("candidate_contact_contest_verified") for event in mixed],
+                         [None, None, None, True, True])
 
     def test_axis_context_reads_original_aerial_and_spatial_markers(self):
         aerial = original("Duel", tags="Success, Aerial")
@@ -221,6 +238,46 @@ class SourceTest(unittest.TestCase):
         self.assertEqual([row["candidate_axis_context"] for row in events],
                          [["aerial_duel"], ["own_half"], ["attacking_move"], ["attacking_move"]])
         self.assertTrue(all("axis_context" not in row for row in events))
+
+    def test_tagged_run_position_uses_bound_geometry_without_ball_progression(self):
+        run = original("Penetration", tags="Success, Off-ball Run")
+        run["rows"][0]["Coord"] = "Pos(57, 34)"
+        run["logs"][0] = "2H | home | left | 00:05 | Pos(57, 34) | 9 Penetration | Pos(18, 34)"
+        event, = self.load(material([run]))["events"]
+        effect, = attacking_position_effects([event])
+        self.assertEqual((effect["code"], effect["basis"], effect["actor_id"]),
+                         ("OFF_BALL_RUN_POSITION", "runner_position_epv_gain", "anonymous-1"))
+        self.assertEqual(effect["axis_context"], ["attacking_move"])
+        self.assertGreater(effect["raw"], .005)
+        self.assertNotIn("epv_delta", event)
+        self.assertEqual(derive_actions(event, {}), [])
+
+        missing_direction = deepcopy(run)
+        missing_direction["rows"][0]["Direction"] = "right"
+        conflict = deepcopy(run)
+        conflict["rows"][0].update(EndX=30, EndY=34)
+        untagged = deepcopy(run)
+        untagged["rows"][0]["Tags"] = "Success"
+        for original_row in (missing_direction, conflict, untagged):
+            events = self.load(material([original_row]))["events"]
+            self.assertEqual(attacking_position_effects(events), [])
+
+    def test_successful_attacking_dribble_has_a_verified_mf_axis_gate(self):
+        dribble = original("Dribble", tags="Success, Possession Retained")
+        dribble["rows"][0]["Coord"] = "Pos(57, 34)"
+        dribble["logs"][0] = "2H | home | left | 00:05 | Pos(57, 34) | 9 Dribble | Pos(18, 34)"
+        roster = [{"playerId": "901", "jerseyNumber": 9, "positionSlot": "CM"}]
+
+        def load_one(scene, epv):
+            collected = material([scene], roster=roster)
+            collected.rows[0]["fpcCurrent"]["epv"] = epv
+            return self.load(collected)["events"][0]
+
+        event = load_one(dribble, .028)
+        self.assertIn("verified_attacking_carry", event["candidate_axis_context"])
+        self.assertNotIn("verified_attacking_carry", load_one(dribble, -.014).get("candidate_axis_context", ()))
+        dribble["rows"][0]["Tags"] = "Success, Possession Lost"
+        self.assertNotIn("verified_attacking_carry", load_one(dribble, .028).get("candidate_axis_context", ()))
 
     def test_team_press_adds_axis_only_attribution_to_closers_in_selected_scope(self):
         scene = pressure_scene()
@@ -415,15 +472,38 @@ class SourceTest(unittest.TestCase):
         self.assertEqual([row["lineup_position"] for row in result["profiles"]], ["CENTRAL_FORWARD", "WIDE_FORWARD"])
         self.assertEqual(regular["epv_delta"], 0)
         self.assertEqual(regular["receiver_actor_id"], "anonymous-2")
+        self.assertTrue(regular["candidate_coverage_path_verified"])
         self.assertNotIn("reception_xg", regular)
+        self.assertNotIn("verified_reception_position_xg", regular)
         self.assertEqual(chance["reception_xg"], .11)
         self.assertEqual(chance["verified_reception_position_xg"], .11)
+        effects = {row["basis"]: row for row in attacking_position_effects([regular, chance])
+                   if row["code"] == "RECEPTION_POSITION"}
+        self.assertEqual(set(effects), {"receipt_position_epv", "xg"})
+        self.assertEqual(effects["receipt_position_epv"]["actor_id"], "anonymous-2")
+        self.assertEqual(effects["receipt_position_epv"]["source_event_id"], regular["event_id"])
+        self.assertEqual(derive_actions(regular, {}), [])
+        self.assertEqual([effect["code"] for effect in derive_actions(chance, {})], ["G-PASS"])
         self.assertEqual(result["published"]["profiles"][0]["bestRole"], "Complete Forward")
         self.assertNotIn("registered-private", json.dumps(result))
         context["teamSide"] = "away"
         conflict = self.load(material(events), context=context)
         self.assertEqual(conflict["events"], [])
         self.assertEqual(conflict["diagnostics"]["roster_side_conflict"], 1)
+
+    def test_pass_position_requires_verified_unique_receiver_and_geometry(self):
+        lineup = [{"playerId": "901", "jerseyNumber": 9, "positionSlot": "ST"},
+                  {"playerId": "902", "jerseyNumber": 12, "positionSlot": "LW"}]
+        conflicted = original("Pass", receiver=12, tags="Success, Key Pass")
+        conflicted["rows"][0].update(EndX=30, EndY=34)
+        incomplete = original("Pass", receiver=12, tags="Fail")
+        loose = original("Cross", receiver=12, tags="Success, Loose Ball")
+        unassigned = original("Pass", receiver=88)
+        results = self.load(material([conflicted, incomplete, loose, unassigned], roster=lineup))["events"]
+        self.assertEqual(len(results), 4)
+        self.assertTrue(results[0]["candidate_coverage_geometry_conflict"])
+        self.assertTrue(all("candidate_coverage_path_verified" not in event for event in results))
+        self.assertEqual(attacking_position_effects(results), [])
 
     def test_missing_slot_and_unconfirmed_attribution_do_not_create_players(self):
         context = {"status": "FOUND", "resolvedRequestId": 470,

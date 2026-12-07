@@ -136,6 +136,32 @@ class XfpLabMcpTest(TestCase):
         version = self.tool("get_xfp_lab_context", {"versionId": saved["version"]["id"]})["version"]
         self.assertEqual(version["changes"], {"axisWeights": {}, "midfieldOutcomeEvidence": True})
 
+    def test_verified_coverage_preview_and_save_preserve_the_experiment(self):
+        preview = self.tool("preview_xfp_lab_draft", {"requestIds": [496],
+                            "changes": {"verifiedCoverageEvidence": True}, "axisIds": ["FW3"]})
+        self.assertEqual(preview["settingsDiff"]["verifiedCoverageEvidence"], {"before": False, "after": True})
+        self.assertFalse(preview["publishedScoresChanged"])
+        saved = self.tool("save_xfp_lab_draft", {"previewId": preview["previewId"], "name": "경기 근거 검증"})
+        request = self.client.get(f"/api/fpa/xfp-lab/versions/{saved['version']['id']}")
+        self.assertEqual(request.json()["changes"], {"verifiedCoverageEvidence": True})
+
+    def test_axis_conditions_can_be_saved_reopened_and_reset_with_mcp(self):
+        axis = "FW2"
+        conditions = {axis: {"P-PASS": {"enabled": False}}}
+        preview = self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {"axisConditions": conditions}})
+        self.assertEqual(preview["settingsDiff"]["axisConditions"][axis]["after"], conditions[axis])
+        before_after = preview["comparison"]["axes"][axis]
+        self.assertEqual((before_after["before"]["observedCount"], before_after["after"]["observedCount"]), (1, 0))
+        saved = self.tool("save_xfp_lab_draft", {"previewId": preview["previewId"], "name": "축 반영 조건 검증"})
+        version = self.tool("get_xfp_lab_context", {"versionId": saved["version"]["id"]})["version"]
+        self.assertEqual(version["changes"]["axisConditions"], conditions)
+        reset = self.tool("preview_xfp_lab_draft", {
+            "baseVersionId": version["id"], "resetOverrides": {"axisConditions": [axis]},
+        })
+        before_after = reset["comparison"]["axes"][axis]
+        self.assertEqual((before_after["before"]["observedCount"], before_after["after"]["observedCount"]), (0, 1))
+        self.assertFalse(reset["publishedScoresChanged"])
+
     def test_protocol_discovery_and_reset_are_independent_of_match_io(self):
         list_tools = self.client.post("/api/mcp/xfp-lab", headers=self.token, json={
             "jsonrpc": "2.0", "id": 2, "method": "tools/list",

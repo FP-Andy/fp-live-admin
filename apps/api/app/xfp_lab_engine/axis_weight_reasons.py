@@ -145,6 +145,9 @@ GATE_REASONS = {
     "press_escape": "같은 이벤트의 전후 프레임에서 시작 PC가 0 미만이고 PC가 상승해야 합니다.",
     "press_sequence": "같은 이벤트에서 압박 접근과 선수의 개입이 함께 확인되어야 합니다.",
     "verified_individual_press": "원본 프레임에서 확인된 개인 압박을 사용합니다.",
+    "verified_attacking_carry": "원본 공격 방향·이동 위치와 양의 EPV가 확인된 드리블을 사용합니다.",
+    "verified_buildout": "실제 행위자와 성공 결과, 원본 이동이 확인된 장면을 출발 구역과 무관하게 사용합니다.",
+    "verified_direct_control": "본인의 확인된 수비 개입에서 같은 위치의 통제 개선을 사용합니다.",
 }
 
 SPECIAL_CONDITIONS = {

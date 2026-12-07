@@ -91,7 +91,7 @@ def _fpc_shot(effect, event, config, *, ordered):
 
 
 def replay_fw1(effects, events, actor_id, catalog, config, *, goal_reference=None, use_ordered_shots=False,
-               aggregation=FIXED_TOTAL_WEIGHT):
+               aggregation=FIXED_TOTAL_WEIGHT, condition_facts=None):
     """Compare FW1 for one player with the same tagged shots and the same evidence rules."""
     effects = [effect for effect in effects if effect.get("actor_id") == actor_id]
     by_event = {event_key(event): event for event in events}
@@ -99,7 +99,8 @@ def replay_fw1(effects, events, actor_id, catalog, config, *, goal_reference=Non
     if use_ordered_shots:
         baseline_effects = [_fpc_shot(effect, by_event.get(event_key(effect), {}), config, ordered=False)
                             if effect["code"] == "G-SHOT" else effect for effect in effects]
-    baseline = calculate_radar("FW", baseline_effects, catalog, display_confidence=True)[0]
+    baseline = calculate_radar("FW", baseline_effects, catalog, display_confidence=True,
+                               condition_facts=condition_facts)[0]
     preparation = preparation_for_player(events, actor_id)
     by_clip = defaultdict(float)
     credited = set()
@@ -120,7 +121,8 @@ def replay_fw1(effects, events, actor_id, catalog, config, *, goal_reference=Non
                 candidate_effects.append({**effect, "effect_score": score})
         elif event_key(effect) not in credited:
             candidate_effects.append(effect)
-    result = calculate_radar("FW", candidate_effects, catalog, aggregation=aggregation)[0]
+    result = calculate_radar("FW", candidate_effects, catalog, aggregation=aggregation,
+                             condition_facts=condition_facts)[0]
     setup = min(MAX_PREPARATION, sum(by_clip.values()), catalog["generalCap"] - result["general_lift"])
     generic = result["general_lift"]
     if baseline["general_lift"] > generic + setup:

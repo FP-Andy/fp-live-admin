@@ -115,9 +115,11 @@ function XfpLabWorkspace() {
   const draft = catalog ? normalizeChanges(changes, catalog) : changes;
   const validation = catalog ? validateChanges(draft, catalog) : null;
   const changedRoles = new Set([...Object.keys(draft.roleWeights ?? {}), ...Object.keys(draft.roleDefinitions ?? {})]).size;
-  const changedExperiments = Number(draft.axisCoveragePilot === true) + Number(draft.midfieldOutcomeEvidence === true);
-  const changeCount = [draft.eventDefinitions, draft.actionMeans, draft.axisWeights]
-    .reduce((count, group) => count + Object.keys(group ?? {}).length, changedRoles + changedExperiments);
+  const changedAxes = new Set([...Object.keys(draft.axisWeights ?? {}), ...Object.keys(draft.axisConditions ?? {})]).size;
+  const changedExperiments = [draft.axisCoveragePilot, draft.midfieldOutcomeEvidence, draft.verifiedCoverageEvidence]
+    .filter(enabled => enabled === true).length;
+  const changeCount = [draft.eventDefinitions, draft.actionMeans]
+    .reduce((count, group) => count + Object.keys(group ?? {}).length, changedRoles + changedAxes + changedExperiments);
   const changesKey = JSON.stringify(draft);
   const comparisonStale = comparison != null && comparison.changesKey !== changesKey;
   const scopeChanged = pinned != null && (pinned.scope !== scopeMode ||
@@ -423,6 +425,14 @@ function XfpLabWorkspace() {
             setChanges(old => ({ ...old, midfieldOutcomeEvidence: checked }));
           }} />
         <span><strong>미드필더 이벤트 결과 실험</strong><small>성공한 패스·운반과 수비 개입을 MF2·MF3·MF5의 근거로 반영합니다.</small></span>
+      </label>}
+      {tab === 'axis' && !readOnly && !!catalog.verifiedCoverageAxes?.length && <label className={styles.replayOption}>
+        <input type="checkbox" checked={draft.verifiedCoverageEvidence === true} disabled={!!busy}
+          onChange={event => {
+            const checked = event.target.checked;
+            setChanges(old => ({ ...old, verifiedCoverageEvidence: checked }));
+          }} />
+        <span><strong>확인된 경기 장면 반영</strong><small>원본에서 확인한 침투·수신, 후방 연결과 실제 수비 가담을 축에 반영합니다.</small></span>
       </label>}
       <div className={styles.workspaceActions}>
         <button className="primary" type="button" onClick={() => void repeat()} disabled={!pinned || busy != null || validation != null}>
