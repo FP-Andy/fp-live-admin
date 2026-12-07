@@ -263,9 +263,16 @@ type LineupSidePlayers = {
     //   bibAmbiguous: 빨간 숫자가 여럿이라 어느 쪽이 조끼인지 못 가렸다.
     //   positionInferred: 포지션 칸이 비어 포메이션·행 순서로 자리를 유추했다.
     bib?: boolean; rosterNumber?: string; bibAmbiguous?: boolean; positionInferred?: boolean;
+    // '팀원 N' — 신청 라인업에서 번호를 몰라 FPC 가 붙인 임시 번호(101~). 볼트 연결성/32 D5.
+    memberFill?: boolean;
   }[];
 };
 type LineupSides = Partial<Record<TeamSide, LineupSidePlayers>>;
+
+/** 임시 번호인가 — 서버가 표시한 '팀원'이거나 100번대(실제 등번호는 0~99, 12-07 운영 실측).
+ *  100번대도 보는 이유: 명단 이어 적용(교체 반영)을 거친 명단에는 표시가 안 따라올 수 있다. */
+const isTempJersey = (side: string | undefined, jersey: string | undefined, marked: Set<string>) =>
+  Boolean(jersey) && (marked.has(`${side}:${jersey}`) || /^1\d\d$/.test(String(jersey)));
 
 // 화면에서 교체를 반영한 뒤의 명단 한 명. positionSlot 이 자리를 들고 다니므로,
 // 교체 선수가 나간 선수의 positionSlot 을 넘겨받으면 그 자리에 그대로 배치된다.
@@ -3893,6 +3900,12 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
   // FinePlay 신청 라인업 — before 프레임 사전 배치의 원본. matchId(클레임/사전 잡의
   // fpa_link 매치) 또는 클립 귀속 모드의 클립에서 가져온다. 라인업 있는 사이드만 담긴다.
   const [lineupSides, setLineupSides] = useState<LineupSides>({});
+  // 임시 번호(팀원 N) 집합 — 'side:jersey'. 점 아래 '임시'·명단 탭 배지에 쓴다(화면 표시만, 저장·전송 안 함).
+  const tempJerseys = useMemo(() => new Set(
+    (['home', 'away'] as const).flatMap((side) => (lineupSides[side]?.players ?? [])
+      .filter((p) => p.memberFill).map((p) => `${side}:${p.jersey}`)),
+  ), [lineupSides]);
+  const isTempDot = (dot: { teamSide?: string; number?: string }) => isTempJersey(dot.teamSide, dot.number, tempJerseys);
   // 명단 탭 "선수 추가" 입력(등번호+이름). 추가하면 매치 잡 라인업에 저장 → 이 경기 전 클립에 반영.
   const [addPlayerForm, setAddPlayerForm] = useState<{ jersey: string; name: string }>({ jersey: '', name: '' });
   const [addingPlayer, setAddingPlayer] = useState(false);
@@ -4954,7 +4967,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
             const selected = selectedDualDot?.side === side && selectedDualDot.index === index;
             return (
               <div
-                className={`fpa-pitch-dot fpa-dual-dot ${dot.team === 'opponent' ? 'opponent' : 'ally'} ${selected ? 'selected' : ''} ${dot.needsCheck ? 'needs-check' : ''} ${dot.role === 'gk' ? 'is-gk' : ''} ${dot.ghost ? 'ghost' : ''} side-${dotShapeSide(dot, team)}`}
+                className={`fpa-pitch-dot fpa-dual-dot ${dot.team === 'opponent' ? 'opponent' : 'ally'} ${selected ? 'selected' : ''} ${dot.needsCheck ? 'needs-check' : ''} ${dot.role === 'gk' ? 'is-gk' : ''} ${isTempDot(dot) ? 'is-temp' : ''} ${dot.ghost ? 'ghost' : ''} side-${dotShapeSide(dot, team)}`}
                 key={`${side}-${index}-${dot.left}-${dot.top}`}
                 title={dot.ghost ? '라인업 잔상 — 클릭하면 활성화됩니다 (우클릭: 지우기)' : undefined}
                 onClick={(event) => {
@@ -4985,7 +4998,9 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
               >
                 <DualToken side={dotShapeSide(dot, team)} role={dot.role} />
                 <span className="fpa-dot-num">{dot.label}</span>
-                {dot.role === 'gk' ? <span className="fpa-dot-gk">GK</span> : null}
+                {dot.role === 'gk'
+                  ? <span className="fpa-dot-gk">{isTempDot(dot) ? 'GK·임시' : 'GK'}</span>
+                  : isTempDot(dot) ? <span className="fpa-dot-temp">임시</span> : null}
                 {dot.needsCheck ? <span className="fpa-dot-check">?</span> : null}
               </div>
             );
@@ -5056,7 +5071,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
             const selected = editSelectedDot?.side === side && editSelectedDot.index === index;
             return (
               <div
-                className={`fpa-pitch-dot fpa-dual-dot ${dot.team === 'opponent' ? 'opponent' : 'ally'} ${selected ? 'selected' : ''} ${dot.needsCheck ? 'needs-check' : ''} ${dot.role === 'gk' ? 'is-gk' : ''} side-${dotShapeSide(dot, editTeam)}`}
+                className={`fpa-pitch-dot fpa-dual-dot ${dot.team === 'opponent' ? 'opponent' : 'ally'} ${selected ? 'selected' : ''} ${dot.needsCheck ? 'needs-check' : ''} ${dot.role === 'gk' ? 'is-gk' : ''} ${isTempDot(dot) ? 'is-temp' : ''} side-${dotShapeSide(dot, editTeam)}`}
                 key={`edit-${side}-${index}-${dot.left}-${dot.top}`}
                 onClick={(event) => {
                   if (armedHere) return;
@@ -5082,7 +5097,9 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
               >
                 <DualToken side={dotShapeSide(dot, editTeam)} role={dot.role} />
                 <span className="fpa-dot-num">{dot.label}</span>
-                {dot.role === 'gk' ? <span className="fpa-dot-gk">GK</span> : null}
+                {dot.role === 'gk'
+                  ? <span className="fpa-dot-gk">{isTempDot(dot) ? 'GK·임시' : 'GK'}</span>
+                  : isTempDot(dot) ? <span className="fpa-dot-temp">임시</span> : null}
                 {dot.needsCheck ? <span className="fpa-dot-check">?</span> : null}
               </div>
             );
@@ -5945,6 +5962,9 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
         ].filter(Boolean).join('\n')}
       >
         <span className="no">{player.jersey}</span>
+        {isTempJersey(side, player.jersey, tempJerseys) ? (
+          <span className="alt temp" title="신청 라인업에서 번호를 몰라 붙인 임시 번호입니다. 영상에서 번호를 알아보면 그 번호로 찍으세요.">임시</span>
+        ) : null}
         {/* 조끼를 입은 선수는 영상 번호(조끼)와 기록지 번호가 다르다. 원 번호를 같이
             보여주지 않으면 "명단에 없는 번호" 로 보여 태거가 헤맨다. */}
         {player.bib && player.rosterNumber ? (

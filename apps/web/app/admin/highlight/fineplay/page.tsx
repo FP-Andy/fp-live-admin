@@ -15,6 +15,8 @@ import {
 } from '../../../../components/HighlightOverlay';
 import { ProgressBar, LeaveBadge } from '../../../../components/HlProgress';
 import { fitTagRange, parseClock } from '../../../../lib/tagRange';
+import { CLIP_PAD_AFTER_DEFAULT, CLIP_PAD_BEFORE_DEFAULT, loadClipPads, saveClipPads } from '../../../../lib/clipPad';
+import { opponentUniformMissing, requestTeamColors, requestTeamNames, shouldAutofill } from '../../../../lib/requestTeams';
 import {
   PERIOD_DEFAULT_LABEL, PERIOD_MAX_LABEL, nextPeriodKind, normalizePeriod, periodChoices, storedFromTags,
   type PeriodCard, type StoredPeriod,
@@ -189,6 +191,14 @@ type FpJob = {
       player_match?: string;
     }>> | null;
   } | null;
+};
+
+/** POST /highlight/fineplay-jobs/{id}/lineup/fill-members 응답. added 가 비면 이미 찼거나 신청 라인업이 없는 작업. */
+type MemberFillResult = {
+  starters: number; target: number;
+  added: { jerseyNumber: string; name: string }[];
+  /** 지금 라인업의 '팀원' 전부(번호 101~). 다시 열어도 온다. */
+  members?: { jerseyNumber: string; name: string; positionSlot?: string }[];
 };
 
 const XFP_OPTION_TYPES = ['FREE_XFP_TOKEN', 'XFP_SINGLE', 'FULL_REPORT'];
@@ -569,22 +579,25 @@ export default function FineplayJobsPage() {
   const [existing, setExisting] = useState<ExistingClips | null>(null);
   const [appendMode, setAppendMode] = useState(false);
   const [existingError, setExistingError] = useState('');
-  // 기본 앞/뒤 패딩 — 태깅 화면 공통값(2026-09-16, 수동 하이라이트와 통일).
-  const [padBefore, setPadBefore] = useState(10);
-  const [padAfter, setPadAfter] = useState(3);
+  // 기본 앞/뒤 패딩 — 태깅 화면 공통값. 2026-12-02 앱 회의로 앞 10 → 7초(뒤 3초 그대로, FHL 과 같음).
+  const [padBefore, setPadBefore] = useState(CLIP_PAD_BEFORE_DEFAULT);
+  const [padAfter, setPadAfter] = useState(CLIP_PAD_AFTER_DEFAULT);
   // 전역 앞/뒤 초 기본값 유지 — 브라우저별 저장(서버 설정 아님), 태그별 오버라이드와 별개.
-  // 키에 -v2 를 붙인 이유: 기본값을 7/4 → 9/2 로 바꿨는데, 옛 키를 그대로 두면
-  // 이미 쓰던 브라우저는 저장된 7/4 를 계속 불러와 새 기본값이 적용되지 않는다.
+  // 저장 키는 -v3. v2 에 남은 값은 한 번만 옮겨 온다 — 옛 기본(앞 10초)과 같으면 새 기본 7초로,
+  // 사람이 일부러 바꾼 값(10 이 아닌 값)은 그대로(lib/clipPad.migrateClipPadBefore).
+  // 키를 바꾸는 이유: v2 를 그대로 쓰면 v3 이후에 일부러 10 을 고른 사람도 매번 7 로 돌아간다.
+  const padLoadedRef = useRef(false);
   useEffect(() => {
-    const rawB = localStorage.getItem('fp-clip-pad-before-v2');
-    const rawA = localStorage.getItem('fp-clip-pad-after-v2');
-    const b = Number(rawB);
-    const a = Number(rawA);
-    if (rawB !== null && Number.isFinite(b) && b >= 0) setPadBefore(b);
-    if (rawA !== null && Number.isFinite(a) && a >= 1) setPadAfter(a);
+    const pad = loadClipPads(localStorage);
+    setPadBefore(pad.before);
+    setPadAfter(pad.after);
+    padLoadedRef.current = true;
   }, []);
-  useEffect(() => { localStorage.setItem('fp-clip-pad-before-v2', String(padBefore)); }, [padBefore]);
-  useEffect(() => { localStorage.setItem('fp-clip-pad-after-v2', String(padAfter)); }, [padAfter]);
+  useEffect(() => {
+    // 불러오기 전 첫 렌더의 기본값으로 저장값을 덮지 않는다.
+    if (!padLoadedRef.current) return;
+    saveClipPads(localStorage, { before: padBefore, after: padAfter });
+  }, [padBefore, padAfter]);
   const [makeVertical, setMakeVertical] = useState(false);
   const [producing, setProducing] = useState(false);
   const [produceMsg, setProduceMsg] = useState('');
@@ -599,6 +612,8 @@ export default function FineplayJobsPage() {
   const [fpaMatchName, setFpaMatchName] = useState('');
   const [fpaTeams, setFpaTeams] = useState<{ home: string; away: string }>({ home: 'Home', away: 'Away' });
   const [fpaOurSide, setFpaOurSide] = useState<'home' | 'away'>('home');
+  // '팀원 N' 채우기 결과 — 이번에 넣은 선수(등번호·이름). 머리띠에 한 줄로 알린다.
+  const [memberFill, setMemberFill] = useState<(MemberFillResult & { jobId: string }) | null>(null);
   const [fpaSceneCount, setFpaSceneCount] = useState<number | null>(null);
   const [fpaMsg, setFpaMsg] = useState('');
 
@@ -1129,6 +1144,14 @@ export default function FineplayJobsPage() {
     setProduceError('');
     setProducedLink(null);
     setFpaPickerOpen(false);
+    setMemberFill(null);
+    // 라인업이 11명보다 적으면 '팀원 N' 으로 채운다 — 서버(잡 라인업)에 저장돼 모든 클립·작업자에게 같은
+    // 등번호로 보인다. 이미 찼으면 서버가 아무것도 안 바꾼다. 실패해도 태깅은 그대로 한다.
+    if (job.job_metadata?.manifest?.team) {
+      void apiJson<MemberFillResult>(`/highlight/fineplay-jobs/${job.id}/lineup/fill-members`, { method: 'POST' })
+        .then((res) => setMemberFill({ jobId: job.id, ...res }))
+        .catch(() => setMemberFill(null));
+    }
     const link = job.job_metadata?.fpa_link;
     if (link?.match_id) {
       setFpaOurSide(link.our_side === 'away' ? 'away' : 'home');
@@ -1671,6 +1694,52 @@ export default function FineplayJobsPage() {
   const addPeriodAtPlayheadRef = useRef(addPeriodAtPlayhead);
   addPeriodAtPlayheadRef.current = addPeriodAtPlayhead;
 
+  // 점수판 팀명·팀 색 자동 채우기 — 신청에 적힌 팀명 그대로(lib/requestTeams), 상대가 비었으면 '상대팀'.
+  // 팀 색은 신청 유니폼 주색(uniform.primaryArgb → jerseyColorArgb). 색이 없는 쪽은 기본값으로 둔다 —
+  // 그러면 아래 '상대 유니폼 색 확인' 이 그대로 뜬다. (2026-12-03 승준 요청)
+  // 작업자가 고친 칸은 두고, 비었거나 직전에 자동으로 넣은 값 그대로인 칸만 채운다. 다른 신청으로 넘어오면 새로 채운다.
+  // 우리 팀이 원정으로 바뀌면(FPA 연결의 우리 팀) 두 쪽이 자리를 바꾼다.
+  const autoNamesRef = useRef<{
+    jobId: string; home: string; away: string; homeColor: string; awayColor: string;
+  } | null>(null);
+  const manifestTeamName = selected?.job_metadata?.manifest?.team?.teamName;
+  const manifestOpponentName = selected?.job_metadata?.manifest?.opponent?.name;
+  const manifestTeamArgb = selected?.job_metadata?.manifest?.team?.uniform?.primaryArgb
+    ?? selected?.job_metadata?.manifest?.team?.jerseyColorArgb;
+  const manifestOpponentArgb = selected?.job_metadata?.manifest?.opponent?.uniform?.primaryArgb
+    ?? selected?.job_metadata?.manifest?.opponent?.jerseyColorArgb;
+  useEffect(() => {
+    const manifest = selected?.job_metadata?.manifest;
+    if (!selected || !manifest?.team) return;
+    const names = requestTeamNames(manifest, fpaOurSide);
+    const colors = requestTeamColors(manifest, fpaOurSide);
+    const auto = {
+      jobId: selected.id,
+      ...names,
+      homeColor: colors.home ?? DEFAULT_SCOREBOARD.homeColor,
+      awayColor: colors.away ?? DEFAULT_SCOREBOARD.awayColor,
+    };
+    const prev = autoNamesRef.current;
+    const sameJob = prev?.jobId === selected.id;
+    setScoreboard((p) => ({
+      ...p,
+      homeName: shouldAutofill(p.homeName, prev?.home, sameJob) ? auto.home : p.homeName,
+      awayName: shouldAutofill(p.awayName, prev?.away, sameJob) ? auto.away : p.awayName,
+      homeColor: shouldAutofill(p.homeColor, prev?.homeColor, sameJob) ? auto.homeColor : p.homeColor,
+      awayColor: shouldAutofill(p.awayColor, prev?.awayColor, sameJob) ? auto.awayColor : p.awayColor,
+    }));
+    autoNamesRef.current = auto;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 이름·색과 작업·우리 팀 쪽이 바뀔 때만
+  }, [selected?.id, manifestTeamName, manifestOpponentName, manifestTeamArgb, manifestOpponentArgb, fpaOurSide]);
+
+  // 상대 유니폼 색 확인 — 신청에 색이 없고 점수판의 상대 색도 기본값 그대로면 만들기 전에 한 번 묻는다(막지는 않음).
+  // 한 작업에서 한 번 확인하면 다시 묻지 않는다.
+  const opponentColorKey = fpaOurSide === 'home' ? 'awayColor' : 'homeColor';
+  const needsUniformCheck = !!selected?.job_metadata?.manifest?.team
+    && opponentUniformMissing(selected?.job_metadata?.manifest)
+    && scoreboard[opponentColorKey] === DEFAULT_SCOREBOARD[opponentColorKey];
+  const uniformCheckedRef = useRef<Set<string>>(new Set());
+
   // 점수판 기본형(fineplay-default)을 서버가 그려 미리보기로 준다 — 수동 태깅과 동일한 그림.
   // 팀명·점수·색이 바뀔 때마다 다시 그린다(400ms 디바운스). 끄면 비운다.
   useEffect(() => {
@@ -1715,6 +1784,16 @@ export default function FineplayJobsPage() {
     if (!selected || !clipTags.length || producing) return;
     // 이미 만든 클립을 못 불러온 채로 일반 생성을 하면 기존 액션이 지워진다 — 막는다.
     if (existingError) return;
+    if (needsUniformCheck && !uniformCheckedRef.current.has(selected.id)) {
+      const ok = window.confirm(
+        '상대팀 유니폼 색을 확인했나요?\n\n'
+        + '신청에 상대 유니폼 색이 없고, 점수판 상대 색도 기본값 그대로입니다.\n'
+        + '영상에서 상대 옷 색을 보고 점수판 색을 맞추면 좋습니다.\n\n'
+        + '[확인]을 누르면 지금 설정으로 만듭니다.',
+      );
+      if (!ok) return;
+      uniformCheckedRef.current.add(selected.id);
+    }
     setProducing(true);
     setProduceError('');
     setProducedLink(null);
@@ -2461,6 +2540,31 @@ export default function FineplayJobsPage() {
                 uniform={selected.job_metadata.manifest.opponent?.uniform}
                 label={selected.job_metadata.manifest.matchKind === 'SCRIMMAGE' ? 'B팀 조끼' : '상대'}
               />
+              {opponentUniformMissing(selected.job_metadata.manifest) ? (
+                <span
+                  style={{ fontSize: 12, color: '#f59e0b' }}
+                  title="신청에 상대 유니폼 색이 없습니다. 영상에서 상대 옷 색을 보고 점수판 색을 맞추세요."
+                >
+                  상대 유니폼 색 없음 · 영상에서 확인
+                </span>
+              ) : null}
+              {memberFill && memberFill.jobId === selected.id && (memberFill.members?.length || memberFill.added.length) ? (
+                <span
+                  style={{ fontSize: 12, color: '#b94b00', fontWeight: 600 }}
+                  title={'신청 라인업에서 번호를 모르는 선발 자리입니다(앱의 \'정보 없는 선수\'). 이 작업의 모든 클립에 같은 번호로 보입니다.\n'
+                    + '번호를 모르는 동안은 이 번호로 찍고(예: 103ss7), 영상에서 번호를 알아보면 그 번호로 찍으세요.\n'
+                    + (memberFill.members ?? memberFill.added).map((p) => `${p.jerseyNumber} ${p.name}`).join('\n')}
+                >
+                  {(() => {
+                    const list = memberFill.members?.length ? memberFill.members : memberFill.added;
+                    const first = list[0];
+                    const last = list[list.length - 1];
+                    return list.length > 1
+                      ? `번호 모르는 선수 ${list.length}명 = ${first.name}~${last.name.replace(/^\D+/, '')} (${first.jerseyNumber}~${last.jerseyNumber}) · 번호를 알아보면 그 번호로`
+                      : `번호 모르는 선수 = ${first.name} (${first.jerseyNumber}) · 번호를 알아보면 그 번호로`;
+                  })()}
+                </span>
+              ) : null}
               <strong style={{ fontSize: 14 }}>
                 {selected.job_metadata.manifest.team.teamName || '(팀명 없음)'}
               </strong>

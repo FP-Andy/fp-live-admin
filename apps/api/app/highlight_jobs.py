@@ -23,7 +23,14 @@ from sqlalchemy.orm import Session
 
 from .db import SessionLocal
 from .fineplay_client import default_client
-from .fineplay_fpa import clip_team_fallback_view, enrich_result_payload, scrimmage_opponent_lineup
+from .fineplay_fpa import (
+    clip_highlight_team,
+    clip_team_fallback_view,
+    enrich_result_payload,
+    hide_unknown_scene_players,
+    scrimmage_opponent_lineup,
+    temp_jerseys_of,
+)
 from . import fineplay_scrimmage
 from . import fineplay_append
 from . import fineplay_periods
@@ -2882,6 +2889,13 @@ def run_fineplay_produce(job_id: str) -> None:
                         # mp4 는 콘솔에서 '씬모션 mp4 포함'을 켰을 때만. sceneData 는 항상.
                         render_mp4=bool(metadata.get("include_scene_motion_mp4")),
                     )
+                    # 번호 모르는 선수(100번대·확인필요) 점 번호는 FinePlay 로 안 보낸다(연결성/33 §1).
+                    # DB 액션(record)의 sceneData 는 원본 그대로 — 콘솔은 103 을 봐야 한다.
+                    hide_unknown_scene_players(
+                        (clip_entry.get("teamView") or {}).get("actions"),
+                        record["actions"],
+                        temp_jerseys=temp_jerseys_of(lineup, scrimmage_opponent_lineup(manifest.raw)),
+                    )
                 if motion_warnings:
                     metadata["scene_motion_status"] = "; ".join(motion_warnings)
                 else:
@@ -2904,6 +2918,13 @@ def run_fineplay_produce(job_id: str) -> None:
                     clip["teamView"] = view
             if fpa_link.get("match_id"):
                 metadata["fpa_enrich_status"] = "failed: 저장된 FPA 로그가 없습니다."
+
+        # 클립 최상위 highlightTeam — 하이라이트만·xFP 둘 다(연결성/33 §1). 팀 모르면 생략.
+        for clip in payload.get("clips") or []:
+            key = str(clip.get("clipKey") or clip.get("fpcClipId") or "")
+            highlight_team = clip_highlight_team(clip_teams.get(key), our_side)
+            if highlight_team:
+                clip["highlightTeam"] = highlight_team
 
         # match–clip–action 기록. 콜백과 독립 — 실패해도 전송은 계속한다.
         try:

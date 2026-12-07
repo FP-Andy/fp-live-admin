@@ -114,6 +114,8 @@ type MatchRow = {
   callback_status?: string | null;
   /** 자체전이면 A팀·B팀 묶음별 상태. 자체전이 아니면 null — 전송 버튼이 하나다. */
   scrimmage?: Partial<Record<'A' | 'B', ScrimmageBundle>> | null;
+  /** 클립 팀이 받는 팀을 가르는 잡인가 — 사전 작업·자체전·대회는 true, 일반 신청은 false. */
+  clip_team_routes?: boolean;
   /** 대회 인입 전송 상태. 'queued'·'sending' 이면 아직 안 끝난 것이다.
    *  그 밖의 값(sent·contract-ok·rejected…·failed…·canceled…)은 전부 끝난 상태라,
    *  다시 보낼 수 있어야 한다. */
@@ -182,6 +184,8 @@ type ClipDetail = ClipRow & {
   match_id: string | null;
   our_side: string;
   team_labels: { home?: string; away?: string };
+  /** 클립 팀이 받는 팀을 가르는 잡인가 — 일반 신청은 false(클립은 신청한 팀에게만 간다). */
+  clip_team_routes?: boolean;
   video_url?: string;
   // 영상이 없을 때 이유 — NO_RENDERED_CLIP(렌더 클립 없음) | STORAGE_NOT_CONFIGURED(저장소 설정 없음)
   video_unavailable_reason?: string | null;
@@ -986,7 +990,8 @@ export default function ClipResultsPage() {
     }
   };
 
-  // 클립 귀속 팀 변경. 이 값이 전송 대상 팀을 가르므로(사전 작업은 사이드별로 나눠 보낸다)
+  // 클립 귀속 팀 변경. 사전 작업·자체전·대회는 이 값이 전송 대상 팀을 가르고(사이드별로 나눠
+  // 보낸다), 일반 신청은 앱의 우리 팀 장면/상대 팀 장면만 가른다(clip_team_routes).
   // 태깅 때 잘못 고른 것을 여기서 바로잡는다. 서버가 잡 메타데이터까지 함께 고쳐
   // 클립을 다시 만들어도 되돌아가지 않는다.
   const saveTeam = async () => {
@@ -1821,7 +1826,9 @@ export default function ClipResultsPage() {
               <button
                 style={{ ...smallBtn, padding: '2px 8px', fontSize: 11 }}
                 onClick={() => setTeamEdit({ clip: detail, next: detail.team_side === 'home' ? 'away' : 'home' })}
-                title="이 클립의 홈/어웨이 귀속을 고칩니다 — 전송 대상 팀이 바뀝니다"
+                title={detail.clip_team_routes === false
+                  ? '이 클립을 우리 팀 장면으로 볼지 상대 팀 장면으로 볼지 고칩니다'
+                  : '이 클립의 홈/어웨이 귀속을 고칩니다 — 전송 대상 팀이 바뀝니다'}
               >팀 수정</button>
             ) : null}
             <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>
@@ -2226,11 +2233,14 @@ export default function ClipResultsPage() {
         </div>
       ) : null}
 
-      {/* 클립 팀 변경 확인 — 전송 대상 팀이 바뀌는 값이라 한 번 물어본다. */}
+      {/* 클립 팀 변경 확인 — 전송 대상 팀이나 앱의 우리/상대 장면이 바뀌는 값이라 한 번 물어본다. */}
       {teamEdit ? ((() => {
         // 상세에서 열면 클립 응답의 라벨을, 목록에서 열면 매치의 팀명을 쓴다.
         const teamEditLabels = detail?.team_labels
           || (selectedMatch ? { home: selectedMatch.home_team, away: selectedMatch.away_team } : undefined);
+        // 일반 신청은 클립이 전부 신청한 팀에게 간다 — 모르면(옛 서버) 예전 경고를 그대로 보인다.
+        const teamRoutes = (detail && detail.id === teamEdit.clip.id ? detail.clip_team_routes : undefined)
+          ?? selectedMatch?.clip_team_routes ?? true;
         return (
         <div
           style={{
@@ -2281,7 +2291,11 @@ export default function ClipResultsPage() {
               background: 'rgba(255,177,74,.08)', border: '1px solid rgba(255,177,74,.25)',
               borderRadius: 8, padding: '8px 10px',
             }}>
-              · 이 값이 <b>전송 대상 팀</b>을 가릅니다 — 틀리면 반대 팀에게 클립이 갑니다.<br />
+              {teamRoutes ? (
+                <>· 이 값이 <b>전송 대상 팀</b>을 가릅니다 — 틀리면 반대 팀에게 클립이 갑니다.<br /></>
+              ) : (
+                <>· 이 클립을 <b>우리 팀 장면</b>으로 볼지 <b>상대 팀 장면</b>으로 볼지 정합니다. 클립은 신청한 팀에게만 갑니다.<br /></>
+              )}
               · 이미 찍어둔 <b>액션의 팀은 바뀌지 않습니다</b> (수비 액션처럼 클립 팀과 달라야 정상인 행이 있습니다).<br />
               · 저장만 됩니다 — 앱에 반영하려면 <b>다시 전송</b>하세요.
             </div>

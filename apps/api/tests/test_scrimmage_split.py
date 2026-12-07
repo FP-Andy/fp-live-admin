@@ -90,6 +90,21 @@ def _sha(payload) -> str:
     return hashlib.sha256(_canon(payload).encode()).hexdigest()
 
 
+def _without_highlight_team(payload):
+    """클립 최상위 highlightTeam(12-07, 연결성/33 §1)을 뗀 사본과 클립별 값.
+
+    해시는 그 전 계약 그대로 두고 — 떼고 나면 한 바이트도 안 바뀌어야 한다 — 새 칸은 따로 본다.
+    """
+    clips, teams = [], {}
+    for clip in payload.get("clips") or []:
+        clip = dict(clip)
+        team = clip.pop("highlightTeam", None)
+        if team is not None:
+            teams[clip["clipKey"][-3:]] = team
+        clips.append(clip)
+    return {**payload, "clips": clips}, teams
+
+
 def _manifest(rid, *, scrimmage=False):
     m = {"analysisRequestId": int(rid), "team": {"teamId": "T1", "teamName": "우리팀"},
          "opponent": {"name": "상대팀"}, "lineup": LINEUP_A}
@@ -185,7 +200,17 @@ class NonScrimmagePayloadUnchangedTest(_Base):
         self.assertNotIn("scrimmageSide", text)
         self.assertNotIn("displayOnly", text)
         self.assertNotIn("finalScore", text)
-        self.assertEqual(_sha(payload), EXPECTED_SHA256[name], f"{name} payload changed:\n{text}")
+        # highlightTeam 만 더해졌다 — 클립 팀(team_side)이 그 전송의 신청 팀 사이드면 OURS.
+        # 004 는 team_side 없는 옛 클립이라 생략된다.
+        base, teams = _without_highlight_team(payload)
+        if name.startswith(("standalone_away", "resend_standalone_away")):
+            expected = {"002": "OURS", "003": "OURS"}
+        elif name.startswith(("standalone_home", "resend_standalone_home")):
+            expected = {"001": "OURS", "005": "OURS"}
+        else:
+            expected = {"001": "OURS", "002": "OPPONENT", "003": "OPPONENT", "005": "OURS"}
+        self.assertEqual(teams, expected, name)
+        self.assertEqual(_sha(base), EXPECTED_SHA256[name], f"{name} payload changed:\n{text}")
 
     def test_builder_output_is_byte_identical(self):
         self.add_job("501", _meta("501"))
@@ -440,7 +465,7 @@ class ScrimmageSplitTest(_Base):
         self.assertEqual(r.status_code, 200, r.text)
         a, b = self.sent()
         allowed = {"clipKey", "fpcClipId", "sourceVideoId", "startTime", "endTime", "highlightVideo",
-                   "mainAction", "title", "isGoal", "displayOnly"}
+                   "mainAction", "title", "isGoal", "displayOnly", "highlightTeam"}
         self.assertEqual([(c["clipKey"][-3:], c.get("displayOnly", False)) for c in a["clips"]],
                          [("001", False), ("002", True), ("004", False), ("005", False)])
         self.assertEqual([(c["clipKey"][-3:], c.get("displayOnly", False)) for c in b["clips"]],

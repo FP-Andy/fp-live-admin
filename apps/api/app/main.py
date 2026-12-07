@@ -139,17 +139,20 @@ from .fineplay_fpa import (
     annotate_action_codes as fineplay_annotate_action_codes,
     base_action_name as fineplay_base_action_name,
     canonical_action_name as fineplay_canonical_action_name,
+    clip_highlight_team as fineplay_clip_highlight_team,
     equal_split_offsets as fineplay_equal_split_offsets,
     pick_primary as fineplay_pick_primary,
     rematch_action_players as fineplay_rematch_action_players,
     scene_action_rows as fineplay_scene_action_rows,
     scrimmage_opponent_lineup as fineplay_scrimmage_opponent_lineup,
+    temp_jerseys_of as fineplay_temp_jerseys_of,
 )
 from .fineplay_models import parse_manifest as fineplay_parse_manifest
 from . import fineplay_scrimmage
 from . import fineplay_append
 from . import fineplay_periods
 from . import fineplay_import
+from . import fineplay_lineup_fill
 from .fineplay_plan import (
     plan_from_manifest as fineplay_plan_from_manifest,
     prepare_payload as fineplay_prepare_payload,
@@ -5833,14 +5836,7 @@ def add_fpa_fineplay_lineup_player(
     # 포지션 슬롯이 없으므로 교체 명단으로 들어간다(선발 포메이션을 흐트러뜨리지 않게). 수기 추가 표시.
     lineup.append({"jerseyNumber": jersey, "name": name, "isSubstitute": True, "manualAdded": True})
 
-    if use_manifest:
-        manifest["lineup"] = lineup
-        metadata["manifest"] = manifest
-    else:
-        link["lineup"] = lineup
-        links[side] = link
-        metadata["links"] = links
-    update_job(db, job.id, job_metadata=metadata)
+    _store_job_lineup(db, job, side, lineup, use_manifest=use_manifest)
     _audit(
         db, "FINEPLAY_LINEUP_PLAYER_ADDED", "highlight_job",
         actor=user, target_id=job.id,
@@ -5848,6 +5844,77 @@ def add_fpa_fineplay_lineup_player(
     )
     db.commit()
     return {"ok": True, "side": side, "jerseyNumber": jersey, "name": name}
+
+
+def _store_job_lineup(db: Session, job: HighlightJob, side: str, lineup: list, *, use_manifest: bool) -> None:
+    """잡 라인업을 저장한다 — claim 잡의 우리 사이드는 manifest.lineup, 그 외는 links.{side}.lineup.
+
+    명단 탭 "선수 추가"와 '팀원 N' 채우기가 같이 쓴다(_fineplay_lineup_sides 가 읽는 자리와 1:1).
+    잡 하나를 그 매치의 모든 클립이 같이 쓰므로 여기 넣으면 어느 클립·어느 작업자에게도 같게 보인다."""
+    metadata = dict(job.job_metadata or {})
+    if use_manifest:
+        manifest = dict(metadata.get("manifest") or {})
+        manifest["lineup"] = lineup
+        metadata["manifest"] = manifest
+    else:
+        links = dict(metadata.get("links") or {})
+        link = dict(links.get(side) or {})
+        link["lineup"] = lineup
+        links[side] = link
+        metadata["links"] = links
+    update_job(db, job.id, job_metadata=metadata)
+
+
+@app.post("/api/highlight/fineplay-jobs/{job_id}/lineup/fill-members")
+def fill_fineplay_lineup_members(
+    job_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_superuser),
+):
+    """신청 팀 선발 중 번호 없는 자리('정보 없는 선수')를 그 자리 그대로 '팀원 1, 팀원 2 …'(101, 102 …)로 바꾸고,
+    선발이 정원(11명)보다 적으면 모자란 만큼 더 넣는다.
+
+    신청·태깅 화면이 작업을 열 때 부른다. 이미 바꿨으면 아무것도 안 바꾼다(여러 번 불러도 한 번).
+    잡 매니페스트에 저장해 모든 클립·작업자에게 같게 보인다. fineplay_lineup_fill 참고.
+    starters 는 **번호 있는** 선발 수다.
+    """
+    job = db.get(HighlightJob, job_id)
+    if not job or job.mode != "fineplay":
+        raise HTTPException(status_code=404, detail="FinePlay 작업을 찾을 수 없습니다.")
+    metadata = job.job_metadata or {}
+    manifest = metadata.get("manifest") or {}
+    our_side = str((metadata.get("fpa_link") or {}).get("our_side") or "home").strip().lower()
+    # 신청 매니페스트가 없는 작업(사전 작업 등)은 신청 팀 라인업이 따로 없다.
+    if not manifest.get("team"):
+        return {"ok": True, "side": our_side, "added": [], "starters": 0, "target": 0}
+    lineup = [e for e in (manifest.get("lineup") or []) if isinstance(e, dict)]
+    formation = str(manifest.get("formation") or "").strip()
+    new_lineup, added = fineplay_lineup_fill.apply_member_fill(lineup, formation)
+    target = fineplay_lineup_fill.starter_target(formation)
+    starters = sum(1 for e in lineup if fineplay_lineup_fill.is_starter(e) and str(e.get("jerseyNumber") or "").strip())
+    if added:
+        _store_job_lineup(db, job, our_side, new_lineup, use_manifest=True)
+        _audit(
+            db, "FINEPLAY_LINEUP_MEMBERS_FILLED", "highlight_job",
+            actor=user, target_id=job.id,
+            details={"side": our_side, "starters": starters, "target": target,
+                     "added": [{"jersey": e["jerseyNumber"], "name": e["name"]} for e in added]},
+        )
+        db.commit()
+    stored = new_lineup if added else lineup
+    return {
+        "ok": True,
+        "side": our_side,
+        "starters": starters,
+        "target": target,
+        "added": [{"jerseyNumber": e["jerseyNumber"], "name": e["name"]} for e in added],
+        # 지금 라인업의 '팀원' 전부 — 화면이 번호 규칙(101~)을 늘 보여 주는 데 쓴다(다시 열어도).
+        "members": [
+            {"jerseyNumber": str(e.get("jerseyNumber") or ""), "name": str(e.get("name") or ""),
+             "positionSlot": str(e.get("positionSlot") or "")}
+            for e in stored if e.get("memberFill")
+        ],
+    }
 
 
 @app.put("/api/fpa/matches/{match_id}/logs", response_model=FpaSavedLogsResponse)
@@ -14482,6 +14549,9 @@ def _fineplay_lineup_sides(job: HighlightJob | None) -> dict[str, dict]:
                 player["bibAmbiguous"] = True
             if entry.get("positionInferred"):
                 player["positionInferred"] = True
+            # '팀원 N'(101~) — 번호를 몰라 FPC 가 붙인 임시 번호. 화면이 점·명단에 '임시'로 표시한다(연결성/32 D5).
+            if entry.get("memberFill"):
+                player["memberFill"] = True
             players.append(player)
         return players
 
@@ -14548,6 +14618,25 @@ def _clip_job_context(db: Session, clip: HighlightClip) -> tuple[HighlightJob | 
     return job, our_side, labels, lineup
 
 
+def _clip_team_routes(job: HighlightJob | None) -> bool:
+    """클립 팀(홈/어웨이)이 클립을 받는 팀을 가르는 잡인가.
+
+    사전 작업(사이드별로 나눠 보냄)·자체전(A·B 묶음)·대회는 그렇다 — 틀리면 반대 팀에게 간다.
+    일반 신청은 클립이 전부 신청한 팀에게 가고, 클립 팀은 앱에서 우리 팀 장면/상대 팀 장면만
+    가른다(최상위 highlightTeam). 어느 쪽인지 모르는 잡(수동 작업 등)은 True — 예전 경고를 유지한다.
+    """
+    if job is None:
+        return True
+    metadata = dict(job.job_metadata or {})
+    if metadata.get("standalone"):
+        return True
+    if fineplay_scrimmage.bundle_sides(metadata) is not None:
+        return True
+    if (metadata.get("manifest") or {}).get("competition"):
+        return True
+    return not (job.mode == "fineplay" and metadata.get("analysis_request_id"))
+
+
 @app.get("/api/highlight/clip-results/matches")
 def clip_result_matches(
     include_archived: bool = False,
@@ -14612,6 +14701,8 @@ def clip_result_matches(
             "callback_status": metadata.get("callback_status"),
             # 자체전이면 A팀·B팀 묶음별 전송 상태·클립 수(ADR-X-0010). 아니면 None.
             "scrimmage": scrimmage,
+            # 클립 팀 변경 확인 문구용 — 클립 팀이 받는 팀을 가르는 잡인가(_clip_team_routes).
+            "clip_team_routes": _clip_team_routes(job),
             # 대회 인입은 뒤에서 도는 작업이라, 화면이 이 값을 보고 끝난 것을 안다.
             "competition_callback_status": metadata.get("competition_callback_status"),
             # 어디까지 갔는지. 서버에 남는 값이라 탭을 옮겼다 와도 그대로 보인다.
@@ -14862,6 +14953,8 @@ def clip_result_detail(
         "team_side": clip.team_side,
         "our_side": our_side,
         "team_labels": labels,
+        # 클립 팀 변경 확인 문구용 — 클립 팀이 받는 팀을 가르는 잡인가(_clip_team_routes).
+        "clip_team_routes": _clip_team_routes(job),
         # 태깅(클립 귀속 dual)의 등번호 검증용 — 사이드별 신청 라인업.
         "lineup_sides": _fineplay_lineup_sides(job),
         # dual 태깅 원본 — 팝업이 이걸 받아 찍었던 장면을 그대로 되살린다.
@@ -15196,8 +15289,12 @@ def clip_result_set_team(
 ):
     """클립의 홈/어웨이 귀속을 고친다 (관리자 전용).
 
-    태깅 시점에 잘못 고른 팀을 나중에 바로잡기 위한 것이다. 이 값이 전송 대상 팀을
-    가르므로(사전 작업은 사이드별로 나눠 보낸다) 틀리면 클립이 반대 팀에게 간다.
+    태깅 시점에 잘못 고른 팀을 나중에 바로잡기 위한 것이다. 이 값이 하는 일은 잡에 따라 다르다
+    (_clip_team_routes):
+    - 일반 신청: 클립은 전부 신청한 팀에게 간다. 이 값은 앱에서 그 클립을 우리 팀 장면으로 볼지
+      상대 팀 장면으로 볼지만 정한다(최상위 highlightTeam·teamView.highlightTeam).
+    - 사전 작업·자체전·대회: 전송 대상 팀을 가른다(사전 작업은 사이드별, 자체전은 A·B 묶음으로
+      나눠 보낸다) — 틀리면 클립이 반대 팀에게 간다.
 
     클립 행과 잡 메타데이터 양쪽을 함께 고친다 — 메타데이터를 두면 클립을 다시 만들 때
     옛 값으로 되돌아간다.
@@ -15549,6 +15646,7 @@ def _build_clip_result_payload(
     on_clip: Callable[[str], None] | None = None,
     opponent_lineup: list[dict] | None = None,
     scrimmage_side: str | None = None,
+    hide_unknown_actors: bool = True,
 ) -> dict:
     """DB의 clip·action 으로 FinePlay 결과 페이로드를 조립한다.
 
@@ -15568,9 +15666,15 @@ def _build_clip_result_payload(
     (opponent_lineup 무시). 원래 클립 안 반대편 액션도 식별 필드(등번호 포함)를 뗀다 — 남기면
     서버가 '확인 필요' 매칭을 만들어 이중 집계로 이어진다. 최상위에 scrimmageSide 를 싣는다.
     주지 않으면(일반·사전 작업·대회) 출력은 이전과 같다.
+
+    모든 클립에 최상위 highlightTeam(OURS/OPPONENT, 팀 모르면 생략)을 싣는다 — 하이라이트만 건도.
+    hide_unknown_actors(기본 켬): 번호 모르는 행위자(FPC 임시 100번대 '팀원 N'·확인필요)는
+    번호·선수 없이 unknownRef 로 내보낸다(볼트 연결성/33 §1). 대회 인입은 다른 계약이라 끈다.
     """
     metadata = dict(job.job_metadata or {})
     fpa_match_id = (metadata.get("fpa_link") or {}).get("match_id")
+    # 임시 번호('팀원 N', memberFill) — 일반 잡은 lineup 을 안 넘기므로 잡 매니페스트 라인업에서도 모은다.
+    temp_jerseys = fineplay_temp_jerseys_of((metadata.get("manifest") or {}).get("lineup"), lineup)
     if scrimmage_side:
         # 반대편은 이 묶음에서 아무도 매칭하지 않는다 — 그 편 기록은 그 편 묶음에서만 센다.
         opponent_lineup = None
@@ -15611,6 +15715,10 @@ def _build_clip_result_payload(
                 entry["title"] = c.title
             # 골/장면 구분 — 하이라이트만 건도 앱이 골 클립을 가릴 수 있게 항상 실어 보낸다.
             entry["isGoal"] = bool(c.is_goal)
+            # 우리 팀 장면/상대 팀 장면 — 앱이 '상대 골' 제목을 가린다. 팀 모르면 생략.
+            highlight_team = fineplay_clip_highlight_team(c.team_side, our_side)
+            if highlight_team:
+                entry["highlightTeam"] = highlight_team
             if display_only:
                 entry["displayOnly"] = True
             payload_clips.append(entry)
@@ -15659,6 +15767,9 @@ def _build_clip_result_payload(
             # 표시용은 압박 분배로도 선수가 생기면 안 된다.
             lineup=None if display_only else lineup,
             opponent_lineup=opponent_lineup,
+            clip_key=c.id,
+            hide_unknown=hide_unknown_actors,
+            temp_jerseys=temp_jerseys,
         )
         video: dict = {}
         if c.horizontal_s3_key:
@@ -15692,6 +15803,9 @@ def _build_clip_result_payload(
             entry["involvedPlayers"] = involved
         # 골/장면 구분 — xFP 건에도 동일 필드로 실어, 앱이 경로에 상관없이 같은 키를 읽게 한다.
         entry["isGoal"] = bool(c.is_goal)
+        highlight_team = fineplay_clip_highlight_team(c.team_side, our_side)
+        if highlight_team:
+            entry["highlightTeam"] = highlight_team
         if display_only:
             fineplay_scrimmage.mark_display_only(entry)
         payload_clips.append(entry)
@@ -16063,6 +16177,8 @@ def _build_competition_payload(
             include_analysis=True,
             render_scene_motion_mp4=bool(metadata.get("include_scene_motion_mp4")),
             on_clip=on_clip,
+            # 대회 결과는 unknownRef 계약이 없다 — 지금처럼 보낸다.
+            hide_unknown_actors=False,
         )
         for clip in side_payload.get("clips") or []:
             key = str(clip.get("clipKey") or clip.get("fpcClipId") or "")
