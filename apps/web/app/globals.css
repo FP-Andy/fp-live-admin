@@ -8303,6 +8303,27 @@ html.fpa-embed .topbar {
   color: #9dbcff;
 }
 
+/* 임시 번호(팀원 N, 101~) — 신청 라인업에서 번호를 몰라 FPC 가 붙인 번호. GK 표식과 같은 자리에 '임시'.
+   잔상일 때는 점선 링을 주황으로 바꿔, 흐리게 깔려 있어도 진짜 번호 선수와 갈리게 한다. (연결성/32 D5) */
+.fpa-live-shell .fpa-dot-temp {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translate(-50%, 1px);
+  font-size: 8px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+  line-height: 1;
+  color: #ffb56d;
+  text-shadow: 0 1px 3px #000, 0 0 6px #000;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.fpa-live-shell .fpa-dual-dot.is-temp .fpa-dot-num {
+  font-style: italic;
+}
+
 /* ── 잔상(ghost) ─────────────────────────────────────────────────────────
    라인업 배치가 깔아둔 '아직 안 쓴' 선수 자리. 실제 점과 한눈에 갈려야 하고,
    동시에 등번호는 읽혀야 한다(누구를 클릭할지 고르는 게 목적이라서).
@@ -8336,6 +8357,10 @@ html.fpa-embed .topbar {
 /* 잔상은 선택 대상이 아니다(누르는 순간 활성화되므로) — 링이 겹쳐 보이지 않게 끈다. */
 .fpa-live-shell .fpa-dual-dot.ghost.selected::after {
   display: none;
+}
+
+.fpa-live-shell .fpa-dual-dot.ghost.is-temp {
+  outline: 1.5px dashed #ffb56d;
 }
 
 /* 피치 헤더의 잔상 개수 뱃지 — A/O 개수와 다른 성격이라 색으로 갈라둔다. */

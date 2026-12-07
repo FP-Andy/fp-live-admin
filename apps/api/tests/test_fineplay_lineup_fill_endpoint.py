@@ -57,6 +57,8 @@ class FillEndpointTest(unittest.TestCase):
             sides = main._fineplay_lineup_sides(db.get(HighlightJob, 'j1'))
             self.assertEqual(len(sides['home']['players']), 11)
             self.assertIn('팀원 9', [p['name'] for p in sides['home']['players']])
+            self.assertTrue(all(p.get('memberFill') for p in sides['home']['players'] if p['name'].startswith('팀원')))
+            self.assertFalse(any(p.get('memberFill') for p in sides['home']['players'] if not p['name'].startswith('팀원')))
             self.assertEqual(db.query(AuditLog).count(), 1)
         with self.sessions() as db:
             again = main.fill_fineplay_lineup_members('j1', db=db, user=None)

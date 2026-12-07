@@ -14491,6 +14491,9 @@ def _fineplay_lineup_sides(job: HighlightJob | None) -> dict[str, dict]:
                 player["bibAmbiguous"] = True
             if entry.get("positionInferred"):
                 player["positionInferred"] = True
+            # '팀원 N'(101~) — 번호를 몰라 FPC 가 붙인 임시 번호. 화면이 점·명단에 '임시'로 표시한다(연결성/32 D5).
+            if entry.get("memberFill"):
+                player["memberFill"] = True
             players.append(player)
         return players
 
