@@ -119,11 +119,46 @@ def individual_pressure(event):
     return _effect(event, event["actor_id"], "VERIFIED_PRESS_APPROACH", min(64, 55 + distance), context)
 
 
-def cooperating_defenders(event, effects):
+def _distance_credit(event, effects, settings):
+    value = max((effect["effect_score"] for effect in effects
+                 if effect.get("basis") in OPPONENT_EPV_BASES | {"pc"}
+                 or effect.get("evidence") == "shot_block"), default=50)
+    if value <= 50:
+        return []
+    owner = event["actor_id"]
+    radius = settings["radiusMeters"]
+    minimum, maximum = settings["minFactor"], settings["maxFactor"]
+    nearby = {}
+    for candidate in event.get("candidate_df2_teammate_distances", ()):
+        actor, distance = candidate.get("actor_id"), candidate.get("distance_m")
+        if (actor and actor != owner and type(distance) in (int, float)
+                and 0 <= distance <= radius):
+            nearby[actor] = min(distance, nearby.get(actor, distance))
+    if not nearby:
+        return []
+
+    def credit(actor, factor, distance):
+        effect = _effect(event, actor, "DF2_COVERING_TEAMMATE", 50 + (value - 50) * factor,
+                         ["cooperative_defence"])
+        return {**effect, "source_actor_id": owner, "credit_factor": round(factor, 4),
+                "credit_distance_m": distance, "source_effect_score": value}
+
+    closest = sorted(nearby.items(), key=lambda candidate: (candidate[1], candidate[0]))
+    recipients = [(actor, maximum - (maximum - minimum) * distance / radius, distance)
+                  for actor, distance in closest[:settings["maxTeammates"]]]
+    assists = [credit(*recipient) for recipient in recipients if recipient[1] > 0]
+    return [credit(owner, 1, 0), *assists] if assists else []
+
+
+def cooperating_defenders(event, effects, settings=None):
     """Credit only named companions with a measured positive shared intervention."""
-    companions = event.get("candidate_cooperative_defenders", ())
-    if (not companions or event.get("profile_bound") is not True or event.get("outcome") != "success"
+    if (event.get("profile_bound") is not True or event.get("outcome") != "success"
             or not all(event.get(key) for key in ("event_id", "clip_id", "match_id", "actor_id"))):
+        return []
+    if settings is not None:
+        return _distance_credit(event, effects, settings)
+    companions = event.get("candidate_cooperative_defenders", ())
+    if not companions:
         return []
     value = max((effect["effect_score"] for effect in effects
                  if effect.get("basis") in OPPONENT_EPV_BASES | {"pc"}), default=50)

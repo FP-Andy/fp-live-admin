@@ -343,7 +343,7 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
                 include_gk_completed_pass=include_gk_completed_pass,
             ):
                 append_verified(effect, source_key)
-            for effect in cooperating_defenders(event, measured):
+            for effect in cooperating_defenders(event, measured, axes.get("df2TeammateCredit")):
                 append_verified(effect, source_key)
         if position == "FW":
             supplemental_effects = (link_effect(event), score_front_supplement(event, config))

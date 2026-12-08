@@ -96,6 +96,34 @@ test('goalkeeper distance and gate overrides round trip through supported Lab dr
   assert.match(validateChanges({ axisConditions: changes.axisConditions }, legacy), /지원하지 않는 장면 조건/);
 });
 
+test('DF2 teammate credit survives opening and saving a version and can be cleared', () => {
+  const supported = {
+    ...catalog,
+    verifiedCoverageAxes: [{ id: 'DF2' }],
+    df2TeammateCredit: {
+      defaults: { radiusMeters: 10, maxFactor: 0.9, minFactor: 0.3, maxTeammates: 2 },
+      ranges: { radiusMeters: { min: 1, max: 30 }, maxFactor: { min: 0, max: 1 },
+        minFactor: { min: 0, max: 1 }, maxTeammates: { min: 1, max: 2 } },
+    },
+  };
+  const changes = { verifiedCoverageEvidence: true, df2TeammateCredit: { radiusMeters: 8, maxFactor: 0.75, maxTeammates: 1 } };
+  const draft = normalizeChanges(changes, supported);
+  assert.deepEqual(plain(draft), changes);
+  assert.equal(validateChanges(draft, supported), null);
+  const restored = readDraft(JSON.stringify({ requestIds: [], changes: draft })).changes;
+  assert.deepEqual(plain(normalizeChanges(restored, supported)), changes);
+  assert.equal(normalizeChanges(restored, catalog).df2TeammateCredit, undefined);
+  assert.equal(normalizeChanges({ ...restored, verifiedCoverageEvidence: false }, supported).df2TeammateCredit, undefined);
+  assert.equal(normalizeChanges({ ...restored, df2TeammateCredit: null }, supported).df2TeammateCredit, undefined);
+  assert.deepEqual(plain(normalizeChanges({ ...restored, df2TeammateCredit: {} }, supported).df2TeammateCredit), {});
+
+  assert.equal(readDraft(JSON.stringify({ requestIds: [], changes: { df2TeammateCredit: { radiusMeters: '8' } } }))
+    .changes.df2TeammateCredit, undefined);
+  assert.match(validateChanges({ ...changes, df2TeammateCredit: { radiusMeters: 31 } }, supported), /1~30/);
+  assert.match(validateChanges({ ...changes, df2TeammateCredit: { maxTeammates: 1.5 } }, supported), /정수/);
+  assert.match(validateChanges({ ...changes, df2TeammateCredit: { maxFactor: 0.2 } }, supported), /최소 비율/);
+});
+
 test('browser drafts retain candidate-only event changes and discard unknown official IDs', () => {
   const entry = { name: '회복 질주', eventType: 'Recovery Sprint', documentedCode: 'qa', tags: ['Success'], description: '실험용' };
   const saved = readDraft(JSON.stringify({ requestIds: [], changes: {

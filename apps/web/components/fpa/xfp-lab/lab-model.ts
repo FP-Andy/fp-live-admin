@@ -23,6 +23,9 @@ export type AxisCondition = Partial<Record<AxisConditionRange, [number | null, n
   enabled?: boolean; outcome?: AxisConditionOutcome; requireReceiver?: boolean; requireRetention?: boolean;
   useDefaultGate?: boolean; excludeGoalsConceded?: boolean;
 };
+const DF2_TEAMMATE_CREDIT_FIELDS = ['radiusMeters', 'maxFactor', 'minFactor', 'maxTeammates'] as const;
+type Df2TeammateCreditField = typeof DF2_TEAMMATE_CREDIT_FIELDS[number];
+type Df2TeammateCredit = Record<Df2TeammateCreditField, number>;
 export type LabCatalog = {
   version: string;
   actionVersion?: string;
@@ -40,6 +43,7 @@ export type LabCatalog = {
   axisConditionRanges?: Partial<Record<AxisConditionRange, { name: string; min: number; max: number }>>;
   axisConditionOptions?: { useDefaultGate?: boolean; excludeGoalsConceded?: boolean };
   gkLongDistribution?: { defaultMeters: number; minMeters: number; maxMeters: number };
+  df2TeammateCredit?: { defaults: Df2TeammateCredit; ranges: Record<Df2TeammateCreditField, { min: number; max: number }> };
 };
 
 export type EventDraft = {
@@ -56,6 +60,7 @@ export type LabChanges = {
   axisWeights?: Record<string, Record<string, number>>;
   axisConditions?: Record<string, Record<string, AxisCondition>>;
   gkLongDistributionMinMeters?: number;
+  df2TeammateCredit?: Partial<Df2TeammateCredit> | null;
   roleWeights?: Record<string, Record<string, number>>;
   roleDefinitions?: Record<string, RoleDraft>;
 };
@@ -278,6 +283,16 @@ function axisConditionMaps(value: unknown): NonNullable<LabChanges['axisConditio
   return result;
 }
 
+function df2TeammateCreditDraft(value: unknown): Partial<Df2TeammateCredit> | undefined {
+  if (!isRecord(value)) return undefined;
+  const fields = Object.keys(value);
+  const values = numbers(value);
+  if (fields.length !== Object.keys(values).length || fields.some(key => !DF2_TEAMMATE_CREDIT_FIELDS.some(field => field === key))) {
+    return undefined;
+  }
+  return values;
+}
+
 function eventDrafts(input: unknown): NonNullable<LabChanges['eventDefinitions']> {
   if (!isRecord(input)) return {};
   const result: NonNullable<LabChanges['eventDefinitions']> = {};
@@ -322,6 +337,7 @@ export function readDraft(raw: string | null): LabDraft | null {
     const eventDefinitions = eventDrafts(value.changes.eventDefinitions);
     const axisConditions = axisConditionMaps(value.changes.axisConditions);
     const gkDistance = value.changes.gkLongDistributionMinMeters;
+    const df2TeammateCredit = df2TeammateCreditDraft(value.changes.df2TeammateCredit);
     const scope = value.scope === 'all' || value.scope === 'selected' ? value.scope : undefined;
     return { requestIds, ...(scope ? { scope } : {}), changes: {
       ...(value.changes.axisCoveragePilot === true ? { axisCoveragePilot: true } : {}),
@@ -331,6 +347,7 @@ export function readDraft(raw: string | null): LabDraft | null {
       axisWeights: weightMaps(value.changes.axisWeights),
       ...(Object.keys(axisConditions).length ? { axisConditions } : {}),
       ...(typeof gkDistance === 'number' && Number.isFinite(gkDistance) ? { gkLongDistributionMinMeters: gkDistance } : {}),
+      ...(df2TeammateCredit ? { df2TeammateCredit } : {}),
       ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
       ...(Object.keys(roleDefinitions).length ? { roleDefinitions } : {}),
       ...(Object.keys(eventDefinitions).length ? { eventDefinitions } : {}),
@@ -396,15 +413,18 @@ export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabC
     ))],
   ));
   const roleDefinitions = Object.fromEntries(Object.entries(roleDrafts(changes.roleDefinitions)).filter(([id]) => roles.has(id)));
+  const verifiedCoverage = changes.verifiedCoverageEvidence && !!catalog.verifiedCoverageAxes?.length;
   return {
     ...(changes.axisCoveragePilot && catalog.axisCoverageRules ? { axisCoveragePilot: true } : {}),
     ...(changes.midfieldOutcomeEvidence && catalog.midfieldOutcomeAxes?.length ? { midfieldOutcomeEvidence: true } : {}),
-    ...(changes.verifiedCoverageEvidence && catalog.verifiedCoverageAxes?.length ? { verifiedCoverageEvidence: true } : {}),
+    ...(verifiedCoverage ? { verifiedCoverageEvidence: true } : {}),
     ...(Object.keys(actionMeans).length ? { actionMeans } : {}),
     ...(Object.keys(axisWeights).length ? { axisWeights } : {}),
     ...(Object.keys(axisConditions).length ? { axisConditions } : {}),
     ...(catalog.gkLongDistribution && changes.gkLongDistributionMinMeters !== undefined
       ? { gkLongDistributionMinMeters: changes.gkLongDistributionMinMeters } : {}),
+    ...(verifiedCoverage && catalog.df2TeammateCredit && changes.df2TeammateCredit != null
+      ? { df2TeammateCredit: changes.df2TeammateCredit } : {}),
     ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
     ...(Object.keys(roleDefinitions).length ? { roleDefinitions } : {}),
     ...(Object.keys(eventDefinitions).length ? { eventDefinitions } : {}),
@@ -425,6 +445,22 @@ export function validateChanges(changes: LabChanges, catalog: LabCatalog): strin
     if (!Number.isFinite(gkDistance) || gkDistance < range.minMeters || gkDistance > range.maxMeters) {
       return `긴 배급 기준을 ${range.minMeters}~${range.maxMeters}m로 입력하세요.`;
     }
+  }
+  const teammateCredit = changes.df2TeammateCredit;
+  if (teammateCredit != null) {
+    const config = catalog.df2TeammateCredit;
+    if (!config || !changes.verifiedCoverageEvidence) return '동료 거리 반영에는 확인된 경기 장면 반영이 필요합니다.';
+    if (!df2TeammateCreditDraft(teammateCredit)) return '동료 거리 반영 설정에 유효한 숫자를 입력하세요.';
+    const effective = { ...config.defaults, ...teammateCredit };
+    for (const field of DF2_TEAMMATE_CREDIT_FIELDS) {
+      const { min, max } = config.ranges[field];
+      const value = effective[field];
+      if (!Number.isFinite(value) || value < min || value > max) {
+        return `동료 거리 반영의 ${field} 값은 ${min}~${max} 범위여야 합니다.`;
+      }
+    }
+    if (!Number.isInteger(effective.maxTeammates)) return '동료 수는 정수여야 합니다.';
+    if (effective.minFactor > effective.maxFactor) return '동료 반영 최소 비율은 최대 비율보다 클 수 없습니다.';
   }
   for (const [id, value] of Object.entries(changes.actionMeans ?? {})) {
     const action = catalog.actions.find(action => action.id === id);

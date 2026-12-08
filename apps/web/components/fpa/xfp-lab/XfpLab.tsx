@@ -115,12 +115,13 @@ function XfpLabWorkspace() {
   const draft = catalog ? normalizeChanges(changes, catalog) : changes;
   const validation = catalog ? validateChanges(draft, catalog) : null;
   const changedRoles = new Set([...Object.keys(draft.roleWeights ?? {}), ...Object.keys(draft.roleDefinitions ?? {})]).size;
-  const changedAxes = new Set([...Object.keys(draft.axisWeights ?? {}), ...Object.keys(draft.axisConditions ?? {})]).size;
+  const changedAxes = new Set([...Object.keys(draft.axisWeights ?? {}), ...Object.keys(draft.axisConditions ?? {})]);
+  if (draft.df2TeammateCredit) changedAxes.add('DF2');
   const changedExperiments = [draft.axisCoveragePilot, draft.midfieldOutcomeEvidence, draft.verifiedCoverageEvidence]
     .filter(enabled => enabled === true).length;
   const changedDistance = draft.gkLongDistributionMinMeters === undefined ? 0 : 1;
   const changeCount = [draft.eventDefinitions, draft.actionMeans]
-    .reduce((count, group) => count + Object.keys(group ?? {}).length, changedRoles + changedAxes + changedExperiments + changedDistance);
+    .reduce((count, group) => count + Object.keys(group ?? {}).length, changedRoles + changedAxes.size + changedExperiments + changedDistance);
   const changesKey = JSON.stringify(draft);
   const comparisonStale = comparison != null && comparison.changesKey !== changesKey;
   const scopeChanged = pinned != null && (pinned.scope !== scopeMode ||
@@ -281,7 +282,11 @@ function XfpLabWorkspace() {
       window.localStorage.setItem(draftKey, JSON.stringify({
         scope: previous?.scope ?? scopeMode,
         requestIds: previous?.requestIds ?? requestIds ?? [],
-        changes: { ...previous?.changes, eventDefinitions },
+        changes: {
+          ...previous?.changes, eventDefinitions,
+          df2TeammateCredit: draft.df2TeammateCredit,
+          ...(draft.df2TeammateCredit ? { verifiedCoverageEvidence: true } : {}),
+        },
       }));
       setDraftFeedback('이벤트 정의를 이 브라우저의 초안에 저장했습니다.');
     } catch {

@@ -726,6 +726,7 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
   const shownHistogram = shown?.[cohort];
   const edges = replay?.candidate.distributions?.binEdges ?? replay?.baseline.distributions?.binEdges;
   const coverageRules = catalog.axisCoverageRules?.[axis.id];
+  const hasTeammateCredit = axis.id === 'DF2' && changes.df2TeammateCredit != null;
 
   const edit = (values?: Record<string, number>) => setChanges(old => {
     const axisWeights = { ...old.axisWeights };
@@ -735,7 +736,7 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
     const retained = Object.fromEntries(Object.entries(axisConditions[axis.id] ?? {}).filter(([id]) => (values?.[id] ?? 0) > 0));
     if (Object.keys(retained).length) axisConditions[axis.id] = retained;
     else delete axisConditions[axis.id];
-    return { ...old, axisWeights, axisConditions };
+    return { ...old, axisWeights, axisConditions, ...(!values && axis.id === 'DF2' ? { df2TeammateCredit: undefined } : {}) };
   });
   const editCondition = (action: string, rule?: AxisCondition) => setChanges(old => {
     const axisConditions = { ...old.axisConditions };
@@ -842,7 +843,7 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
           edit({ ...weights, [actionToAdd]: 0 });
           setActionToAdd('');
         }}>추가</button>
-        {(changes.axisWeights?.[axis.id] || rules) && <button type="button" onClick={() => edit()}>이 축 되돌리기</button>}
+        {(changes.axisWeights?.[axis.id] || rules || hasTeammateCredit) && <button type="button" onClick={() => edit()}>이 축 되돌리기</button>}
       </div>
       <p className="field-help">가중치 합계가 100%일 때 재계산할 수 있습니다.</p></>}
     </div>
