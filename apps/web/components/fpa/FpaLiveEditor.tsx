@@ -303,7 +303,7 @@ function parseMemoLines(memo: string): MemoLine[] {
 type RosterPlayer = {
   jersey: string; name?: string; positionSlot: string; isSubstitute: boolean;
   bib?: boolean; rosterNumber?: string; bibAmbiguous?: boolean; positionInferred?: boolean;
-  // 임시 팀원(101~)에게 진짜 번호를 지정했을 때 원래 임시 번호. 지정 뒤 옛 번호를 쳐도 진짜 번호로 찍는다(볼트 연결성/32 D4).
+  // 임시 팀원(101~)에게 진짜 번호를 지정했을 때 원래 임시 번호 — 명단 '임시 103→' 표시·메모 줄 잇기에만 쓴다(옛 번호 자동 변환은 안 함, 12-08 승준).
   tempFrom?: string;
 };
 
@@ -3554,10 +3554,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
     setDirection((prev) => (prev === 'right' ? 'left' : 'right'));
   };
 
-  const typedStatInput = statInput;
   const addLog = async () => {
-    // 임시 팀원에게 진짜 번호를 지정했으면 옛 임시 번호(103)를 진짜 번호(14)로 바꿔 찍는다 — 입력 아래 안내로 미리 보인다.
-    const statInput = aliasTempInput(typedStatInput);
     if (!statInput.trim()) return;
     if (pendingXgot) {
       setStatus('진행 중인 xGOT 입력을 먼저 완료하세요');
@@ -4142,26 +4139,6 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
 
   // 임시 팀원 진짜 번호 지정 — 명단 탭에서 열려 있는 입력(한 번에 한 줄).
   const [renumber, setRenumber] = useState<{ side: TeamSide; jersey: string; value: string } | null>(null);
-  // 지정한 번호 대응 — 팀별 {옛 임시 번호 → 진짜 번호}.
-  const tempAlias = useMemo(() => {
-    const out: Partial<Record<TeamSide, Map<string, string>>> = {};
-    (['home', 'away'] as const).forEach((side) => {
-      const pairs = (effectiveRoster[side] ?? []).filter((p) => p.tempFrom).map((p): [string, string] => [p.tempFrom as string, p.jersey]);
-      if (pairs.length) out[side] = new Map(pairs);
-    });
-    return out;
-  }, [effectiveRoster]);
-  /** 입력 코드의 행위자·받는 사람 번호 중 지정된 옛 임시 번호를 진짜 번호로 바꾼다(103ss108 → 14ss108). */
-  const aliasTempInput = (input: string, side: TeamSide = team) => {
-    const alias = tempAlias[side];
-    if (!alias?.size) return input;
-    const [base, ...rest] = input.split('.');
-    const swapped = base
-      .replace(/^(\s*)(\d+)/, (_m, sp: string, n: string) => sp + (alias.get(n) ?? n))
-      .replace(/([a-z])(\d+)(\s*)$/i, (_m, c: string, n: string, sp: string) => c + (alias.get(n) ?? n) + sp);
-    return [swapped, ...rest].join('.');
-  };
-
   /** 임시 팀원(101~)의 진짜 등번호를 알게 됐을 때 — '이 클립부터' 그 번호로 간다(볼트 연결성/32 D4·D6).
    *  앞 클립과 이미 씬이 있는 뒤 클립은 찍은 번호 그대로(명단 이어 적용 규칙). 앱에는 이 클립부터 진짜 번호(NO.14)로 간다. */
   const assignTempNumber = (side: TeamSide, oldJersey: string, raw: string) => {
@@ -4187,7 +4164,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
     setRenumber(null);
     const tagged = rows.some((r) => String(r.Player ?? '').trim() === oldJersey || String(r.Receiver ?? '').trim() === oldJersey);
     setStatus(
-      `${(row.name || '임시 팀원').replace(/\s+/g, ' ')} → ${next}번. 이 클립부터 ${next}번으로 갑니다 · 앞으로 ${from}을 쳐도 ${next}로 찍혀요`
+      `${(row.name || '임시 팀원').replace(/\s+/g, ' ')} → ${next}번. 이 클립부터 ${next}번으로 갑니다`
       + (tagged ? ` · 이 클립에서 이미 ${oldJersey}로 찍은 액션은 그대로예요(필요하면 다시 찍기)` : ''),
     );
   };
@@ -6098,29 +6075,18 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
               <button type="button" aria-label="닫기" onClick={() => setUnknownHelpOpen(false)}>×</button>
             </div>
             <div className="fpa-unknown-help-step">
-              <div className="q">① 영상에서 등번호가 <b>확실히</b> 보인다</div>
-              <div className="a">→ <b>그 번호</b>로 찍기 <code>14ss10</code></div>
-              <div className="n">라인업에 없는 번호여도 괜찮아요. 앱: <b>NO.14</b>로 보여요.</div>
+              <div className="q">① 번호가 보인다 → <b>그 번호</b> <code>14ss10</code></div>
             </div>
             <div className="fpa-unknown-help-step">
-              <div className="q">② 번호는 안 보이지만 <b>누군지 안다</b></div>
-              <div className="a">· 라인업에 번호가 있는 선수 → <b>그 선수 번호</b> <code>7ss10</code></div>
-              <div className="a">· 라인업 <b>빈자리</b> 선수 → <b>임시 팀원 번호</b>(101~) <code>103ss10</code></div>
-              <div className="n">임시 팀원은 피치의 점선 '유령' 점이에요. 같은 사람은 경기 내내 같은 번호로. 나중에 진짜 번호가 보이면 그 클립부터 진짜 번호로.</div>
+              <div className="q">② 누군지 모른다·번호가 안 보인다 → <b>임시 번호</b>(101~) <code>103ss10</code></div>
+              <div className="n">라인업 선수라 누군지 알면 그 선수 번호로. 한 장면에 모르는 사람이 둘이면 번호만 다르게.</div>
             </div>
             <div className="fpa-unknown-help-step">
-              <div className="q">③ <b>누군지 모르겠다</b>(겹침·가림·흐림)</div>
-              <div className="a">→ 편한 쪽으로: <b>임시 번호 아무거나</b>(101~) <code>107ss10</code> · <code>100ss10</code> · 또는 아무 번호 + <b>? 확인필요</b></div>
-              <div className="n">앱에선 셋 다 똑같이 '팀원 n'으로 가요. 한 장면에 모르는 사람이 둘이면 번호만 다르게. 이미 '번호 지정'한 임시 번호는 피하세요(진짜 번호로 바뀌어요).</div>
+              <div className="q">③ 임시 팀원의 진짜 번호를 알게 됐다 → <b>명단 탭 [번호 지정]</b></div>
+              <div className="n">이 클립부터 그 번호로 바뀌어요. 이후엔 그 번호로 찍으면 돼요.</div>
             </div>
             <div className="fpa-unknown-help-app">
-              <b>앱에서는</b> ②의 임시 팀원과 ③ 확인필요 선수는 번호 없이 <b>'팀원 1', '팀원 2'</b>로 보이고, 사용자가 클립에서 직접 연결해요.
-            </div>
-            <div className="fpa-unknown-help-warn">
-              <b>주의</b>
-              <span>· 짐작한 번호로 찍었는데 ? 확인필요를 안 켜면 → 그 번호 선수의 기록이 돼요.</span>
-              <span>· 빈자리 선수의 번호가 보였을 때 '선수 추가'는 쓰지 마세요 → 같은 사람이 둘이 돼요. 그냥 그 번호로 찍으면 돼요.</span>
-              <span>· 임시 팀원 번호에 ? 확인필요를 같이 켤 필요는 없어요.</span>
+              앱에선 임시 번호 선수가 번호 없이 <b>'팀원 1', '팀원 2'</b>로 보이고, 사용자가 직접 연결해요.
             </div>
           </div>
         ) : null}
@@ -6205,7 +6171,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
           <span className="alt temp" title="신청 라인업에서 번호를 몰라 붙인 임시 번호입니다. 진짜 번호를 알게 되면 '번호 지정'을 누르세요.">임시</span>
         ) : null}
         {player.tempFrom ? (
-          <span className="alt assigned" title={`임시 ${player.tempFrom}번이던 선수 — 이 클립부터 ${player.jersey}번. ${player.tempFrom}을 쳐도 ${player.jersey}로 찍힙니다.`}>
+          <span className="alt assigned" title={`임시 ${player.tempFrom}번이던 선수 — 이 클립부터 ${player.jersey}번으로 찍으세요.`}>
             임시 {player.tempFrom}→
           </span>
         ) : null}
@@ -6462,9 +6428,6 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
           ↵
         </button>
       </div>
-      {statInput.trim() && aliasTempInput(statInput) !== statInput ? (
-        <div className="fpa-stat-alias">지정한 번호로 찍혀요 → <code>{aliasTempInput(statInput).trim()}</code></div>
-      ) : null}
     </div>
   );
 

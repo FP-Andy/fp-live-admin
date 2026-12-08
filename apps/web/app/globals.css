@@ -8668,7 +8668,7 @@ html.fpa-embed .topbar {
   font-weight: 800; font-size: 12px; line-height: 1;
 }
 .fpa-live-shell .fpa-unknown-help {
-  position: absolute; top: calc(100% + 6px); right: 0; z-index: 40; width: 400px;
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 40; width: 380px;
   padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border-ghost, #3a3a42);
   background: var(--surface-card, #1d2129); color: var(--text, #eef0f4);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35); font-size: 12px; line-height: 1.55; text-align: left;
@@ -8706,8 +8706,6 @@ html.fpa-embed .topbar {
 }
 .fpa-live-shell .fpa-roster-row .fpa-renumber button:disabled { opacity: .45; cursor: default; }
 .fpa-live-shell .fpa-roster-row .fpa-renumber button.x { background: transparent; color: rgba(255, 255, 255, .6); border-color: rgba(255, 255, 255, .2); }
-.fpa-stat-alias { margin-top: 4px; font-size: 11.5px; color: #8fd3c8; }
-.fpa-stat-alias code { padding: 0 5px; border-radius: 4px; background: rgba(20, 184, 166, .15); color: #c6f1ea; }
 
 /* 선수 메모 탭(12-08) */
 .fpa-side-tabs button.has-memo::after { content: ''; display: inline-block; width: 5px; height: 5px; margin-left: 4px; border-radius: 50%; background: #ff7400; vertical-align: middle; }
@@ -8732,3 +8730,7 @@ html.fpa-embed .topbar {
   background: #1f2024; border: 1px solid rgba(255, 116, 0, .5); box-shadow: 0 6px 20px rgba(0, 0, 0, .5);
   font-size: 12px; line-height: 1.5; color: #f2f2f2; white-space: pre-wrap;
 }
+/* 메모 탭이 붙어 머리줄이 좁아짐 — 탭·버튼 글자가 세로로 꺾이지 않게(12-08) */
+.fpa-scene-summary .fpa-panel-header { flex-wrap: wrap; row-gap: 6px; }
+.fpa-scene-summary .fpa-side-tabs button { white-space: nowrap; padding: 4px 10px; }
+.fpa-scene-summary .fpa-scene-new, .fpa-scene-summary .fpa-scene-save { white-space: nowrap; }
