@@ -44,6 +44,7 @@
 !apps/web/public/kbl-grayzone/body-direction.mjs
 !apps/web/public/kbl-grayzone/brand.css
 !apps/web/public/kbl-grayzone/broadcast.mjs
+!apps/web/public/kbl-grayzone/broadcast-box-overlay.mjs
 !apps/web/public/kbl-grayzone/button-usage.mjs
 !apps/web/public/kbl-grayzone/comment-csv.mjs
 !apps/web/public/kbl-grayzone/case.css
