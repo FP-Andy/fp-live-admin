@@ -1456,9 +1456,9 @@ export default function FineplayJobsPage() {
       <div style={{
         display: 'flex', alignItems: 'center', gap: 8, fontSize: 13,
         padding: '5px 10px', borderRadius: 6,
-        background: 'rgba(255,116,0,0.08)', border: '1px dashed rgba(255,116,0,0.55)',
+        background: 'rgba(20,184,166,0.08)', border: '1px dashed rgba(20,184,166,0.6)',
       }}>
-        <span style={{ ...badgeStyle, background: 'rgba(255,116,0,.18)', color: '#FF7400' }}>구간 카드</span>
+        <span style={{ ...badgeStyle, background: 'rgba(20,184,166,.18)', color: '#14B8A6' }}>구간 카드</span>
         <strong>{tag.period.label}</strong>
         <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>앱 전체 하이라이트에서 아래 클립 앞에 나옵니다</span>
         <button style={{ ...smallBtn, marginLeft: 'auto' }} onClick={() => openPeriodEditor(tag)}>미리보기·고치기</button>
@@ -1503,7 +1503,7 @@ export default function FineplayJobsPage() {
               <button
                 key={k}
                 style={draft.kind === k
-                  ? { ...smallBtn, background: '#FF7400', borderColor: 'transparent', color: '#fff' }
+                  ? { ...smallBtn, background: '#14B8A6', borderColor: 'transparent', color: '#04211d' }
                   : smallBtn}
                 onClick={() => setPeriodEdit({ ...periodEdit, draft: { kind: k, label: '' } })}
               >
@@ -3064,12 +3064,12 @@ export default function FineplayJobsPage() {
                   <span style={{ color: '#2158E8', fontWeight: 700 }}>R</span> 원정 골
                 </button>
                 <button
-                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#FF7400', borderStyle: 'dashed' }}
+                  style={{ ...smallBtn, padding: '8px 12px', borderColor: '#14B8A6', borderStyle: 'dashed' }}
                   title="구간 카드 — T (한글 ㅅ). 지금 위치 다음 클립 앞에 '전반전'·'후반전' 같은 카드를 넣는다(영상에 넣지 않음)"
                   disabled={!tags.some((t) => !t.scoreOnly)}
                   onClick={addPeriodAtPlayhead}
                 >
-                  <span style={{ color: '#FF7400', fontWeight: 700 }}>T</span> 구간 카드
+                  <span style={{ color: '#14B8A6', fontWeight: 700 }}>T</span> 구간 카드
                 </button>
                 <span style={{ fontSize: 13, color: 'var(--muted, #999)' }}>
                   {fmt(current)} / {fmt(duration)}
