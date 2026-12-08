@@ -54,4 +54,10 @@ MF2·MF3·MF5의 이벤트 결과 근거를 실험할 때는 `changes: {"midfiel
 
 DF2 협력 수비에서는 수비 개입자의 같은 이벤트에서 확인된 동료의 위치를 `changes.df2TeammateCredit`로 실험한다. `verifiedCoverageEvidence`가 켜진 개선본에서 `{"df2TeammateCredit":{}}`으로 처음 활성화하면 반경 `10m`, 최대·최소 반영 비율 `0.9`, `0.3`, 최대 동료 수 `2`를 사용한다. `{"df2TeammateCredit":{"radiusMeters":8}}`처럼 반경을 지정할 수 있다. 허용 범위는 반경 `1~30m`, 비율 `0~1`, 동료 수 `1~2명`이며 `minFactor`는 `maxFactor` 이하여야 한다. 저장본에서 일부 필드만 바꾸면 다른 값은 유지되고, `null`을 보내면 동료 거리 반영에 대한 재정의를 제거한다. 설정을 바꾼 프리뷰에는 DF2 결과가 포함된다.
 
+축 점수 보정 실험에는 `changes.axisCalibration`으로 미리 계산한 선수 표본의 기준표를 지정한다. 예를 들어 `{"axisCalibration":{"references":{"MF4":{"mean":68.5,"stdev":5.2,"players":12}}}}`는 MF4에만 고정 기준표를 적용한다. 기본 목표 평균은 `75`, 목표 표준편차는 `8`, 표준편차 확대 배율의 상한은 `1.5`다. `targetMean`은 `60~90`, `targetSigma`는 `1~20`, `maxSpreadMultiplier`는 `1~3` 범위에서 조정할 수 있다. 각 기준표의 평균은 `50~100`, 표준편차는 `0` 초과 `25` 이하, 선수 수는 `2` 이상의 정수여야 한다.
+
+새 설정에는 하나 이상의 축 기준표가 필요하다. 기존 버전에서 일부 목표 설정이나 축 기준표만 보내면 다른 축은 유지된다. 축 하나를 바꿀 때는 그 축의 평균, 표준편차, 선수 수를 함께 보낸다. `{"axisCalibration":null}`을 보내면 그 버전에서 보정 재정의를 제거한다. 입력한 기준표는 모두 잠정 실험으로 표시하며, 정식 기준표의 표본 요건은 그대로 적용된다. 기준표에 연결된 축은 점수가 같은 경우에도 전후 비교에 포함된다.
+
+축 기준표에 `"preserveSpread":true`를 넣으면 배율이 1로 고정되어 기준표 평균과 목표 평균의 차이만큼 점수를 이동한다. 예를 들어 `{"axisCalibration":{"references":{"MF4":{"mean":73.28,"stdev":9.38,"players":19,"preserveSpread":true}}}}`는 MF4의 평균만 보정한다. 표시점수에는 기존 정수 반올림과 51~100점 범위를 적용한다.
+
 브리지는 `node --test scripts/xfp-lab-mcp.test.mjs`로 테스트할 수 있다.

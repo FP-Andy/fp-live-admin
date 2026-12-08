@@ -10,6 +10,7 @@ from .actions import (DENIED_PROGRESSION, MODEL, PC_MAINTENANCE_TOLERANCE, PC_UN
                       score_front_supplement)
 from .axes import FIXED_TOTAL_WEIGHT, FLOOR, OBSERVED_WEIGHT, POSITIONS, calculate_radar, observed_display_score
 from .attacking_observations import attacking_position_effects
+from .axis_calibration import apply_axis_display_reference, provisional_axis_references
 from .axis_conditions import event_facts
 from .axis_coverage import related_axis_evidence
 from .catalog import catalog, definitions_for_draft, event_type_key, events_for_draft
@@ -388,6 +389,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
             if event_type_key(event["event_type"]) not in excluded:
                 condition_facts.setdefault(event_key(event), event_facts(event))
     coverage_events = _coverage_events(active_events, profiles, event_effects) if coverage_pilot else {}
+    calibration_references = provisional_axis_references(axes.get("axisCalibration"))
+    calibrated_axes = set()
     for (match, actor), (profile, observed) in profiles.items():
         position = profile["position"]
         lineup = profile.get("lineup_position")
@@ -404,8 +407,10 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
         player = _player_key(profile)
         sample_match = _sample_match_key(profile, scope_matches)
         for axis in radar:
-            distributions.add_axis(axis, player=player, match=sample_match)
             axis_id = axis["axis_id"]
+            if apply_axis_display_reference(axis, calibration_references.get(axis_id)):
+                calibrated_axes.add(axis_id)
+            distributions.add_axis(axis, player=player, match=sample_match)
             eligible = axis["status"] == "OBSERVED"
             count = axis["direct_evidence"]
             if eligible and player is not None:
@@ -419,6 +424,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
                                      "status": axis["status"], "provisional": bool(count or related) and not eligible,
                                      "benchmarkEligible": eligible, "relatedLift": axis["related_lift"],
                                      "generalLift": axis["general_lift"], "supportLift": axis["support_lift"],
+                                     **({"preCalibrationDisplayScore": axis["pre_calibration_display_score"]}
+                                        if "pre_calibration_display_score" in axis else {}),
                                      **({"scoreBasis": axis["score_basis"], "relatedScore": axis["related_score"],
                                          "relatedEvidenceCount": len(related), "relatedEvidence": related} if related else {})})
         representative, ovr, role_options = _role_scores(radar, roles, position, lineup)
@@ -441,7 +448,7 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
         players, distinct_scores = len(qualified_players[axis_id]), len(qualified_scores[axis_id])
         benchmark[axis_id] = {"qualifiedPlayers": players, "distinctQualifiedScores": distinct_scores,
                               "readyToFit": players >= public["benchmark"]["minPlayers"] and distinct_scores > 1,
-                              "referenceApplied": False}
+                              "referenceApplied": axis_id in calibrated_axes}
     for profile in displayed_profiles:
         for row in profile["axes"]:
             row["benchmarkReady"] = benchmark[row["id"]]["readyToFit"]
@@ -479,6 +486,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
                                  "video": deepcopy(event.get("video")),
                                  "published": deepcopy(published.get("published"))})
     score_distributions = distributions.result(config, axes["axes"], public["benchmark"]["mean"])
+    for axis_id, reference in calibration_references.items():
+        score_distributions["axes"][axis_id].update(targetMean=reference["targetMean"], calibration=reference)
     profile_counts = Counter(profile["position"] for profile, _ in profiles.values())
     evidence_coverage = evidence.result(POSITIONS, profile_counts, score_distributions["axes"],
                                         excluded_count=len(raw_events) - len(active_events))

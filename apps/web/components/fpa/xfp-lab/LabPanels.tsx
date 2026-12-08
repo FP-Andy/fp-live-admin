@@ -443,13 +443,17 @@ function AxisComparison({ baseline, candidate, published, readiness, minPlayers 
       {candidate.axes.map(axis => {
         const left = baselineById.get(axis.id)?.displayScore;
         const right = axis.displayScore;
+        const calibrated = axis.preCalibrationDisplayScore != null;
         return <div className={styles.barRow} key={axis.id}>
           <strong>{axis.name}</strong>
           <div className={styles.tracks} aria-hidden="true">
             <div><i style={{ width: `${left ?? 0}%` }} /></div>
             <div><i style={{ width: `${right ?? 0}%` }} /></div>
           </div>
-          <span><PairValue before={left} after={right} />{axis.scoreBasis === 'RELATED' && <small className="field-help"> · 보조</small>}</span>
+          <span><PairValue before={left} after={right} />
+            {axis.scoreBasis === 'RELATED' ? <small className="field-help"> · 보조</small>
+              : calibrated ? <small className="field-help"> · 잠정 보정</small> : null}
+          </span>
         </div>;
       })}
     </div>
@@ -471,7 +475,7 @@ function AxisComparison({ baseline, candidate, published, readiness, minPlayers 
         </tr>;
       })}
     </Table>
-    <p className="field-help">기준표 표본은 관측 조건을 충족한 고유 선수 수입니다. Lab 비교에 기준표 보정을 적용하지 않습니다.</p>
+    <p className="field-help">기준표 표본은 관측 조건을 충족한 고유 선수 수입니다. 잠정 보정을 적용한 축은 막대에 표시점수를, 표에 원점수를 보여줍니다.</p>
     {!published?.radar.length && <p className="field-help">선택한 선수와 연결된 FinePlay 신청 레이더가 없습니다.</p>}
     {!!unmatched.length && <Table caption="별도로 표시한 FinePlay 신청 레이더" headers={['연결되지 않은 FinePlay 축', '점수', '관측', '상태']}>
       {unmatched.map((axis, index) => <tr key={`${axis.axisId ?? axis.axis}-${index}`}>
@@ -597,8 +601,10 @@ function AxisOverview({ catalog, replay, comparisonControls, position, readOnly 
       groups={LAB_AXIS_POSITIONS.map(id => ({ id, title: `${id} ${axisPositionLabels[id]}` }))}
       items={catalog.axes.map(axis => {
         const stats = displayed?.distributions?.axes[axis.id];
+        const calibration = stats?.calibration;
         return { id: axis.id, title: `${axis.id} ${axis.name}`, group: axis.position, href: labHref('axis', axis.id),
-          targets: [{ mean: stats?.targetMean ?? catalog.benchmark.mean, observedMean: stats?.observed.mean }] };
+          targets: [{ mean: calibration?.targetMean ?? stats?.targetMean ?? catalog.benchmark.mean,
+            sigma: calibration?.targetSigma, observedMean: stats?.observed.mean }] };
       })} />
   </Panel>;
 }
@@ -724,6 +730,8 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
   const after = replay ? axisDistribution(replay.candidate, axis.id, catalog.benchmark.mean) : null;
   const shown = readOnly ? before : after;
   const shownHistogram = shown?.[cohort];
+  const calibration = shown?.calibration?.state === 'PROVISIONAL_REFERENCE' ? shown.calibration : null;
+  const plannedReference = !readOnly && !replay ? changes.axisCalibration?.references[axis.id] : undefined;
   const edges = replay?.candidate.distributions?.binEdges ?? replay?.baseline.distributions?.binEdges;
   const coverageRules = catalog.axisCoverageRules?.[axis.id];
   const hasTeammateCredit = axis.id === 'DF2' && changes.df2TeammateCredit != null;
@@ -859,10 +867,21 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
         {shown && <AxisCohortControl cohort={cohort} setCohort={setCohort} pilot={pilot} />}
       </div>
       <LabCalibration title={`${axis.name} 목표 분포와 실측`} histogram={shownHistogram}
-        targetMean={shown?.targetMean ?? catalog.benchmark.mean} sigma={catalog.benchmark.sigma ?? 8}
+        targetMean={calibration?.targetMean ?? shown?.targetMean ?? catalog.benchmark.mean}
+        sigma={calibration?.targetSigma ?? catalog.benchmark.sigma ?? 8}
         edges={edges} unit="선수–경기"
         observedLabel={cohort === 'withRelated' ? 'FPC 직접·보조 관측'
           : cohort === 'withUnobservedAs50' ? 'FPC 미관측 50점 포함' : 'FPC 직접 관측'} />
+      {calibration && <p className="field-help">
+        <strong>잠정 보정</strong> · 기준 표본 {format(calibration.referencePlayers, 0)}명
+        {calibration.preserveSpread && <> · 평균만 보정</>}
+        {' · 분포 폭 배율 '}{format(calibration.appliedMultiplier, 2)}배
+        {shown?.rawObserved.mean != null && <> · 원점수 평균 → 표시점수 평균 <PairValue before={shown.rawObserved.mean}
+          after={shown.observed.mean} />점</>}
+      </p>}
+      {plannedReference && <p className="field-help">잠정 보정 실험 설정 · 기준 표본 {format(plannedReference.players, 0)}명
+        {plannedReference.preserveSpread && <> · 평균만 보정</>}
+      </p>}
       {replay && before && after && <details className={styles.diagnostics}>
         <summary>{cohort === 'withRelated' ? '직접·보조 관측 밀도 비교' : '정본·개선본 밀도 비교'}</summary>
         <LabDistribution id={null} title={`${axis.name} 점수 분포`} unit="선수–경기"
@@ -870,7 +889,7 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
           after={cohort === 'withRelated' ? after.withRelated ?? after.observed : after[cohort]}
           beforeLabel={cohort === 'withRelated' ? '직접 관측' : '정본'}
           edges={edges} densityScores={replay.candidate.distributions?.densityScores ?? replay.baseline.distributions?.densityScores}
-          candidateTarget={after.targetMean} referenceLabel="축 기준점" />
+          candidateTarget={after.calibration?.targetMean ?? after.targetMean} referenceLabel="축 기준점" />
       </details>}
     </section>
     {replay && before && after && <>

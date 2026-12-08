@@ -115,7 +115,8 @@ function XfpLabWorkspace() {
   const draft = catalog ? normalizeChanges(changes, catalog) : changes;
   const validation = catalog ? validateChanges(draft, catalog) : null;
   const changedRoles = new Set([...Object.keys(draft.roleWeights ?? {}), ...Object.keys(draft.roleDefinitions ?? {})]).size;
-  const changedAxes = new Set([...Object.keys(draft.axisWeights ?? {}), ...Object.keys(draft.axisConditions ?? {})]);
+  const changedAxes = new Set([...Object.keys(draft.axisWeights ?? {}), ...Object.keys(draft.axisConditions ?? {}),
+    ...Object.keys(draft.axisCalibration?.references ?? {})]);
   if (draft.df2TeammateCredit) changedAxes.add('DF2');
   const changedExperiments = [draft.axisCoveragePilot, draft.midfieldOutcomeEvidence, draft.verifiedCoverageEvidence]
     .filter(enabled => enabled === true).length;
@@ -285,6 +286,7 @@ function XfpLabWorkspace() {
         changes: {
           ...previous?.changes, eventDefinitions,
           df2TeammateCredit: draft.df2TeammateCredit,
+          axisCalibration: draft.axisCalibration,
           ...(draft.df2TeammateCredit ? { verifiedCoverageEvidence: true } : {}),
         },
       }));

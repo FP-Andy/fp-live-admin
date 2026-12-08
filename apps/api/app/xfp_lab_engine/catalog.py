@@ -26,6 +26,12 @@ DF2_TEAMMATE_CREDIT_DEFAULTS = {"radiusMeters": 10.0, "maxFactor": 0.9, "minFact
 DF2_TEAMMATE_CREDIT_LIMITS = {
     "radiusMeters": (1, 30), "maxFactor": (0, 1), "minFactor": (0, 1), "maxTeammates": (1, 2),
 }
+AXIS_CALIBRATION_SETTING = "axisCalibration"
+AXIS_CALIBRATION_DEFAULTS = {"targetMean": 75, "targetSigma": 8, "maxSpreadMultiplier": 1.5}
+AXIS_CALIBRATION_LIMITS = {"targetMean": (60, 90), "targetSigma": (1, 20), "maxSpreadMultiplier": (1, 3)}
+AXIS_CALIBRATION_REFERENCE_RANGES = {
+    "mean": {"min": 50, "max": 100}, "stdev": {"min": 0, "max": 25, "exclusiveMin": True}, "players": {"min": 2},
+}
 MODEL_DEFINITIONS = (
     {"id": "PC", "name": "Pitch Control", "description": "우리 팀의 볼 통제 여건을 전후 배치로 비교합니다."},
     {"id": "EPV", "name": "EPV", "description": "전진과 공격 전환이 더한 가치, 수비가 줄인 상대 위협을 계산합니다."},
@@ -156,6 +162,12 @@ def catalog():
                 "defaults": DF2_TEAMMATE_CREDIT_DEFAULTS.copy(),
                 "ranges": {key: {"min": low, "max": high} for key, (low, high) in DF2_TEAMMATE_CREDIT_LIMITS.items()},
             },
+            AXIS_CALIBRATION_SETTING: {
+                "defaults": AXIS_CALIBRATION_DEFAULTS.copy(),
+                "ranges": {key: {"min": low, "max": high} for key, (low, high) in AXIS_CALIBRATION_LIMITS.items()},
+                "referenceRanges": deepcopy(AXIS_CALIBRATION_REFERENCE_RANGES), "referenceStatus": "provisional",
+                "supportsPreserveSpread": True,
+            },
             "axisCoverageRules": deepcopy(AXIS_RELATED_RULES),
             "valueModels": deepcopy(list(MODEL_DEFINITIONS)),
             "actionDistribution": {"sigma": ACTION_SIGMA, "halfWidth": ACTION_HALF_WIDTH},
@@ -192,6 +204,44 @@ def normalize_df2_teammate_credit(value):
         raise ValueError("maxTeammates: 정수를 입력해 주세요.")
     if effective["minFactor"] > effective["maxFactor"]:
         raise ValueError("minFactor는 maxFactor보다 클 수 없습니다.")
+    return effective
+
+
+def normalize_axis_calibration(value):
+    """Validate explicitly supplied provisional references without deriving any from replay data."""
+    if value is None:
+        return None
+    settings = _mapping(value, AXIS_CALIBRATION_SETTING)
+    if set(settings) - (AXIS_CALIBRATION_DEFAULTS.keys() | {"references"}):
+        raise ValueError("축 보정에 알 수 없는 설정이 있습니다.")
+    effective = AXIS_CALIBRATION_DEFAULTS | settings
+    for key, (lower, upper) in AXIS_CALIBRATION_LIMITS.items():
+        setting = effective[key]
+        if not _number(setting) or not lower <= setting <= upper:
+            raise ValueError(f"축 보정 {key}: {lower}~{upper} 범위의 수를 입력해 주세요.")
+
+    references = _mapping(effective.get("references", {}), "axisCalibration.references")
+    _, axes, _ = _definitions()
+    if not references or set(references) - {axis["id"] for axis in axes["axes"]}:
+        raise ValueError("축 보정 기준표에 정의된 축을 하나 이상 지정해 주세요.")
+    mean_range = AXIS_CALIBRATION_REFERENCE_RANGES["mean"]
+    stdev_range = AXIS_CALIBRATION_REFERENCE_RANGES["stdev"]
+    required_fields = AXIS_CALIBRATION_REFERENCE_RANGES.keys()
+    for axis, value in references.items():
+        reference = _mapping(value, axis)
+        if not required_fields <= reference.keys():
+            raise ValueError(f"{axis}: 기준표 평균, 표준편차, 선수 수를 입력해 주세요.")
+        if reference.keys() - (required_fields | {"preserveSpread"}):
+            raise ValueError(f"{axis}: 기준표에 알 수 없는 설정이 있습니다.")
+        if type(reference.get("preserveSpread", False)) is not bool:
+            raise ValueError(f"{axis}: preserveSpread는 true 또는 false여야 합니다.")
+        mean, stdev, players = reference["mean"], reference["stdev"], reference["players"]
+        if not _number(mean) or not mean_range["min"] <= mean <= mean_range["max"]:
+            raise ValueError(f"{axis}: 기준표 평균은 50~100점이어야 합니다.")
+        if not _number(stdev) or not stdev_range["min"] < stdev <= stdev_range["max"]:
+            raise ValueError(f"{axis}: 기준표 표준편차는 0보다 크고 25 이하여야 합니다.")
+        if type(players) is not int or players < AXIS_CALIBRATION_REFERENCE_RANGES["players"]["min"]:
+            raise ValueError(f"{axis}: 기준표 선수 수는 2 이상의 정수여야 합니다.")
     return effective
 
 
@@ -318,8 +368,8 @@ def definitions_for_draft(changes):
     config, axes, roles = _definitions()
     draft = _mapping(changes, "draft")
     toggles = ("axisCoveragePilot", "midfieldOutcomeEvidence", "verifiedCoverageEvidence")
-    if set(draft) - {"actionMeans", "axisWeights", "axisConditions", "roleWeights", "roleDefinitions",
-                     "eventDefinitions", "gkLongDistributionMinMeters", DF2_TEAMMATE_CREDIT_SETTING, *toggles}:
+    if set(draft) - {"actionMeans", "axisWeights", "axisConditions", "roleWeights", "roleDefinitions", "eventDefinitions",
+                     "gkLongDistributionMinMeters", DF2_TEAMMATE_CREDIT_SETTING, AXIS_CALIBRATION_SETTING, *toggles}:
         raise ValueError("Unknown draft setting")
     for toggle in toggles:
         if type(draft.get(toggle, False)) is not bool:
@@ -331,6 +381,7 @@ def definitions_for_draft(changes):
     teammate_credit = normalize_df2_teammate_credit(draft.get(DF2_TEAMMATE_CREDIT_SETTING))
     if teammate_credit is not None and not draft.get("verifiedCoverageEvidence"):
         raise ValueError("협력 수비 동료 반영에는 verifiedCoverageEvidence 설정이 필요합니다.")
+    axis_calibration = normalize_axis_calibration(draft.get(AXIS_CALIBRATION_SETTING))
 
     means = _mapping(draft.get("actionMeans", {}), "actionMeans")
     for code, value in means.items():
@@ -385,4 +436,5 @@ def definitions_for_draft(changes):
             edited["description"] = _draft_text(fields, "description", key, 1200)
         edited_roles.append(edited)
     return action_config, {**axes, "axes": list(by_axis.values()), "gkLongDistributionMinMeters": long_distance,
-                           DF2_TEAMMATE_CREDIT_SETTING: teammate_credit}, edited_roles
+                           DF2_TEAMMATE_CREDIT_SETTING: teammate_credit,
+                           AXIS_CALIBRATION_SETTING: axis_calibration}, edited_roles

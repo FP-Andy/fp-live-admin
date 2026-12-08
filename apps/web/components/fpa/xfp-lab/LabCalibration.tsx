@@ -129,9 +129,9 @@ export function LabCalibration({
 }
 
 export function CalibrationSparkline({ targets, sigma, halfWidth }: {
-  targets: readonly { mean: number; observedMean?: number | null }[]; sigma: number; halfWidth?: number;
+  targets: readonly { mean: number; sigma?: number; observedMean?: number | null }[]; sigma: number; halfWidth?: number;
 }) {
-  const curves = targets.map(target => targetDensity(target.mean, sigma, halfWidth).points);
+  const curves = targets.map(target => targetDensity(target.mean, target.sigma ?? sigma, halfWidth).points);
   const maxDensity = Math.max(1, ...curves.flatMap(curve => curve.map(point => point.density)));
   const height = 34;
   const scaleY = (density: number) => height - 3 - density * (height - 7) / maxDensity;

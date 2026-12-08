@@ -44,6 +44,7 @@ export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, r
     };
   });
   if (!charts.some(row => row.selected)) return null;
+  const variedTargets = charts.some(({ selected }) => selected?.calibration != null && selected.calibration.targetMean !== targetMean);
 
   return <div className={styles.charts}>
     <figure className={styles.chart} aria-label={`${positionName} 축 점수 산출률`}>
@@ -108,10 +109,11 @@ export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, r
           const min = observed?.min;
           const max = observed?.max;
           const observedRange = min != null && max != null ? `${points(min)}–${points(max)}` : null;
+          const calibration = selected?.calibration;
           return <div className={styles.row} key={axis.id}>
             <AxisLink axis={axis} />
             <span className={styles.rangeTrack} aria-hidden="true">
-              <span className={styles.guide} style={{ left: scorePosition(targetMean) }} />
+              <span className={styles.guide} style={{ left: scorePosition(calibration?.targetMean ?? targetMean) }} />
               {min != null && max != null && <span className={styles.rangeLine}
                 style={{ left: scorePosition(min), right: `calc(100% - ${scorePosition(max)})` }} />}
               {mean != null && <span className={styles.rangeDot} style={{ left: scorePosition(mean) }} />}
@@ -123,6 +125,7 @@ export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, r
                 {totalPlayers > 0 && <small>{count(directPlayers)}/{count(totalPlayers)}명</small>}
                 {observedRange && <span className={styles.visuallyHidden}> · 관측 범위 {observedRange}</span>}
               </>}
+              {calibration && <small title={`기준 표본 ${count(calibration.referencePlayers)}명`}>잠정 보정</small>}
             </span>
           </div>;
         })}
@@ -130,7 +133,7 @@ export function LabAxisOverviewCharts({ positionName, rows, pilot, targetMean, r
       <div className={styles.legend}>
         <span><i className={styles.rangeKey} aria-hidden="true" />관측 범위</span>
         <span><i className={styles.meanKey} aria-hidden="true" />관측 평균</span>
-        <span><i className={styles.guideKey} aria-hidden="true" />축 기준점 {targetMean}점</span>
+        <span><i className={styles.guideKey} aria-hidden="true" />{variedTargets ? '축별 기준점' : `축 기준점 ${targetMean}점`}</span>
       </div>
     </figure>
   </div>;

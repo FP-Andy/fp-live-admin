@@ -124,6 +124,42 @@ test('DF2 teammate credit survives opening and saving a version and can be clear
   assert.match(validateChanges({ ...changes, df2TeammateCredit: { maxFactor: 0.2 } }, supported), /최소 비율/);
 });
 
+test('axis calibration references survive a Lab version and browser draft round trip', () => {
+  const supported = {
+    ...catalog,
+    axes: [...catalog.axes, { id: 'MF4' }],
+    axisCalibration: {
+      defaults: { targetMean: 75, targetSigma: 8, maxSpreadMultiplier: 1.5 },
+      ranges: { targetMean: { min: 60, max: 90 }, targetSigma: { min: 1, max: 20 }, maxSpreadMultiplier: { min: 1, max: 3 } },
+      referenceRanges: { mean: { min: 50, max: 100 }, stdev: { min: 0, max: 25, exclusiveMin: true }, players: { min: 2 } },
+      referenceStatus: 'provisional', supportsPreserveSpread: true,
+    },
+  };
+  const axisCalibration = { targetMean: 75, targetSigma: 8, maxSpreadMultiplier: 1.5,
+    references: { MF4: { mean: 72.6, stdev: 5.2, players: 12, preserveSpread: true },
+      FW3: { mean: 68.2, stdev: 3.1, players: 7, preserveSpread: false } } };
+  const changes = { axisCalibration };
+  const persisted = normalizeChanges(changes, supported);
+  assert.deepEqual(plain(persisted), changes);
+  const restored = readDraft(JSON.stringify({ requestIds: [], changes: persisted })).changes;
+  assert.deepEqual(plain(normalizeChanges(restored, supported)), changes);
+  assert.equal(validateChanges(restored, supported), null);
+  assert.equal(validateChanges({ axisCalibration: { references: axisCalibration.references } }, supported), null);
+  assert.match(validateChanges(restored, { ...supported, axisCalibration: { ...supported.axisCalibration,
+    supportsPreserveSpread: undefined } }), /평균만 보정 설정/);
+  const malformed = { axisCalibration: { references: { MF4: { ...axisCalibration.references.MF4, preserveSpread: 'true' } } } };
+  assert.equal(readDraft(JSON.stringify({ requestIds: [], changes: malformed })).changes.axisCalibration, undefined);
+  assert.match(validateChanges(malformed, supported), /유효한 기준 표본/);
+
+  assert.equal(normalizeChanges(restored, catalog).axisCalibration, undefined);
+  assert.equal(normalizeChanges({ axisCalibration: null }, supported).axisCalibration, undefined);
+  assert.equal(readDraft(JSON.stringify({ requestIds: [], changes: { axisCalibration: { references: {} } } }))
+    .changes.axisCalibration, undefined);
+  assert.match(validateChanges({ axisCalibration: { ...axisCalibration, maxSpreadMultiplier: 3.1 } }, supported), /범위/);
+  assert.match(validateChanges({ axisCalibration: { references: { MF4: { mean: 70, stdev: 0, players: 2 } } } }, supported), /MF4/);
+  assert.match(validateChanges({ axisCalibration: { references: { MF4: { mean: 70, stdev: 8, players: 1 } } } }, supported), /MF4/);
+});
+
 test('browser drafts retain candidate-only event changes and discard unknown official IDs', () => {
   const entry = { name: '회복 질주', eventType: 'Recovery Sprint', documentedCode: 'qa', tags: ['Success'], description: '실험용' };
   const saved = readDraft(JSON.stringify({ requestIds: [], changes: {
