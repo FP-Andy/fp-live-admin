@@ -506,6 +506,7 @@ def hide_unknown_players(
     scene_state: Any,
     *,
     is_unknown_number: Any,
+    ref_for: Any = None,
 ) -> Any:
     """FinePlay 전송용 sceneData 사본 — 번호 모르는 점의 번호를 빼고 `unknown: true` 를 단다.
 
@@ -551,6 +552,10 @@ def hide_unknown_players(
         if hit:
             player = {k: v for k, v in player.items() if k != "number"}
             player["unknown"] = True
+            # 같은 클립 액션의 unknownRef — 앱이 점·타임라인·'이 장면의 선수'를 '팀원 1' 로 잇는다(12-08).
+            ref = ref_for(player.get("team"), number) if ref_for is not None else None
+            if ref:
+                player["unknownRef"] = ref
             changed = True
         players.append(player)
 
@@ -635,6 +640,7 @@ def attach_scene_motions(
     prefix: str,
     render_mp4: bool = False,
     is_unknown_number: Any = None,
+    unknown_ref_for: Any = None,
 ) -> list[str]:
     """장면(태깅 단위)당 모션 mp4 를 1개 렌더·업로드하고 대표 액션에 sceneMotionKey 를 단다.
 
@@ -736,7 +742,7 @@ def attach_scene_motions(
             is_block=is_block,
         )
         if data and is_unknown_number is not None:
-            data = hide_unknown_players(data, state, is_unknown_number=is_unknown_number)
+            data = hide_unknown_players(data, state, is_unknown_number=is_unknown_number, ref_for=unknown_ref_for)
         if data:
             rep["sceneData"] = data
             if target is not None:

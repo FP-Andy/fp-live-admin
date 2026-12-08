@@ -244,6 +244,8 @@ class SceneDotsTest(unittest.TestCase):
         scene = next(a["sceneData"] for a in view["actions"] if a.get("sceneData"))
         self.assertIn({"unknown": True}, [{k: v for k, v in p.items() if k == "unknown"} for p in scene["players"]])
         self.assertEqual(view["actions"][1]["unknownRef"], "unknown:c-db:1")
+        # 12-08: 전송 sceneData 의 번호 모르는 점에도 액션과 같은 ref
+        self.assertIn("unknown:c-db:1", {p.get("unknownRef") for p in scene["players"] if p.get("unknown")})
         self.assertEqual(view["actions"][0]["receiverUnknownRef"], "unknown:c-db:1")
         # 원본 DB 액션의 sceneData 는 103 을 그대로 갖는다(콘솔 검수 화면).
         self.assertIn("103", json.dumps(actions[1]["sceneData"]))
@@ -254,12 +256,17 @@ class SceneDotsTest(unittest.TestCase):
         scene_state = dict(self.STATE)
         actions = [
             {"seq": 1, "action": "Pass", "baseAction": "Pass", "actionLabel": "패스", "teamSide": "home",
-             "jersey": "106", "playerId": None, "userId": None,
-             "extra": {"sceneState": scene_state, "receiver": "108", "groupIndex": 1, "isGroupMain": True}},
+             "jersey": "103", "playerId": None, "userId": None,
+             "extra": {"sceneState": scene_state, "receiver": "10", "groupIndex": 1, "isGroupMain": True}},
         ]
+        from app.fineplay_fpa import unknown_ref_lookup
         attach_scene_motions(actions, None, clip_key="c-pv", storage=None, prefix="p",
-                             is_unknown_number=lambda n: n.isdigit() and 100 <= int(n) <= 199)
+                             is_unknown_number=lambda n: n.isdigit() and 100 <= int(n) <= 199,
+                             unknown_ref_for=unknown_ref_lookup(actions, clip_key="c-pv", temp_jerseys=None))
         scene = actions[0]["sceneData"]
+        # 12-08: 번호 모르는 점에 그 클립 unknownRef — 앱이 '팀원 1' 로 점·타임라인을 잇는다.
+        refs = {p.get("unknownRef") for p in scene["players"] if p.get("unknown")}
+        self.assertIn("unknown:c-pv:1", refs)  # 103 점
         numbers = [str(p.get("number")) for p in scene["players"] if p.get("number") is not None]
         self.assertFalse([n for n in numbers if n.isdigit() and 100 <= int(n) <= 199], numbers)
         self.assertTrue(any(p.get("unknown") for p in scene["players"]))

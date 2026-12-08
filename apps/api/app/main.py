@@ -148,6 +148,7 @@ from .fineplay_fpa import (
     scrimmage_opponent_lineup as fineplay_scrimmage_opponent_lineup,
     temp_jerseys_of as fineplay_temp_jerseys_of,
     is_temp_jersey as fineplay_is_temp_jersey,
+    unknown_ref_lookup as fineplay_unknown_ref_lookup,
 )
 from .fineplay_models import parse_manifest as fineplay_parse_manifest
 from . import fineplay_scrimmage
@@ -15181,7 +15182,8 @@ def _clip_scene_actions(db: Session, clip: HighlightClip) -> tuple[list[dict], l
     )
     warnings = attach_scene_motions(actions, None, clip_key=clip.id,
                                     storage=None, prefix=_clip_scene_motion_prefix(clip),
-                                    is_unknown_number=lambda n: fineplay_is_temp_jersey(n, temp))
+                                    is_unknown_number=lambda n: fineplay_is_temp_jersey(n, temp),
+                                    unknown_ref_for=fineplay_unknown_ref_lookup(actions, clip_key=clip.id, temp_jerseys=temp))
     return actions, warnings
 
 
@@ -15796,6 +15798,8 @@ def _build_clip_result_payload(
             render_mp4=render_scene_motion_mp4,
             # 앱으로 가는 경로면 mp4·sceneData 에도 번호 모르는 선수 번호를 그리지 않는다(앱과 같게).
             is_unknown_number=(lambda n, _t=temp_jerseys: fineplay_is_temp_jersey(n, _t)) if hide_unknown_actors else None,
+            unknown_ref_for=(fineplay_unknown_ref_lookup(actions, clip_key=c.id, temp_jerseys=temp_jerseys)
+                             if hide_unknown_actors else None),
         )
         # 무거운 일은 여기까지다(클립마다 씬모션 렌더·업로드). 한 장 끝낼 때마다
         # 알려야 화면이 '몇 개 중 몇 개' 를 보여 줄 수 있다.

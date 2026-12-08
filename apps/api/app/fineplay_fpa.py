@@ -273,6 +273,39 @@ def _unknown_actor_marks(
             refs[k] = f"unknown:{key_prefix}:{len(refs) + 1}"
         return refs[k]
 
+    return _unknown_marks_and_refs(actions, ref_for, temp_jerseys)[:2]
+
+
+def unknown_ref_lookup(
+    actions: list[dict[str, Any]],
+    *,
+    clip_key: str | None,
+    temp_jerseys: set[str] | None,
+) -> Any:
+    """(팀, 번호) → 그 클립 안 번호 모르는 선수 ref. 장면 점에 같은 ref 를 달아 앱이 '팀원 1' 처럼
+    점·타임라인·'이 장면의 선수'를 같은 이름으로 잇게 한다(12-08 승준). 번호 없는 확인필요 점은 번호 ''.
+    _unknown_actor_marks 와 같은 규칙·같은 순서라 액션의 unknownRef 와 숫자가 맞는다."""
+    refs: dict[tuple[str, str, str], str] = {}
+    key_prefix = str(clip_key or "clip")
+
+    def ref_for(kind: str, side: str, number: str) -> str:
+        k = (kind, side, number)
+        if k not in refs:
+            refs[k] = f"unknown:{key_prefix}:{len(refs) + 1}"
+        return refs[k]
+
+    _unknown_marks_and_refs(actions, ref_for, temp_jerseys)
+    by_side_number = {(side, number): ref for (_kind, side, number), ref in refs.items()}
+
+    def lookup(side: str | None, number: str | None) -> str | None:
+        s = str(side or "").strip().lower()
+        n = str(number or "").strip()
+        return by_side_number.get((s, n)) or (by_side_number.get(("", n)) if s else None)
+
+    return lookup
+
+
+def _unknown_marks_and_refs(actions: list[dict[str, Any]], ref_for: Any, temp_jerseys: set[str] | None):
     actor_marks: dict[int, dict[str, Any]] = {}
     receiver_refs: dict[int, str] = {}
     for a in sorted(actions, key=lambda x: float(x.get("seq") or 0)):
@@ -294,7 +327,7 @@ def _unknown_actor_marks(
                 receiver_refs[id(a)] = ref_for("temp", side, receiver)
             elif receiver in _needs_check_numbers(_parse_scene_state(extra.get("sceneState")), side or None):
                 receiver_refs[id(a)] = ref_for("check", side, receiver)
-    return actor_marks, receiver_refs
+    return actor_marks, receiver_refs, None
 
 
 def hide_unknown_scene_players(
@@ -313,13 +346,27 @@ def hide_unknown_scene_players(
     def unknown_number(number: str) -> bool:
         return is_temp_jersey(number, temp_jerseys)
 
+    # (팀, 번호) → ref — 전송 액션의 unknownRef/receiverUnknownRef 와 원본 액션 번호를 seq 로 짝짓는다.
+    refs: dict[tuple[str, str], str] = {}
+    for pa in payload_actions or []:
+        src = by_seq.get(pa.get("seq")) or {}
+        side = str(src.get("teamSide") or pa.get("teamSide") or "").strip().lower()
+        if pa.get("unknownRef"):
+            refs.setdefault((side, str(src.get("jersey") or "").strip()), pa["unknownRef"])
+        if pa.get("receiverUnknownRef"):
+            recv = str(src.get("receiver") or (src.get("extra") or {}).get("receiver") or "").strip()
+            refs.setdefault((side, recv), pa["receiverUnknownRef"])
+
+    def ref_for(side: Any, number: Any) -> str | None:
+        return refs.get((str(side or "").strip().lower(), str(number or "").strip()))
+
     for pa in payload_actions or []:
         data = pa.get("sceneData")
         if not data:
             continue
         src = by_seq.get(pa.get("seq")) or {}
         state = _parse_scene_state((src.get("extra") or {}).get("sceneState"))
-        pa["sceneData"] = hide_unknown_players(data, state, is_unknown_number=unknown_number)
+        pa["sceneData"] = hide_unknown_players(data, state, is_unknown_number=unknown_number, ref_for=ref_for)
 
 
 def _pick_primary(rows: list[dict[str, Any]]) -> dict[str, Any]:
