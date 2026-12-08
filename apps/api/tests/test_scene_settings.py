@@ -140,6 +140,19 @@ class ApiTest(unittest.TestCase):
         with self.sessions() as db:
             self.assertEqual(db.query(AuditLog).count(), 2)
 
+    def test_roster_memo_shared_per_match(self):
+        # 선수 메모(12-08) — 경기 한 장, 어느 클립·분석관이 열어도 같다. 길이 제한·글자만.
+        self.assertEqual(self.call(main.get_clip_roster_memo, 'c1', user=_U('a'))['text'], '')
+        saved = self.call(main.put_clip_roster_memo, 'c2', body={'text': '103 = 빨간 양말'}, user=_U('worker-a'))
+        self.assertEqual(saved['updatedBy'], 'worker-a')
+        other = self.call(main.get_clip_roster_memo, 'c5', user=_U('worker-b'))
+        self.assertEqual(other['text'], '103 = 빨간 양말')
+        for bad in ({'text': 3}, {}, {'text': 'x' * (main.ROSTER_MEMO_MAX + 1)}):
+            with self.assertRaises(main.HTTPException):
+                self.call(main.put_clip_roster_memo, 'c2', body=bad, user=_U('a'))
+        # 메모가 씬 설정 지점을 건드리지 않는다
+        self.assertEqual(self.call(main.get_clip_scene_settings, 'c3', user=_U('a'))['points'], [])
+
     def test_delete_and_list_badge(self):
         self.call(main.put_clip_scene_settings, 'c3', body={'half': '2H', 'homeDirection': 'left'}, user=_U('a'))
         listed = self.call(main.clip_result_job_clips, 'j', user=_U('a'))['clips']

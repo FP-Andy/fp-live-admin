@@ -8708,3 +8708,27 @@ html.fpa-embed .topbar {
 .fpa-live-shell .fpa-roster-row .fpa-renumber button.x { background: transparent; color: rgba(255, 255, 255, .6); border-color: rgba(255, 255, 255, .2); }
 .fpa-stat-alias { margin-top: 4px; font-size: 11.5px; color: #8fd3c8; }
 .fpa-stat-alias code { padding: 0 5px; border-radius: 4px; background: rgba(20, 184, 166, .15); color: #c6f1ea; }
+
+/* 선수 메모 탭(12-08) */
+.fpa-side-tabs button.has-memo::after { content: ''; display: inline-block; width: 5px; height: 5px; margin-left: 4px; border-radius: 50%; background: #ff7400; vertical-align: middle; }
+.fpa-live-shell .fpa-memo-tab { display: flex; flex-direction: column; gap: 6px; min-height: 0; flex: 1; }
+.fpa-live-shell .fpa-memo-head { font-size: 12px; font-weight: 700; }
+.fpa-live-shell .fpa-memo-head span { display: block; margin-top: 2px; font-size: 10.5px; font-weight: 400; color: var(--text-tertiary, #9aa0aa); }
+.fpa-live-shell .fpa-memo-text {
+  flex: 1; min-height: 260px; resize: vertical; padding: 8px 10px; border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, .14); background: rgba(0, 0, 0, .3); color: #f2f2f2;
+  font-size: 12.5px; line-height: 1.55; font-family: inherit;
+}
+.fpa-live-shell .fpa-memo-text:focus { outline: none; border-color: rgba(255, 116, 0, .7); }
+.fpa-live-shell .fpa-memo-foot { font-size: 10.5px; color: var(--text-tertiary, #9aa0aa); }
+.fpa-live-shell .fpa-memo-foot.error { color: #ff8a80; }
+
+.fpa-live-shell .fpa-roster-row .fpa-memo-q {
+  flex: none; width: 16px; height: 16px; display: grid; place-items: center; border-radius: 50%; cursor: help;
+  font-size: 10px; font-weight: 800; color: #111; background: #ffb27a;
+}
+.fpa-memo-pop {
+  position: fixed; z-index: 60; width: 260px; padding: 8px 10px; border-radius: 6px; pointer-events: none;
+  background: #1f2024; border: 1px solid rgba(255, 116, 0, .5); box-shadow: 0 6px 20px rgba(0, 0, 0, .5);
+  font-size: 12px; line-height: 1.5; color: #f2f2f2; white-space: pre-wrap;
+}

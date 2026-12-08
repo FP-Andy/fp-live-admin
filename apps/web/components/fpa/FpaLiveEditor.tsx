@@ -274,6 +274,30 @@ type LineupSides = Partial<Record<TeamSide, LineupSidePlayers>>;
 const isTempJersey = (side: string | undefined, jersey: string | undefined, marked: Set<string>) =>
   Boolean(jersey) && (marked.has(`${side}:${jersey}`) || /^1\d\d$/.test(String(jersey)));
 
+/** 선수 메모 한 줄 → 누구 얘기인가(12-08 승준). 줄 앞머리로 가린다:
+ *  "103 = 빨간 양말", "14번: 왼발", "어웨이 9 - 장발", "팀원 3 = 주장 완장".
+ *  홈/어웨이를 안 붙이면 양 팀 같은 번호에 다 붙는다. 구분자(= : -)가 없으면 앞 번호만 본다. */
+type MemoLine = { side: TeamSide | null; number: string | null; head: string; text: string };
+function parseMemoLines(memo: string): MemoLine[] {
+  const out: MemoLine[] = [];
+  memo.split('\n').forEach((raw) => {
+    const line = raw.trim();
+    if (!line) return;
+    const sep = line.search(/[=:：]|\s[-–]\s/);
+    let head = (sep >= 0 ? line.slice(0, sep) : line).trim();
+    let side: TeamSide | null = null;
+    const sideMatch = head.match(/^(홈|어웨이|원정)\s*/);
+    if (sideMatch) {
+      side = sideMatch[1] === '홈' ? 'home' : 'away';
+      head = head.slice(sideMatch[0].length).trim();
+    }
+    const number = head.match(/^(\d{1,3})\s*번?(?=\s|$)/)?.[1] ?? null;
+    if (sep < 0 && !number) return;
+    out.push({ side, number, head: head.replace(/\s+/g, ' '), text: line });
+  });
+  return out;
+}
+
 // 화면에서 교체를 반영한 뒤의 명단 한 명. positionSlot 이 자리를 들고 다니므로,
 // 교체 선수가 나간 선수의 positionSlot 을 넘겨받으면 그 자리에 그대로 배치된다.
 type RosterPlayer = {
@@ -3927,7 +3951,109 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
   const [addingPlayer, setAddingPlayer] = useState(false);
 
   // 피치 오른쪽 패널 탭 — 액션 목록 / 신청 명단
-  const [sidePanelTab, setSidePanelTab] = useState<'actions' | 'roster'>('actions');
+  const [sidePanelTab, setSidePanelTab] = useState<'actions' | 'roster' | 'memo'>('actions');
+
+  // 선수 메모(12-08 승준) — "103 = 빨간 양말·왼발"처럼 특징을 적어 두고 뒤 클립에서 누군지 가리는 메모장.
+  // 클립 귀속 모드는 서버(경기 한 장, 분석관 공유), 아니면 이 브라우저에 경기 id 로 남긴다. FinePlay 로 안 보낸다.
+  const [memoText, setMemoText] = useState('');
+  const [memoInfo, setMemoInfo] = useState<{ state: 'idle' | 'saving' | 'saved' | 'error'; at?: string | null; by?: string | null }>({ state: 'idle' });
+  const memoSavedRef = useRef('');
+  const memoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const memoLocalKey = (id: string) => `fpa-roster-memo:${id}`;
+  const memoScope = clipTarget ? `clip:${clipTarget.id}` : (matchId.trim() && matchId.trim() !== 'ID' ? `match:${matchId.trim()}` : '');
+
+  useEffect(() => {
+    if (memoTimerRef.current) { clearTimeout(memoTimerRef.current); memoTimerRef.current = null; }
+    memoSavedRef.current = '';
+    setMemoText('');
+    setMemoInfo({ state: 'idle' });
+    if (!memoScope) return;
+    if (memoScope.startsWith('clip:')) {
+      let alive = true;
+      apiJson<{ text: string; updatedAt?: string | null; updatedBy?: string | null }>(
+        `/highlight/clip-results/clips/${memoScope.slice(5)}/roster-memo`,
+      ).then((m) => {
+        if (!alive) return;
+        memoSavedRef.current = m.text || '';
+        setMemoText(m.text || '');
+        setMemoInfo({ state: m.text ? 'saved' : 'idle', at: m.updatedAt, by: m.updatedBy });
+      }).catch(() => { if (alive) setMemoInfo({ state: 'error' }); });
+      return () => { alive = false; };
+    }
+    try {
+      const raw = window.localStorage.getItem(memoLocalKey(memoScope.slice(6))) || '';
+      memoSavedRef.current = raw;
+      setMemoText(raw);
+    } catch { /* 못 읽으면 빈 메모 */ }
+    return undefined;
+  }, [memoScope]);
+
+  const saveMemo = async (text: string) => {
+    if (memoTimerRef.current) { clearTimeout(memoTimerRef.current); memoTimerRef.current = null; }
+    if (!memoScope || text === memoSavedRef.current) return;
+    if (memoScope.startsWith('match:')) {
+      try {
+        if (text) window.localStorage.setItem(memoLocalKey(memoScope.slice(6)), text);
+        else window.localStorage.removeItem(memoLocalKey(memoScope.slice(6)));
+        memoSavedRef.current = text;
+        setMemoInfo({ state: 'saved', at: new Date().toISOString(), by: null });
+      } catch { setMemoInfo({ state: 'error' }); }
+      return;
+    }
+    setMemoInfo((prev) => ({ ...prev, state: 'saving' }));
+    try {
+      const m = await apiJson<{ text: string; updatedAt?: string | null; updatedBy?: string | null }>(
+        `/highlight/clip-results/clips/${memoScope.slice(5)}/roster-memo`,
+        { method: 'PUT', body: JSON.stringify({ text }) },
+      );
+      memoSavedRef.current = m.text;
+      setMemoInfo({ state: 'saved', at: m.updatedAt, by: m.updatedBy });
+    } catch (error) {
+      setMemoInfo({ state: 'error' });
+      setStatus(errorMessage(error, '메모를 저장하지 못했습니다. 다시 시도해 주세요.'));
+    }
+  };
+  const onMemoChange = (text: string) => {
+    setMemoText(text);
+    if (memoTimerRef.current) clearTimeout(memoTimerRef.current);
+    memoTimerRef.current = setTimeout(() => { void saveMemo(text); }, 900);
+  };
+
+  const memoLines = useMemo(() => parseMemoLines(memoText), [memoText]);
+  /** 명단 한 줄에 붙는 메모 — 번호(지정 전 임시 번호 포함) 또는 이름이 줄 앞머리와 같으면. 임시·진짜 번호 상관없이. */
+  const memoFor = (side: TeamSide, player: { jersey: string; name?: string; tempFrom?: string }) => {
+    const name = (player.name || '').replace(/\s+/g, ' ').trim();
+    return memoLines.filter((l) => (!l.side || l.side === side) && (
+      (l.number != null && (l.number === player.jersey || l.number === player.tempFrom))
+      || (name !== '' && (l.head === name || l.head.endsWith(` ${name}`)))
+    )).map((l) => l.text);
+  };
+  const [memoHover, setMemoHover] = useState<{ lines: string[]; x: number; y: number } | null>(null);
+
+  const renderMemoTab = () => (
+    <div className="fpa-memo-tab">
+      <div className="fpa-memo-head">
+        선수 메모
+        <span>{clipTarget ? '이 경기 모든 클립·분석관이 같이 봐요' : '이 브라우저에만 남아요'} · 앱으로는 안 가요</span>
+      </div>
+      <textarea
+        className="fpa-memo-text"
+        maxLength={5000}
+        onBlur={() => { void saveMemo(memoText); }}
+        onChange={(e) => onMemoChange(e.target.value)}
+        onKeyDown={(e) => e.stopPropagation()}
+        placeholder={'선수 특징을 적어 두면 뒤 클립에서 누군지 가리기 쉬워요.\n줄 앞에 번호나 이름을 쓰면 명단 그 선수 옆 ? 에 떠요.\n예)\n103 = 빨간 양말, 왼발, 머리 짧음\n14번: 주장 완장, 키 큼\n팀원 5 = 안경\n어웨이 9 = 장발, 오른쪽 윙'}
+        value={memoText}
+      />
+      <div className={`fpa-memo-foot ${memoInfo.state}`}>
+        {memoInfo.state === 'saving' ? '저장 중…'
+          : memoInfo.state === 'error' ? '저장 못 함 — 칸 밖을 눌러 다시 저장'
+          : memoText !== memoSavedRef.current ? '입력 중…'
+          : memoInfo.at ? `저장됨${memoInfo.by ? ` · ${memoInfo.by}` : ''} · ${new Date(memoInfo.at).toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' })}`
+          : '쓰면 자동 저장돼요'}
+      </div>
+    </div>
+  );
   // 명단 탭에서 보고 있는 팀
   const [rosterTeam, setRosterTeam] = useState<TeamSide>('home');
 
@@ -6094,6 +6220,19 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
           {player.positionInferred ? '*' : ''}
         </span>
         <span className="nm">{player.name || '이름 없음'}</span>
+        {(() => {
+          const notes = memoFor(side, player);
+          if (!notes.length) return null;
+          return (
+            <span
+              className="fpa-memo-q"
+              aria-label="선수 메모"
+              onMouseEnter={(e) => { const r = e.currentTarget.getBoundingClientRect(); setMemoHover({ lines: notes, x: r.right, y: r.bottom }); }}
+              onMouseLeave={() => setMemoHover(null)}
+              onClick={(e) => { e.stopPropagation(); setMemoHover(null); setSidePanelTab('memo'); }}
+            >?</span>
+          );
+        })()}
         {/* 번호 지정은 임시 팀원(또는 지정했던 줄)에만 연다 — 신청 라인업 번호는 앱 계정과 이어져 있어 바꾸지 않는다(D6). */}
         {isTempJersey(side, player.jersey, tempJerseys) || player.tempFrom ? (
           renumber && renumber.side === side && renumber.jersey === player.jersey ? (
@@ -6129,6 +6268,11 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
 
     return (
       <div className="fpa-roster-tab">
+        {memoHover ? (
+          <div className="fpa-memo-pop" style={{ left: Math.max(8, memoHover.x - 260), top: memoHover.y + 6 }}>
+            {memoHover.lines.map((l, i) => <div key={i}>{l}</div>)}
+          </div>
+        ) : null}
         <div className="fpa-roster-tabs">
           {(['home', 'away'] as const).map((s) => {
             const roster = effectiveRoster[s];
@@ -6233,6 +6377,12 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
               onClick={() => setSidePanelTab('roster')}
               type="button"
             >명단 {rosterCount}</button>
+            <button
+              className={`${sidePanelTab === 'memo' ? 'active' : ''} ${memoText.trim() ? 'has-memo' : ''}`}
+              onClick={() => setSidePanelTab('memo')}
+              title="선수 특징 메모 — 뒤 클립에서 누군지 가리는 데 써요"
+              type="button"
+            >메모</button>
           </div>
           {sidePanelTab === 'actions' ? (
             <div style={{ display: 'flex', gap: 6 }}>
@@ -6241,7 +6391,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
             </div>
           ) : null}
         </div>
-        {sidePanelTab === 'roster' ? renderRosterTab() : (
+        {sidePanelTab === 'memo' ? renderMemoTab() : sidePanelTab === 'roster' ? renderRosterTab() : (
         <>
         <div className="fpa-panel-title fpa-scene-clip-label">액션 요약 · 클립 {currentClipIndex}</div>
         <div className="fpa-scene-counts">

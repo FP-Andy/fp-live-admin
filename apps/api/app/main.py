@@ -15121,6 +15121,65 @@ def delete_clip_scene_settings(
     return _save_scene_settings(db, clip, mutate, user, "SCENE_SETTINGS_REMOVED", {"field": field, "side": side})
 
 
+# ── 선수 메모(12-08 승준) ─────────────────────────────────────────────────────────
+# 듀얼 모드 '메모' 탭 — 분석관이 "103 = 빨간 양말·왼발" 처럼 선수 특징을 적어 두고 뒤 클립에서 누군지
+# 가리는 데 쓰는 메모장. 잡(경기) 단위 한 장이라 어느 클립·어느 분석관이 열어도 같다. FPC 안에서만 쓴다
+# (FinePlay 로 보내지 않는다).
+ROSTER_MEMO_KEY = "roster_memo"
+ROSTER_MEMO_MAX = 5000
+
+
+def _roster_memo_view(meta: dict | None) -> dict:
+    memo = (meta or {}).get(ROSTER_MEMO_KEY) or {}
+    return {"text": str(memo.get("text") or ""), "updatedAt": memo.get("updatedAt"), "updatedBy": memo.get("updatedBy")}
+
+
+@app.get("/api/highlight/clip-results/clips/{clip_id}/roster-memo")
+def get_clip_roster_memo(
+    clip_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_session_user),
+):
+    """이 클립이 속한 경기(잡)의 선수 메모."""
+    clip = db.get(HighlightClip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="클립을 찾을 수 없습니다.")
+    job = db.get(HighlightJob, clip.job_id)
+    return _roster_memo_view(job.job_metadata if job else None)
+
+
+@app.put("/api/highlight/clip-results/clips/{clip_id}/roster-memo")
+def put_clip_roster_memo(
+    clip_id: str,
+    body: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_session_user),
+):
+    """선수 메모 저장 — body: {text}. 마지막 저장이 이긴다(경기당 한 장)."""
+    clip = db.get(HighlightClip, clip_id)
+    if not clip:
+        raise HTTPException(status_code=404, detail="클립을 찾을 수 없습니다.")
+    text = body.get("text") if isinstance(body, dict) else None
+    if not isinstance(text, str):
+        raise HTTPException(status_code=400, detail="메모는 글자여야 합니다.")
+    if len(text) > ROSTER_MEMO_MAX:
+        raise HTTPException(status_code=400, detail=f"메모는 {ROSTER_MEMO_MAX}자까지 쓸 수 있습니다.")
+    job = (db.query(HighlightJob).filter(HighlightJob.id == clip.job_id).with_for_update().one_or_none())
+    if job is None:
+        raise HTTPException(status_code=404, detail="클립의 작업을 찾을 수 없습니다.")
+    metadata = dict(job.job_metadata or {})
+    metadata[ROSTER_MEMO_KEY] = {
+        "text": text,
+        "updatedAt": datetime.now(timezone.utc).isoformat(),
+        "updatedBy": _actor_name(user),
+    }
+    job.job_metadata = metadata
+    _audit(db, "ROSTER_MEMO_SET", "highlight_job", actor=user, target_id=job.id,
+           details={"clip_id": clip.id, "length": len(text)})
+    db.commit()
+    return _roster_memo_view(metadata)
+
+
 @app.post("/api/highlight/clip-results/clips/{clip_id}/scene-settings/import-roster")
 def import_clip_scene_roster(
     clip_id: str,
