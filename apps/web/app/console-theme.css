@@ -251,21 +251,29 @@
 @media (max-width: 760px) {
   .app-shell .topbar-actions > .topbar-badge { display: none; }
 }
-/* 휴대폰·태블릿(터치)만 — 아래 탭으로 한 칸씩 보여 준다. 노트북 반쪽 창(마우스·트랙패드)은 폭이 760 아래여도
-   모든 칸과 단축키 표시를 그대로 보여 준다(이사71: 반쪽 창에서 탭 배치와 넓은 배치가 760 경계로 오가던 것). */
-@media (max-width: 760px) and (pointer: coarse) {
-  .fla-match :is(button, input, select) { font-size: 16px; }
-  .fla-match .kbd { display: none; }
-  .fla-mobile-nav { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 5px; background: var(--bg); padding: 4px 0; }
-  .fla-mobile-nav button { padding: 10px 4px; font-size: 14px; }
+/* 휴대폰 화면 — 아래 탭(경기 제어·슈팅·기록·설정)으로 한 칸씩 보여 준다(6bea5c6 에서 만든 배치).
+   켜지는 조건: 화면 폭 560 이하(휴대폰 크기 — 마우스·펜으로 잡히는 기기, 좁힌 브라우저 창 포함) 또는
+   760 이하 터치 화면. 노트북 반쪽 창(약 640~760, 마우스·트랙패드)은 그대로 모든 칸을 보여 준다(이사71).
+   폭 기준을 data-w-*(카드 폭) 대신 화면 폭으로 두는 이유: 761~860 은 사이드바 때문에 본문 폭이 450~560 이라
+   카드 폭으로 재면 데스크톱 좁은 창도 탭이 된다. 미디어 쿼리는 Safari 컨테이너 쿼리 문제(983b3ce)와 무관하다. */
+@media (max-width: 560px), (max-width: 760px) and (pointer: coarse) {
+  .fla-mobile-nav { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 6px; }
+  .fla-mobile-nav button { min-height: 48px; padding: 10px 4px; font-size: 14px; }
   .fla-workspace { display: block; }
   .fla-match[data-mobile-view="control"] .fla-workspace > :not(.fla-controls),
   .fla-match[data-mobile-view="shots"] .fla-workspace > :not(.fla-shots),
   .fla-match[data-mobile-view="review"] .fla-workspace > :not(.fla-review),
   .fla-match[data-mobile-view="settings"] .fla-workspace > :not(.fla-settings) { display: none; }
-  .fla-match { padding-bottom: 78px; }
+  /* 아래 탭 높이(위아래 여백 8+8 · 버튼 48 · 선 1) + 홈 막대 영역만큼 비워 마지막 입력·기록이 가려지지 않게. */
+  .fla-match { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
   .fla-mobile-nav { position: fixed; left: 0; right: 0; bottom: 0; z-index: 40; padding: 8px 12px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border-soft); background: #11141af5; box-shadow: 0 -6px 20px #0003; }
-  .fla-mobile-nav button { min-height: 48px; }
+}
+/* 터치 화면만 — 입력 칸 확대 방지(16px)·단축키 표시 숨김. 마우스로 쓰는 좁은 창은 단축키가 그대로 들으니 표시도 둔다.
+   console-flat.css(4차 디자인)의 .kbd 표시 규칙보다 앞서도록 선택자를 한 단계 높인다(7ace532 뒤로 휴대폰에서 Q·W 가 다시 보이던 것). */
+@media (max-width: 760px) and (pointer: coarse) {
+  .fla-match :is(button, input, select) { font-size: 16px; }
+  .fla-mobile-nav button { font-size: 14px; }
+  .app-shell .fla-match span.kbd { display: none; }
 }
 .fla-feedback { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .fla-feedback button { min-height: 32px; min-width: 32px; padding: 0; flex: 0 0 auto; }
