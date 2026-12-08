@@ -6110,8 +6110,8 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
             </div>
             <div className="fpa-unknown-help-step">
               <div className="q">③ <b>누군지 모르겠다</b>(겹침·가림·흐림)</div>
-              <div className="a">→ 그 장면에 없는 번호로 찍고, 그 점을 골라 <b>? 확인필요</b></div>
-              <div className="n">짐작 번호를 써도 돼요(앱엔 안 가요). 더 쉽게: <code>100ss10</code> — 100은 확인필요를 안 켜도 자동으로 확인필요예요.</div>
+              <div className="a">→ 편한 쪽으로: <b>임시 번호 아무거나</b>(101~) <code>107ss10</code> · <code>100ss10</code> · 또는 아무 번호 + <b>? 확인필요</b></div>
+              <div className="n">앱에선 셋 다 똑같이 '팀원 n'으로 가요. 한 장면에 모르는 사람이 둘이면 번호만 다르게. 이미 '번호 지정'한 임시 번호는 피하세요(진짜 번호로 바뀌어요).</div>
             </div>
             <div className="fpa-unknown-help-app">
               <b>앱에서는</b> ②의 임시 팀원과 ③ 확인필요 선수는 번호 없이 <b>'팀원 1', '팀원 2'</b>로 보이고, 사용자가 클립에서 직접 연결해요.
