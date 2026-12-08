@@ -80,6 +80,8 @@ export type ScenePlayer = {
   toX?: number; toY?: number;
   number?: string | number;
   gk?: boolean;
+  /** 번호 모르는 선수(임시 번호·확인필요) — 번호 대신 '?'. 앱 xfp_scene_view 와 같다(연결성/33). */
+  unknown?: boolean;
 };
 export type ScenePass = { kind?: 'pass' | 'defense' | 'fail'; x1: number; y1: number; x2: number; y2: number };
 export type SceneMove = { type: 'dribble' | 'penetrate'; x: number; y: number; deg: number };
@@ -364,7 +366,7 @@ export default function SceneMotionView({ data, width, animate = true, frameTime
           번호가 가려진다(앱 xfp_scene_view 가 같은 이유로 따로 그린다). */}
       {players
         .map((p, i) => ({ p, i }))
-        .filter(({ p }) => p.team === ours && p.number != null && p.number !== '')
+        .filter(({ p }) => p.team === ours && (p.unknown || (p.number != null && p.number !== '')))
         .map(({ p, i }) => {
           const x = p.x + ((p.toX ?? p.x) - p.x) * phase;
           const y = p.y + ((p.toY ?? p.y) - p.y) * phase;
@@ -382,7 +384,7 @@ export default function SceneMotionView({ data, width, animate = true, frameTime
                 fontSize: NUMBER_SIZE * k, lineHeight: 1, color: '#000',
                 pointerEvents: 'none',
               }}
-            >{p.number}</span>
+            >{p.unknown ? '?' : p.number}</span>
           );
         })}
 

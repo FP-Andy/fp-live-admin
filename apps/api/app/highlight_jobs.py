@@ -28,6 +28,7 @@ from .fineplay_fpa import (
     clip_team_fallback_view,
     enrich_result_payload,
     hide_unknown_scene_players,
+    is_temp_jersey,
     scrimmage_opponent_lineup,
     temp_jerseys_of,
 )
@@ -2888,6 +2889,8 @@ def run_fineplay_produce(job_id: str) -> None:
                         prefix=prefix,
                         # mp4 는 콘솔에서 '씬모션 mp4 포함'을 켰을 때만. sceneData 는 항상.
                         render_mp4=bool(metadata.get("include_scene_motion_mp4")),
+                        # mp4 에도 번호 모르는 선수 번호를 그리지 않는다(앱과 같게).
+                        is_unknown_number=lambda n, _t=temp_jerseys_of(lineup, scrimmage_opponent_lineup(manifest.raw)): is_temp_jersey(n, _t),
                     )
                     # 번호 모르는 선수(100번대·확인필요) 점 번호는 FinePlay 로 안 보낸다(연결성/33 §1).
                     # DB 액션(record)의 sceneData 는 원본 그대로 — 콘솔은 103 을 봐야 한다.

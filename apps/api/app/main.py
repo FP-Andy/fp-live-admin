@@ -147,6 +147,7 @@ from .fineplay_fpa import (
     scene_action_rows as fineplay_scene_action_rows,
     scrimmage_opponent_lineup as fineplay_scrimmage_opponent_lineup,
     temp_jerseys_of as fineplay_temp_jerseys_of,
+    is_temp_jersey as fineplay_is_temp_jersey,
 )
 from .fineplay_models import parse_manifest as fineplay_parse_manifest
 from . import fineplay_scrimmage
@@ -15165,12 +15166,22 @@ def _clip_scene_motion_prefix(clip: HighlightClip) -> str:
 
 
 def _clip_scene_actions(db: Session, clip: HighlightClip) -> tuple[list[dict], list[str]]:
-    """클립 액션에 sceneData 를 붙여 돌려준다(장면 대표 행에만 붙는다). 렌더는 하지 않는다."""
+    """클립 액션에 sceneData 를 붙여 돌려준다(장면 대표 행에만 붙는다). 렌더는 하지 않는다.
+
+    콘솔 씬모션 미리보기·'MP4 다운로드'는 앱이 받는 모습과 같게 — 번호 모르는 선수(임시 번호 101~·
+    확인필요) 점은 번호 대신 '?'(sceneData unknown). 작업 화면(dual 피치·명단)은 번호 그대로(12-08 승준)."""
     actions = [_serialize_clip_action(a) for a in db.query(HighlightClipAction)
                .filter(HighlightClipAction.clip_id == clip.id)
                .order_by(HighlightClipAction.seq).all()]
+    job = db.get(HighlightJob, clip.job_id) if clip.job_id else None
+    metadata = (job.job_metadata if job else None) or {}
+    temp = fineplay_temp_jerseys_of(
+        (metadata.get("manifest") or {}).get("lineup"),
+        *[(link or {}).get("lineup") for link in (metadata.get("links") or {}).values() if isinstance(link, dict)],
+    )
     warnings = attach_scene_motions(actions, None, clip_key=clip.id,
-                                    storage=None, prefix=_clip_scene_motion_prefix(clip))
+                                    storage=None, prefix=_clip_scene_motion_prefix(clip),
+                                    is_unknown_number=lambda n: fineplay_is_temp_jersey(n, temp))
     return actions, warnings
 
 
@@ -15783,6 +15794,8 @@ def _build_clip_result_payload(
             storage=highlight_default_storage(),
             prefix=motion_prefix,
             render_mp4=render_scene_motion_mp4,
+            # 앱으로 가는 경로면 mp4·sceneData 에도 번호 모르는 선수 번호를 그리지 않는다(앱과 같게).
+            is_unknown_number=(lambda n, _t=temp_jerseys: fineplay_is_temp_jersey(n, _t)) if hide_unknown_actors else None,
         )
         # 무거운 일은 여기까지다(클립마다 씬모션 렌더·업로드). 한 장 끝낼 때마다
         # 알려야 화면이 '몇 개 중 몇 개' 를 보여 줄 수 있다.

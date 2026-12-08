@@ -634,6 +634,7 @@ def attach_scene_motions(
     storage: Any,
     prefix: str,
     render_mp4: bool = False,
+    is_unknown_number: Any = None,
 ) -> list[str]:
     """장면(태깅 단위)당 모션 mp4 를 1개 렌더·업로드하고 대표 액션에 sceneMotionKey 를 단다.
 
@@ -647,6 +648,9 @@ def attach_scene_motions(
         로 네이티브 재렌더하므로 mp4 는 불필요하고, 콘솔에서 '씬모션 mp4 포함'을 켰을
         때만 True 로 넘긴다. False 면 sceneData 만 붙고 렌더/업로드/키는 통째로 건너뛴다.
         sceneData 는 render_mp4 와 무관하게 **항상** 붙는다(앱 네이티브 렌더용).
+    is_unknown_number: 주면 번호 모르는 선수(임시 번호·확인필요) 점의 번호를 빼고 그린다
+        (hide_unknown_players) — 콘솔 씬모션 미리보기·mp4 를 앱과 같게(12-08 승준). 대회 전송처럼
+        번호를 지우지 않는 경로는 주지 않는다.
     반환: 실패/경고 메시지 목록 (실패해도 예외는 던지지 않는다 — 전송은 계속).
     """
     warnings: list[str] = []
@@ -731,6 +735,8 @@ def attach_scene_motions(
             save_caught=save_caught,
             is_block=is_block,
         )
+        if data and is_unknown_number is not None:
+            data = hide_unknown_players(data, state, is_unknown_number=is_unknown_number)
         if data:
             rep["sceneData"] = data
             if target is not None:

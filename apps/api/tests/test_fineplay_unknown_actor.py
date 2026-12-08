@@ -249,6 +249,21 @@ class SceneDotsTest(unittest.TestCase):
         self.assertIn("103", json.dumps(actions[1]["sceneData"]))
 
 
+    def test_console_preview_matches_app(self):
+        """콘솔 씬모션 미리보기·MP4(12-08) — is_unknown_number 를 주면 DB 액션 sceneData 도 앱처럼 103 을 뺀다."""
+        scene_state = dict(self.STATE)
+        actions = [
+            {"seq": 1, "action": "Pass", "baseAction": "Pass", "actionLabel": "패스", "teamSide": "home",
+             "jersey": "106", "playerId": None, "userId": None,
+             "extra": {"sceneState": scene_state, "receiver": "108", "groupIndex": 1, "isGroupMain": True}},
+        ]
+        attach_scene_motions(actions, None, clip_key="c-pv", storage=None, prefix="p",
+                             is_unknown_number=lambda n: n.isdigit() and 100 <= int(n) <= 199)
+        scene = actions[0]["sceneData"]
+        numbers = [str(p.get("number")) for p in scene["players"] if p.get("number") is not None]
+        self.assertFalse([n for n in numbers if n.isdigit() and 100 <= int(n) <= 199], numbers)
+        self.assertTrue(any(p.get("unknown") for p in scene["players"]))
+
 class FirstBuildPathTest(unittest.TestCase):
     """첫 전송 — enrich_result_payload 뒤 attach_scene_motions 로 sceneData 가 붙는 경로."""
 
