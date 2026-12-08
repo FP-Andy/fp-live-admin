@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {mapCourt,mapPoint,directionHandle,pickMap,targetMarker} from '../../apps/web/public/kbl-grayzone/scene-map.mjs';
 import {cornerJoinX,COURT} from '../../apps/web/public/kbl-grayzone/court-asset.mjs';
 import {progress,nextIncomplete} from '../../apps/web/public/kbl-grayzone/flow-progress.mjs';
+import {broadcastBoxItems,drawBroadcastBoxes} from '../../apps/web/public/kbl-grayzone/broadcast-box-overlay.mjs';
 const bottom={id:'ref',x:5.7,y:15.4,bodyHeading:0};
 const roundTrip=mapCourt(mapPoint(bottom));
 assert.deepEqual(targetMarker(bottom),mapPoint(bottom));
@@ -16,4 +17,14 @@ assert.ok(Math.abs(Math.hypot(cornerJoinX-COURT.basketX,7.5-COURT.cornerY)-6.75)
 const events=Array.from({length:4},(_,i)=>({id:i,stages:Object.fromEntries(['objects','joints','spatial'].map(s=>[s,{complete:i===0}]))}));
 assert.deepEqual(progress(events),{total:4,objects:1,joints:1,spatial:1});
 assert.equal(nextIncomplete(events).id,1);
+const imageBoxes=[{id:'a',box:[.1,.2,.3,.8]},{id:'b',box:[.4,.1,1.1,.9]},{id:'unplaced',box:[0,.1,.1,.5]},{id:'wide',imageSource:'wide',box:[.2,.2,.3,.4]}];
+const mapped=broadcastBoxItems(imageBoxes,[{id:'b',label:'P1',color:'#fff'},{id:'a',label:'R1',color:'#f80'}],1920,1080);
+assert.deepEqual(mapped.map(x=>x.label),['R1','P1','미배치 unplaced']);
+assert.deepEqual([mapped[0].x1,mapped[0].y1,mapped[1].x2],[192,216,1920]);
+assert.equal(mapped[2].placed,false);
+class Element {constructor(){this.attrs={};this.children=[];this.style={};this.listeners={};}setAttribute(k,v){this.attrs[k]=v;}append(...x){this.children.push(...x);}replaceChildren(){this.children=[];}addEventListener(k,fn){this.listeners[k]=fn;}}
+globalThis.document={createElementNS:()=>new Element()};
+const overlay=new Element();let selected='';drawBroadcastBoxes(overlay,imageBoxes,[{id:'b',label:'P1',color:'#fff'},{id:'a',label:'R1',color:'#f80'}],1920,1080,'b',id=>selected=id);
+assert.equal(overlay.attrs.viewBox,'0 0 1920 1080');assert.equal(overlay.children.at(-1).attrs['aria-label'],'P1 · b · 선택됨');
+overlay.children.at(-1).listeners.click();assert.equal(selected,'b');
 console.log('Court corners, off-court referee selection, direction and 1/4 progress passed.');
