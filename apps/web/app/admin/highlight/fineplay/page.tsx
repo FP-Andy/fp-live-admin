@@ -1420,6 +1420,35 @@ export default function FineplayJobsPage() {
     openPeriodEditor(target);
   };
 
+  /** 하이라이트 바 깃발(12-08 승준) — 지금 영상의 클립을 시작 순으로, 카드는 앞 클립 끝과 이 클립 시작 사이에 꽂는다. */
+  const barClips = tags
+    .filter((t) => !t.scoreOnly && (t.videoIdx ?? 0) === activeVideoIdx)
+    .map((t) => ({ tag: t, range: clipRangeOf(t) }))
+    .sort((a, b) => a.range.start - b.range.start);
+  const barPeriods = barClips.flatMap(({ tag, range }, i) => {
+    if (!tag.period) return [];
+    const prevEnd = i > 0 ? barClips[i - 1].range.end : range.start;
+    const at = prevEnd < range.start ? (prevEnd + range.start) / 2 : range.start;
+    return [{ id: tag.id, at, label: tag.period.label, title: `구간 카드 '${tag.period.label}' — 클립 ${i + 1} 앞 · 끌어서 다른 클립 사이로 옮기기 · 눌러서 고치기` }];
+  });
+
+  /** 깃발을 놓은 자리 뒤 첫 클립 앞으로 카드를 옮긴다. 그 클립에 이미 카드가 있으면 안 옮긴다(덮어쓰기 방지). */
+  const movePeriodOnBar = (tagId: string, t: number) => {
+    const from = tags.find((x) => x.id === tagId);
+    if (!from?.period) return;
+    const target = barClips.find(({ range }) => range.start >= t - 0.5)?.tag;
+    if (!target) {
+      setPeriodMsg('구간 카드는 클립 앞에만 둘 수 있어요 — 마지막 클립 뒤에는 못 둡니다.');
+      return;
+    }
+    if (target.id === tagId) return;
+    if (target.period) {
+      setPeriodMsg(`그 클립 앞에는 이미 '${target.period.label}' 카드가 있어요. 먼저 빼거나 고치세요.`);
+      return;
+    }
+    void applyPeriod([{ tagId, card: null }, { tagId: target.id, card: from.period }]);
+  };
+
   /** 클립 줄 위에 끼는 카드 줄 — 앱에서 이 클립 앞에 나오는 화면. */
   const renderPeriodRow = (tag: Tag) => {
     if (!tag.period) return null;
@@ -2985,7 +3014,11 @@ export default function FineplayJobsPage() {
                   { color: '#FF7400', label: '홈' },
                   { color: '#2158E8', label: '원정' },
                 ]}
+                periods={barPeriods}
+                onPeriodDrop={movePeriodOnBar}
+                onPeriodClick={(id) => { const t = tags.find((x) => x.id === id); if (t) openPeriodEditor(t); }}
               />
+              {periodMsg ? <div style={{ marginTop: 6, fontSize: 12, color: 'var(--muted, #999)' }}>{periodMsg}</div> : null}
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
                 <button style={btn} onClick={togglePlay}>{playing ? '⏸ 정지' : '▶ 재생'}</button>
                 <label style={{ fontSize: 12, color: 'var(--muted, #999)', display: 'flex', alignItems: 'center', gap: 6 }}>

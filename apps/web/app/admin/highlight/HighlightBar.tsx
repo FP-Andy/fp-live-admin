@@ -1,5 +1,7 @@
 'use client';
 
+import { useEffect, useRef, useState } from 'react';
+
 /**
  * 하이라이트 바 — 영상 바로 아래 가로 막대. 클릭하면 그 자리로 옮기고, 태그 자리·잘릴 구간·
  * 재생 머리를 한눈에 보여준다. 수동 태깅과 신청·태깅이 같이 쓴다.
@@ -24,6 +26,12 @@ export type HighlightBarMark = {
 };
 
 export type HighlightBarBoundary = { at: number; title: string };
+
+/** 구간 카드 깃발(12-08 승준) — 앱 전체 하이라이트에서 어느 클립 앞에 카드가 나오는지 막대에서도 보이게.
+ *  at = 그 클립 앞(앞 클립 끝과 이 클립 시작 사이), 끌어서 놓으면 onPeriodDrop(id, 놓은 초). */
+export type HighlightBarPeriod = { id: string; at: number; label: string; title?: string };
+
+const PERIOD_COLOR = '#14B8A6';
 
 export type HighlightBarLegendItem = { color: string; label: string };
 
@@ -66,6 +74,9 @@ export default function HighlightBar({
   boundaries = [],
   legend,
   sport = 'FOOTBALL',
+  periods = [],
+  onPeriodDrop,
+  onPeriodClick,
 }: {
   duration: number;
   current: number;
@@ -79,8 +90,42 @@ export default function HighlightBar({
   legend: HighlightBarLegendItem[];
   /** 골 아이콘 모양(축구공·농구공). */
   sport?: 'FOOTBALL' | 'BASKETBALL';
+  /** 구간 카드 깃발 — 없으면 안 그린다(수동 태깅은 안 씀). */
+  periods?: HighlightBarPeriod[];
+  /** 깃발을 끌어 놓았을 때 — 놓은 자리(초). 화면이 그 뒤 첫 클립 앞으로 옮긴다. */
+  onPeriodDrop?: (id: string, t: number) => void;
+  /** 깃발을 (끌지 않고) 눌렀을 때 — 카드 고치기. */
+  onPeriodClick?: (id: string) => void;
 }) {
   const pct = (t: number) => `${(t / duration) * 100}%`;
+  const barRef = useRef<HTMLDivElement | null>(null);
+  // 끄는 중인 깃발 — 놓기 전까지 막대 위 자리(초)만 바꿔 보여 준다.
+  const [drag, setDrag] = useState<{ id: string; t: number; moved: boolean } | null>(null);
+  const dragRef = useRef(drag);
+  dragRef.current = drag;
+  const timeAt = (clientX: number) => {
+    const rect = barRef.current?.getBoundingClientRect();
+    if (!rect || !duration) return 0;
+    return Math.min(duration, Math.max(0, ((clientX - rect.left) / rect.width) * duration));
+  };
+  useEffect(() => {
+    if (!drag) return undefined;
+    const move = (e: PointerEvent) => setDrag((d) => (d ? { ...d, t: timeAt(e.clientX), moved: true } : d));
+    const up = () => {
+      const d = dragRef.current;
+      setDrag(null);
+      if (!d) return;
+      if (d.moved) onPeriodDrop?.(d.id, d.t);
+      else onPeriodClick?.(d.id);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up, { once: true });
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [drag?.id]);
   return (
     <>
       {/* 타임라인 — 찍은 지점을 한눈에 보고 클릭해서 이동 */}
@@ -89,11 +134,13 @@ export default function HighlightBar({
           position: 'relative',
           height: 26,
           // 골 표시(동그라미)가 막대 위로 조금 튀어나온다 — 잘리지 않게 자리를 둔다.
-          marginTop: 16,
+          // 구간 카드 깃발이 있으면 막대 위에 이름표 자리를 더 둔다.
+          marginTop: periods.length ? 30 : 16,
           background: 'var(--border-ghost, #2c2c32)',
           borderRadius: 4,
           cursor: 'pointer',
         }}
+        ref={barRef}
         onClick={(e) => {
           if (!duration) return;
           const rect = e.currentTarget.getBoundingClientRect();
@@ -176,6 +223,45 @@ export default function HighlightBar({
               );
             })
           : null}
+        {/* 구간 카드 깃발 — 세로 점선 + 위쪽 이름표. 이름표를 끌어 다른 클립 사이로 옮긴다. */}
+        {duration
+          ? periods.map((p) => {
+              const at = drag?.id === p.id ? drag.t : p.at;
+              const dragging = drag?.id === p.id;
+              return (
+                <div key={`period-${p.id}`}>
+                  <div
+                    style={{
+                      position: 'absolute', left: pct(at), top: -4, bottom: -4, width: 0, marginLeft: -1,
+                      borderLeft: `2px dashed ${PERIOD_COLOR}`, zIndex: 3, pointerEvents: 'none',
+                      opacity: dragging ? 0.9 : 1,
+                    }}
+                  />
+                  <div
+                    role="button"
+                    aria-label={`구간 카드 ${p.label} — 끌어서 옮기기`}
+                    title={p.title ?? `구간 카드 '${p.label}' — 끌어서 다른 클립 사이로 옮기기 · 눌러서 고치기`}
+                    onClick={(e) => e.stopPropagation()}
+                    onPointerDown={(e) => {
+                      if (!onPeriodDrop && !onPeriodClick) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDrag({ id: p.id, t: p.at, moved: false });
+                    }}
+                    style={{
+                      position: 'absolute', left: pct(at), top: -27, transform: 'translateX(-50%)', zIndex: 4,
+                      padding: '2px 7px', borderRadius: 4, whiteSpace: 'nowrap', userSelect: 'none',
+                      fontSize: 11, fontWeight: 700, color: '#04211d', background: PERIOD_COLOR,
+                      boxShadow: dragging ? '0 0 0 2px var(--text, #eee)' : '0 1px 3px rgba(0,0,0,.4)',
+                      cursor: onPeriodDrop ? (dragging ? 'grabbing' : 'grab') : 'pointer',
+                    }}
+                  >
+                    {p.label}
+                  </div>
+                </div>
+              );
+            })
+          : null}
         {/* 재생 머리 — 눈금·공 위에 그린다(아래에 깔리면 득점 눈금 위에서 사라진다). */}
         {duration ? (
           <div
@@ -203,6 +289,12 @@ export default function HighlightBar({
             <BallIcon sport={sport} size={12} faded />
             {sport === 'BASKETBALL' ? '득점(점수만)' : '골(점수만)'}
           </span>
+          {periods.length ? (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+              <span style={{ width: 9, height: 9, borderRadius: 2, background: PERIOD_COLOR, display: 'inline-block' }} />
+              구간 카드(끌어서 옮기기)
+            </span>
+          ) : null}
           <span style={{ marginLeft: 'auto' }}>옅은 띠 = 잘릴 구간</span>
         </div>
       ) : null}
