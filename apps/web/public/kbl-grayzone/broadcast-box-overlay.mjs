@@ -18,10 +18,10 @@ export function drawBroadcastBoxes(svg,boxes,bodies,width,height,selectedId,onSe
  svg.replaceChildren();
  for(const item of items){
   const selected=item.id===selectedId,g=create('g',{'aria-label':`${item.label} · ${item.id}${selected?' · 선택됨':''}`});
-  const rect=create('rect',{x:item.x1,y:item.y1,width:item.x2-item.x1,height:item.y2-item.y1,fill:'none',stroke:selected?'#ffe046':item.color,'stroke-width':selected?7:4,'stroke-dasharray':item.placed?'':'12 8'});
-  const text=create('text',{x:item.x1+3,y:Math.max(35,item.y1-8),fill:'#fff',stroke:'#101633','stroke-width':7,'paint-order':'stroke', 'font-size':36,'font-weight':700});text.textContent=item.label;
+  const rect=create('rect',{x:item.x1,y:item.y1,width:item.x2-item.x1,height:item.y2-item.y1,fill:'transparent',stroke:selected?'#ffe046':item.color,'stroke-width':selected?9:6,'stroke-dasharray':item.placed?'':'12 8'});
+  const text=create('text',{x:item.x1+3,y:Math.max(46,item.y1-8),fill:'#fff',stroke:'#101633','stroke-width':8,'paint-order':'stroke', 'font-size':46,'font-weight':700});text.textContent=item.label;
   const title=create('title',{});title.textContent=`${item.label} · ${item.id}`;g.append(title,rect,text);
-  if(item.placed){g.setAttribute('role','button');g.setAttribute('tabindex','0');g.style.cursor='pointer';rect.style.pointerEvents='stroke';text.style.pointerEvents='all';const select=()=>onSelect(item.id);g.addEventListener('click',select);g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}});}
+  if(item.placed){g.setAttribute('role','button');g.setAttribute('tabindex','0');g.style.cursor='pointer';rect.style.pointerEvents='all';text.style.pointerEvents='all';const select=()=>onSelect(item.id);g.addEventListener('click',select);g.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();select();}});}
   svg.append(g);
  }
 }
