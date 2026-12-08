@@ -10,6 +10,10 @@ export type Histogram = {
 };
 type ActionCalibrationHistogram = Histogram & { targetMean: number; calibrationBins?: number[] };
 type ActionHistogram = ActionCalibrationHistogram & { byOutcome?: Record<string, ActionCalibrationHistogram> };
+type ProvisionalAxisCalibration = {
+  state: 'PROVISIONAL_REFERENCE'; referencePlayers: number; targetMean: number; targetSigma: number; appliedMultiplier: number;
+  preserveSpread?: boolean;
+};
 export type AxisHistogram = {
   targetMean: number; observedCount: number; unobservedCount: number;
   provisionalCount: number; qualifiedCount: number;
@@ -20,6 +24,7 @@ export type AxisHistogram = {
   };
   observed: Histogram; withUnobservedAs50: Histogram; rawObserved: Histogram;
   withRelated?: Histogram; relatedOnly?: Histogram;
+  calibration?: ProvisionalAxisCalibration;
 };
 export type LabDistributions = {
   binEdges: number[];

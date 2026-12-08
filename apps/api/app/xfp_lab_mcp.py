@@ -16,8 +16,9 @@ from .db import get_db
 from .models import User
 from .xfp_lab_engine import catalog
 from .xfp_lab_engine.catalog import (
+    AXIS_CALIBRATION_DEFAULTS, AXIS_CALIBRATION_LIMITS, AXIS_CALIBRATION_REFERENCE_RANGES, AXIS_CALIBRATION_SETTING,
     DF2_TEAMMATE_CREDIT_DEFAULTS, DF2_TEAMMATE_CREDIT_LIMITS, DF2_TEAMMATE_CREDIT_SETTING,
-    normalize_df2_teammate_credit,
+    normalize_axis_calibration, normalize_df2_teammate_credit,
 )
 from .xfp_lab_engine.replay import compare_drafts
 from .xfp_lab_mcp_auth import require_lab_mcp_user
@@ -49,16 +50,32 @@ class ContextInput(ToolInput):
     includeCatalog: bool = False
 
 
-def _teammate_credit_field(key):
-    lower, upper = DF2_TEAMMATE_CREDIT_LIMITS[key]
-    return Field(default=DF2_TEAMMATE_CREDIT_DEFAULTS[key], ge=lower, le=upper, strict=True)
+def _bounded_setting_field(key, defaults, limits):
+    lower, upper = limits[key]
+    return Field(default=defaults[key], ge=lower, le=upper, strict=True)
 
 
 class TeammateCreditInput(ToolInput):
-    radiusMeters: float = _teammate_credit_field("radiusMeters")
-    maxFactor: float = _teammate_credit_field("maxFactor")
-    minFactor: float = _teammate_credit_field("minFactor")
-    maxTeammates: int = _teammate_credit_field("maxTeammates")
+    radiusMeters: float = _bounded_setting_field("radiusMeters", DF2_TEAMMATE_CREDIT_DEFAULTS, DF2_TEAMMATE_CREDIT_LIMITS)
+    maxFactor: float = _bounded_setting_field("maxFactor", DF2_TEAMMATE_CREDIT_DEFAULTS, DF2_TEAMMATE_CREDIT_LIMITS)
+    minFactor: float = _bounded_setting_field("minFactor", DF2_TEAMMATE_CREDIT_DEFAULTS, DF2_TEAMMATE_CREDIT_LIMITS)
+    maxTeammates: int = _bounded_setting_field("maxTeammates", DF2_TEAMMATE_CREDIT_DEFAULTS, DF2_TEAMMATE_CREDIT_LIMITS)
+
+
+class AxisCalibrationReferenceInput(ToolInput):
+    mean: float = Field(ge=AXIS_CALIBRATION_REFERENCE_RANGES["mean"]["min"],
+                        le=AXIS_CALIBRATION_REFERENCE_RANGES["mean"]["max"], strict=True)
+    stdev: float = Field(gt=AXIS_CALIBRATION_REFERENCE_RANGES["stdev"]["min"],
+                         le=AXIS_CALIBRATION_REFERENCE_RANGES["stdev"]["max"], strict=True)
+    players: int = Field(ge=AXIS_CALIBRATION_REFERENCE_RANGES["players"]["min"], strict=True)
+    preserveSpread: bool = Field(default=False, strict=True)
+
+
+class AxisCalibrationInput(ToolInput):
+    targetMean: float = _bounded_setting_field("targetMean", AXIS_CALIBRATION_DEFAULTS, AXIS_CALIBRATION_LIMITS)
+    targetSigma: float = _bounded_setting_field("targetSigma", AXIS_CALIBRATION_DEFAULTS, AXIS_CALIBRATION_LIMITS)
+    maxSpreadMultiplier: float = _bounded_setting_field("maxSpreadMultiplier", AXIS_CALIBRATION_DEFAULTS, AXIS_CALIBRATION_LIMITS)
+    references: dict[str, AxisCalibrationReferenceInput] = Field(default_factory=dict)
 
 
 class DraftPatch(ToolInput):
@@ -67,6 +84,7 @@ class DraftPatch(ToolInput):
     axisConditions: dict[str, Any] = Field(default_factory=dict)
     gkLongDistributionMinMeters: float | None = Field(default=None, ge=1, le=105, strict=True)
     df2TeammateCredit: TeammateCreditInput | None = None
+    axisCalibration: AxisCalibrationInput | None = None
     roleWeights: dict[str, Any] = Field(default_factory=dict)
     roleDefinitions: dict[str, Any] = Field(default_factory=dict)
     eventDefinitions: dict[str, Any] = Field(default_factory=dict)
@@ -119,6 +137,9 @@ TOOLS = [
           "gkLongDistributionMinMeters는 긴 배급의 최소 거리이며 null이면 기본값으로 돌립니다. "
           "df2TeammateCredit는 같은 수비 이벤트에서 확인된 동료의 거리별 기여를 실험하며 기본 반경은 10m입니다. "
           "verifiedCoverageEvidence=true가 필요하며 바꿀 필드만 보내고, null을 보내 기존 방식으로 돌릴 수 있습니다. "
+          "axisCalibration은 축별로 직접 입력한 잠정 기준표를 사용합니다. 처음에는 references에 축 ID와 "
+          "mean, stdev, players를 담고, 수정할 때는 바꿀 축의 기준표만 보낼 수 있습니다. null은 보정을 끕니다. "
+          "기준표에 preserveSpread=true를 넣으면 해당 축은 배율을 1로 고정하고 평균만 보정합니다. "
           "resetOverrides에는 기본값으로 돌릴 설정 그룹별 ID 배열을 보냅니다. "
           "midfieldOutcomeEvidence는 미드필더 소유·탈압박·볼 탈취에 이벤트 결과 근거를 사용합니다. "
           "verifiedCoverageEvidence는 위치·수신·실제 수비 개입이 확인된 축 근거를 추가합니다. "
@@ -142,8 +163,12 @@ def _apply_patch(base, changes, resets):
     for group, ids in resets.items():
         merged[group] = {key: value for key, value in merged.get(group, {}).items() if key not in ids}
     for group, value in changes.items():
-        if group in {GK_DISTANCE_SETTING, DF2_TEAMMATE_CREDIT_SETTING} and value is None:
+        if group in {GK_DISTANCE_SETTING, DF2_TEAMMATE_CREDIT_SETTING, AXIS_CALIBRATION_SETTING} and value is None:
             merged.pop(group, None)
+        elif group == AXIS_CALIBRATION_SETTING:
+            previous = merged.get(group) or {}
+            references = previous.get("references", {}) | value.get("references", {})
+            merged[group] = normalize_axis_calibration({**previous, **value, "references": references})
         elif group == DF2_TEAMMATE_CREDIT_SETTING:
             merged[group] = normalize_df2_teammate_credit((merged.get(group) or {}) | value)
         elif group == GK_DISTANCE_SETTING or group in BOOLEAN_SETTINGS:
@@ -163,7 +188,9 @@ def _setting_diff(before, after):
             continue
         if group == DF2_TEAMMATE_CREDIT_SETTING:
             left, right = normalize_df2_teammate_credit(left), normalize_df2_teammate_credit(right)
-        if group in {GK_DISTANCE_SETTING, DF2_TEAMMATE_CREDIT_SETTING}:
+        elif group == AXIS_CALIBRATION_SETTING:
+            left, right = normalize_axis_calibration(left), normalize_axis_calibration(right)
+        if group in {GK_DISTANCE_SETTING, DF2_TEAMMATE_CREDIT_SETTING, AXIS_CALIBRATION_SETTING}:
             if left != right:
                 diff[group] = {"before": left, "after": right}
             continue
@@ -192,6 +219,10 @@ def _axis_summary(row):
             "playerCoverage", "relatedOnlyCount", "scorableCount")
     result = {key: row[key] for key in keys if key in row}
     result["observed"] = _compact_distribution(row["observed"])
+    if "calibration" in row:
+        result["calibration"] = row["calibration"]
+        if "rawObserved" in row:
+            result["rawObserved"] = _compact_distribution(row["rawObserved"])
     if "withRelated" in row:
         result["withRelated"] = _compact_distribution(row["withRelated"])
     coverage = row["playerCoverage"]
@@ -256,6 +287,8 @@ def _preview(body, db, user, fetcher, context_fetcher):
     snapshot_id = hashlib.sha256(xfp_lab_api._snapshot_payload(source, all_available=scope == "all")).hexdigest()
     original, candidate = compare_drafts(source, before, after)
     diff = _setting_diff(before, after)
+    reference_axes = set((before.get(AXIS_CALIBRATION_SETTING) or {}).get("references", {}))
+    reference_axes.update((after.get(AXIS_CALIBRATION_SETTING) or {}).get("references", {}))
     comparison = {
         "scoredEvents": {"before": original["scoredEventCount"], "after": candidate["scoredEventCount"]},
         "actions": _distributions(original, candidate, "actions", set(body.actionIds) | diff.get("actionMeans", {}).keys(),
@@ -263,7 +296,7 @@ def _preview(body, db, user, fetcher, context_fetcher):
         "axes": _distributions(original, candidate, "axes", set(body.axisIds) | diff.get("axisWeights", {}).keys()
                                | diff.get("axisConditions", {}).keys()
                                | ({"GK4", "GK5"} if GK_DISTANCE_SETTING in diff else set())
-                               | ({"DF2"} if DF2_TEAMMATE_CREDIT_SETTING in diff else set()),
+                               | ({"DF2"} if DF2_TEAMMATE_CREDIT_SETTING in diff else set()) | reference_axes,
                                _axis_summary),
         "rolesByPosition": {"before": original["roleSummary"], "after": candidate["roleSummary"]},
         "binEdges": candidate["distributions"]["binEdges"],

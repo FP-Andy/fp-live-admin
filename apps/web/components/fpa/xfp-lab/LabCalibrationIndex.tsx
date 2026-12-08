@@ -7,7 +7,7 @@ import styles from './lab-calibration-index.module.css';
 const number = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 2 });
 const score = (value: number) => number.format(value);
 
-type Target = { mean: number; observedMean?: number | null };
+type Target = { mean: number; sigma?: number; observedMean?: number | null };
 type Group = { id: string; title: string };
 type Item = { id: string; title: string; group: string; href: string; targets: Target[] };
 

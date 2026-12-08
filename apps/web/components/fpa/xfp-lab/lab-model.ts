@@ -26,6 +26,13 @@ export type AxisCondition = Partial<Record<AxisConditionRange, [number | null, n
 const DF2_TEAMMATE_CREDIT_FIELDS = ['radiusMeters', 'maxFactor', 'minFactor', 'maxTeammates'] as const;
 type Df2TeammateCreditField = typeof DF2_TEAMMATE_CREDIT_FIELDS[number];
 type Df2TeammateCredit = Record<Df2TeammateCreditField, number>;
+const AXIS_CALIBRATION_FIELDS = ['targetMean', 'targetSigma', 'maxSpreadMultiplier'] as const;
+const AXIS_CALIBRATION_REFERENCE_FIELDS = ['mean', 'stdev', 'players'] as const;
+type AxisCalibrationSettings = Record<typeof AXIS_CALIBRATION_FIELDS[number], number>;
+type AxisCalibrationReferenceField = typeof AXIS_CALIBRATION_REFERENCE_FIELDS[number];
+type AxisCalibrationReference = Record<AxisCalibrationReferenceField, number> & { preserveSpread?: boolean };
+type AxisCalibrationDraft = Partial<AxisCalibrationSettings> & { references: Record<string, AxisCalibrationReference> };
+type NumberRange = { min: number; max?: number; exclusiveMin?: boolean };
 export type LabCatalog = {
   version: string;
   actionVersion?: string;
@@ -44,6 +51,13 @@ export type LabCatalog = {
   axisConditionOptions?: { useDefaultGate?: boolean; excludeGoalsConceded?: boolean };
   gkLongDistribution?: { defaultMeters: number; minMeters: number; maxMeters: number };
   df2TeammateCredit?: { defaults: Df2TeammateCredit; ranges: Record<Df2TeammateCreditField, { min: number; max: number }> };
+  axisCalibration?: {
+    defaults: AxisCalibrationSettings;
+    ranges: Record<keyof AxisCalibrationSettings, NumberRange>;
+    referenceRanges: Record<AxisCalibrationReferenceField, NumberRange>;
+    referenceStatus: 'provisional';
+    supportsPreserveSpread?: boolean;
+  };
 };
 
 export type EventDraft = {
@@ -61,6 +75,7 @@ export type LabChanges = {
   axisConditions?: Record<string, Record<string, AxisCondition>>;
   gkLongDistributionMinMeters?: number;
   df2TeammateCredit?: Partial<Df2TeammateCredit> | null;
+  axisCalibration?: AxisCalibrationDraft | null;
   roleWeights?: Record<string, Record<string, number>>;
   roleDefinitions?: Record<string, RoleDraft>;
 };
@@ -154,6 +169,7 @@ export type LabReplayAxis = {
   name: string;
   rawScore: number | null;
   displayScore: number | null;
+  preCalibrationDisplayScore?: number;
   directScore?: number | null;
   evidenceCount: number;
   coverage: number;
@@ -293,6 +309,28 @@ function df2TeammateCreditDraft(value: unknown): Partial<Df2TeammateCredit> | un
   return values;
 }
 
+function axisCalibrationDraft(value: unknown): AxisCalibrationDraft | undefined {
+  if (!isRecord(value) || !isRecord(value.references)) return undefined;
+  const { references, ...params } = value;
+  const values = numbers(params);
+  if (Object.keys(params).some(key => !(key in values) || !AXIS_CALIBRATION_FIELDS.some(field => field === key))) {
+    return undefined;
+  }
+  const parsed: Record<string, AxisCalibrationReference> = {};
+  for (const [axis, entry] of Object.entries(references)) {
+    if (!/^(?:FW|MF|DF|GK)[1-6]$/.test(axis) || !isRecord(entry) ||
+      Object.keys(entry).some(key => key !== 'preserveSpread' && !AXIS_CALIBRATION_REFERENCE_FIELDS.some(field => field === key))) {
+      return undefined;
+    }
+    const { mean, stdev, players, preserveSpread } = entry;
+    if (typeof mean !== 'number' || !Number.isFinite(mean) || typeof stdev !== 'number' || !Number.isFinite(stdev) ||
+      typeof players !== 'number' || !Number.isFinite(players) ||
+      preserveSpread !== undefined && typeof preserveSpread !== 'boolean') return undefined;
+    parsed[axis] = { mean, stdev, players, ...(preserveSpread === undefined ? {} : { preserveSpread }) };
+  }
+  return Object.keys(parsed).length ? { ...values, references: parsed } : undefined;
+}
+
 function eventDrafts(input: unknown): NonNullable<LabChanges['eventDefinitions']> {
   if (!isRecord(input)) return {};
   const result: NonNullable<LabChanges['eventDefinitions']> = {};
@@ -338,6 +376,7 @@ export function readDraft(raw: string | null): LabDraft | null {
     const axisConditions = axisConditionMaps(value.changes.axisConditions);
     const gkDistance = value.changes.gkLongDistributionMinMeters;
     const df2TeammateCredit = df2TeammateCreditDraft(value.changes.df2TeammateCredit);
+    const axisCalibration = axisCalibrationDraft(value.changes.axisCalibration);
     const scope = value.scope === 'all' || value.scope === 'selected' ? value.scope : undefined;
     return { requestIds, ...(scope ? { scope } : {}), changes: {
       ...(value.changes.axisCoveragePilot === true ? { axisCoveragePilot: true } : {}),
@@ -348,6 +387,7 @@ export function readDraft(raw: string | null): LabDraft | null {
       ...(Object.keys(axisConditions).length ? { axisConditions } : {}),
       ...(typeof gkDistance === 'number' && Number.isFinite(gkDistance) ? { gkLongDistributionMinMeters: gkDistance } : {}),
       ...(df2TeammateCredit ? { df2TeammateCredit } : {}),
+      ...(axisCalibration ? { axisCalibration } : {}),
       ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
       ...(Object.keys(roleDefinitions).length ? { roleDefinitions } : {}),
       ...(Object.keys(eventDefinitions).length ? { eventDefinitions } : {}),
@@ -425,6 +465,7 @@ export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabC
       ? { gkLongDistributionMinMeters: changes.gkLongDistributionMinMeters } : {}),
     ...(verifiedCoverage && catalog.df2TeammateCredit && changes.df2TeammateCredit != null
       ? { df2TeammateCredit: changes.df2TeammateCredit } : {}),
+    ...(catalog.axisCalibration && changes.axisCalibration != null ? { axisCalibration: changes.axisCalibration } : {}),
     ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
     ...(Object.keys(roleDefinitions).length ? { roleDefinitions } : {}),
     ...(Object.keys(eventDefinitions).length ? { eventDefinitions } : {}),
@@ -435,6 +476,10 @@ function hasValidWeightTotal(weights: Record<string, number>) {
   const values = Object.values(weights);
   const sum = values.reduce((total, value) => total + value, 0);
   return values.every(value => Number.isFinite(value) && value >= 0 && value <= 100) && Math.abs(sum - 100) <= 1e-8;
+}
+
+function withinRange(value: number, { min, max, exclusiveMin }: NumberRange) {
+  return Number.isFinite(value) && (exclusiveMin ? value > min : value >= min) && (max === undefined || value <= max);
 }
 
 export function validateChanges(changes: LabChanges, catalog: LabCatalog): string | null {
@@ -461,6 +506,25 @@ export function validateChanges(changes: LabChanges, catalog: LabCatalog): strin
     }
     if (!Number.isInteger(effective.maxTeammates)) return '동료 수는 정수여야 합니다.';
     if (effective.minFactor > effective.maxFactor) return '동료 반영 최소 비율은 최대 비율보다 클 수 없습니다.';
+  }
+  if (changes.axisCalibration != null) {
+    const config = catalog.axisCalibration;
+    if (!config) return '이 카탈로그에서는 축 보정 실험을 지원하지 않습니다.';
+    const calibration = axisCalibrationDraft(changes.axisCalibration);
+    if (!calibration) return '축 보정에 유효한 기준 표본을 하나 이상 입력하세요.';
+    const settings = { ...config.defaults, ...calibration };
+    if (AXIS_CALIBRATION_FIELDS.some(field => !withinRange(settings[field], config.ranges[field]))) {
+      return '축 보정의 목표 평균, 표준편차 또는 최대 분포 폭 배율의 범위를 확인하세요.';
+    }
+    for (const [id, reference] of Object.entries(calibration.references)) {
+      if (reference.preserveSpread !== undefined && !config.supportsPreserveSpread) {
+        return `${id}의 평균만 보정 설정은 현재 카탈로그에서 지원하지 않습니다.`;
+      }
+      if (!catalog.axes.some(axis => axis.id === id) || !Number.isSafeInteger(reference.players) ||
+        AXIS_CALIBRATION_REFERENCE_FIELDS.some(field => !withinRange(reference[field], config.referenceRanges[field]))) {
+        return `${id}의 기준 평균, 표준편차 및 표본 수를 확인하세요.`;
+      }
+    }
   }
   for (const [id, value] of Object.entries(changes.actionMeans ?? {})) {
     const action = catalog.actions.find(action => action.id === id);

@@ -214,6 +214,71 @@ class XfpLabMcpTest(TestCase):
         self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {"df2TeammateCredit": {}}}, expect_error=True)
         self.load.assert_not_called()
 
+    def test_axis_calibration_can_be_saved_partially_changed_and_reset(self):
+        setting = "axisCalibration"
+        self.assertIsNone(definitions_for_draft({})[1][setting])
+        references = {"FW2": {"mean": 64, "stdev": 6, "players": 14},
+                      "MF4": {"mean": 70, "stdev": 4, "players": 5}}
+        preview = self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {setting: {"references": references}}})
+        defaults = {"targetMean": 75, "targetSigma": 8, "maxSpreadMultiplier": 1.5}
+        effective = {**defaults, "references": references}
+        self.assertEqual(preview["settingsDiff"][setting], {"before": None, "after": effective})
+        self.assertTrue(references.keys() <= preview["comparison"]["axes"].keys())
+        saved = self.tool("save_xfp_lab_draft", {"previewId": preview["previewId"], "name": "축 점수 보정 실험"})
+        version_id = saved["version"]["id"]
+        context = self.tool("get_xfp_lab_context", {"versionId": version_id, "includeCatalog": True})
+        self.assertEqual(context["version"]["changes"][setting], effective)
+        self.assertEqual(context["catalog"][setting]["defaults"], defaults)
+        self.assertEqual(context["catalog"][setting]["referenceStatus"], "provisional")
+        self.assertTrue(context["catalog"][setting]["supportsPreserveSpread"])
+        self.assertEqual(definitions_for_draft(context["version"]["changes"])[1][setting], effective)
+        unchanged = self.tool("preview_xfp_lab_draft", {"baseVersionId": version_id})
+        self.assertNotIn(setting, unchanged["settingsDiff"])
+        self.assertTrue(references.keys() <= unchanged["comparison"]["axes"].keys())
+        replacement = {"mean": 61, "stdev": 9, "players": 16, "preserveSpread": True}
+        partial = self.tool("preview_xfp_lab_draft", {"baseVersionId": version_id, "changes": {
+            setting: {"targetSigma": 9, "references": {"FW2": replacement}},
+        }})
+        self.assertEqual(partial["settingsDiff"][setting]["after"], {
+            **effective, "targetSigma": 9, "references": {**references, "FW2": replacement},
+        })
+        metadata = partial["comparison"]["axes"]["FW2"]["after"]["calibration"]
+        self.assertTrue(metadata["preserveSpread"])
+        self.assertEqual(metadata["appliedMultiplier"], 1)
+        updated = self.tool("save_xfp_lab_draft", {"previewId": partial["previewId"], "name": "평균만 보정"})
+        reopened = self.tool("get_xfp_lab_context", {"versionId": updated["version"]["id"]})
+        self.assertEqual(reopened["version"]["changes"][setting]["references"]["FW2"], replacement)
+        reset = self.tool("preview_xfp_lab_draft", {"baseVersionId": version_id, "changes": {setting: None}})
+        self.assertEqual(reset["settingsDiff"][setting], {"before": effective, "after": None})
+        self.assertTrue(references.keys() <= reset["comparison"]["axes"].keys())
+        self.assertFalse(reset["publishedScoresChanged"])
+
+    def test_axis_calibration_rejects_invalid_references_before_match_reads(self):
+        valid = {"mean": 68, "stdev": 7, "players": 2}
+        invalid = ({"targetMean": 91, "references": {"MF4": valid}}, {"references": {}},
+                   {"references": {"MF7": valid}}, {"references": {"MF4": {**valid, "stdev": 0}}},
+                   {"references": {"MF4": {**valid, "stdev": 26}}}, {"references": {"MF4": {**valid, "players": 1}}},
+                   {"references": {"MF4": {**valid, "players": True}}}, {"references": {"MF4": {**valid, "mean": 49}}},
+                   {"references": {"MF4": {"mean": 68, "players": 2}}},
+                   {"references": {"MF4": {**valid, "preserveSpread": "true"}}})
+        for setting in invalid:
+            with self.subTest(setting=setting):
+                self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {"axisCalibration": setting}},
+                          expect_error=True)
+                with self.assertRaises(ValueError):
+                    definitions_for_draft({"axisCalibration": setting})
+        self.load.assert_not_called()
+
+    def test_axis_calibration_summary_retains_compact_unmapped_distribution(self):
+        metadata = {"state": "PROVISIONAL_REFERENCE", "referencePlayers": 2, "targetMean": 75}
+        summary = xfp_lab_mcp._axis_summary({
+            "calibration": metadata, "observed": {"mean": 75, "density": [1]},
+            "rawObserved": {"mean": 64, "density": [1]}, "playerCoverage": {"profiledPlayers": 2, "scoredPlayers": 2},
+        })
+        self.assertEqual(summary["calibration"], metadata)
+        self.assertEqual(summary["observed"], {"mean": 75})
+        self.assertEqual(summary["rawObserved"], {"mean": 64})
+
     def test_protocol_discovery_and_reset_are_independent_of_match_io(self):
         list_tools = self.client.post("/api/mcp/xfp-lab", headers=self.token, json={
             "jsonrpc": "2.0", "id": 2, "method": "tools/list",
