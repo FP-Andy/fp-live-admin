@@ -10,6 +10,7 @@ import {analyzeCrew,crewObservers} from './crew-analysis.mjs';
 import {reconcileScene,currentPoseVariant,inheritedViewDefaults} from './scene-handoff.mjs';
 import {loadCourtAsset} from './court-asset.mjs';
 import {drawSceneMap,drawCrewMap,mapPoint,mapCourt,directionHandle} from './scene-map.mjs';
+import {drawBroadcastBoxes} from './broadcast-box-overlay.mjs';
 import {EditHistory} from './edit-history.mjs';
 import {reviewPoint,reviewTarget} from './review-point.mjs';
 import {resolveBodyDirection,describeDirection,wrapAngle} from './body-direction.mjs';
@@ -99,7 +100,7 @@ function syncTeams(){
 function previewObserver(m){const selected=m.bodies.find(e=>e.id===state.viewpointId&&!e.positionOnly)||m.observer;return selected?.id===m.observer?.id?m.observer:selected?{...selected,heading:selected.viewHeading}:null;}
 function drawEye(m){const viewer=previewObserver(m);eye.update(m.bodies,m.target,viewer,m.result,{...m.config,showLabels:false},false);$('eye').classList.toggle('unavailable',!viewer);$('eyeTitle').textContent=`04 / ${viewer?roleNames[viewer.role]+' '+viewer.label:'인물'} 눈높이`;$('eyeNote').textContent=viewer?.id===m.observer?.id?'설정한 심판 시야 · PDF에 사용':'선수·인물 시점 미리보기 · PDF는 심판 시점으로 저장';}
 function render(){
- if(!state)return;$('crewSummary').textContent='배치·방향을 수정한 뒤 비교 갱신 또는 현재 상태 저장을 누르세요.';const m=model();overview.update(m.bodies,m.target,m.observer,m.result,{...m.config,labelMode:$('overviewMode').value==='scene'?'referees':'selected'},true);drawEye(m);lastModel=m;drawSceneMap($('map'),m,$('editPerson').value,data);drawWidePreview();const selected=m.bodies.find(e=>e.id===$('editPerson').value);$('mapSelection').textContent=selected?`${roleNames[selected.role]} ${selected.label} · ${selected.id} 선택 — ${selected.positionOnly?'위치만 관측 · 시선과 자세 미확인':'인물 표식은 위치, 남색 손잡이는 방향 조정'} · ⌘Z로 되돌립니다.`:'';$('mapUndo').disabled=busy||!!mapDrag||!mapHistory.past.length;
+ if(!state)return;$('crewSummary').textContent='배치·방향을 수정한 뒤 비교 갱신 또는 현재 상태 저장을 누르세요.';const m=model();overview.update(m.bodies,m.target,m.observer,m.result,{...m.config,labelMode:$('overviewMode').value==='scene'?'referees':'selected'},true);drawEye(m);lastModel=m;drawSceneMap($('map'),m,$('editPerson').value,data);drawBroadcastBoxes($('broadcastBoxes'),frame.boxes,m.bodies,packet.width,packet.height,$('editPerson').value,id=>{if(!busy)selectMap(id);});drawWidePreview();const selected=m.bodies.find(e=>e.id===$('editPerson').value);$('mapSelection').textContent=selected?`${roleNames[selected.role]} ${selected.label} · ${selected.id} 선택 — ${selected.positionOnly?'위치만 관측 · 시선과 자세 미확인':'인물 표식은 위치, 남색 손잡이는 방향 조정'} · ⌘Z로 되돌립니다.`:'';$('mapUndo').disabled=busy||!!mapDrag||!mapHistory.past.length;
  const placed=new Set(state.entities.map(e=>e.id)),missing=frame.boxes.filter(b=>!placed.has(b.id));
  const unplaced=$('unplaced');unplaced.replaceChildren(document.createTextNode(missing.length?`영상에 유지 ${missing.length}명 · 발 위치가 확인되지 않아 코트에 자동 배치하지 않았습니다. 하단 점수판이나 화면 밖에 가려진 발은 원본 또는 광각을 확인한 뒤 추정 위치를 직접 지정하세요. `:'검토 객체가 모두 공간에 배치되어 있습니다. '));
  for(const b of missing.filter(b=>['player','referee'].includes(b.roleHint))){
@@ -116,6 +117,7 @@ function render(){
  const uncertain=m.bodies.filter(e=>['uncertain','unresolved'].includes(e.bodyDirection.status)).length;$('bodySummary').textContent=`몸 방향 ${m.bodies.length-uncertain}명 추정·설정 / ${uncertain}명 확인 필요 · 실선 화살표: 추정·수동 / 점선: 임시 방향`;$('download').hidden=true;scheduleDraft();
 }
 async function open(id){
+ $('broadcastBoxes').replaceChildren();
  const previousView=event?.id&&event.id!==id?inheritedViewDefaults(state):inheritedViewDefaults(null);
  draftTracking=false;clearTimeout(draftTimer);sceneDraft=null;draftNotice.hidden=true;clearDragPaint();mapHistory.clear();mapDrag=null;aimMode=false;pointMode=false;moveMode=false;partialPick=null;groundProposal=null;placementId='';$('acceptProposal').hidden=true;$('proposalStatus').textContent='';const current=++token,nextEvent=data.events.find(e=>e.id===id)||data.events[0];
  event=nextEvent;await flow.refresh();if(!flow.available)return;
@@ -217,6 +219,7 @@ $('pdf').onclick=async()=>{setBusy(true);try{await save();message('공간 이미
 for(const [id,key] of [['observer','observerId'],['target','targetId'],['headingMode','headingMode']])$(id).onchange=()=>{rememberMap();dirtyScene=true;flow.update();state[key]=$(id).value;if(id==='target')delete state.reviewPoint;options();render();};
 $('angle').oninput=()=>{dirtyScene=true;flow.update();state.heading=Number($('angle').value)*Math.PI/180;render();};$('fov').oninput=()=>{dirtyScene=true;flow.update();state.hfov=Number($('fov').value);render();};const updateTargetHeight=()=>{const v=Number($('targetHeight').value);if(v>=.1&&v<=2.5){dirtyScene=true;flow.update();state.targetHeight=v;render();}};$('targetHeight').oninput=updateTargetHeight;$('targetHeight').onchange=updateTargetHeight;
 $('editPerson').onchange=()=>selectMap($('editPerson').value);
+$('showBroadcastBoxes').onchange=()=>{$('broadcastBoxes').style.display=$('showBroadcastBoxes').checked?'':'none';};
 $('applyEdit').onclick=()=>{
  const e=state.entities.find(e=>e.id===$('editPerson').value),inputX=Number($('editX').value),inputY=Number($('editY').value),a=Number($('bodyAngle').value),role=e.role;
  if(![inputX,inputY,a].every(Number.isFinite)||!validCourtPosition({x:inputX,y:inputY})||a< -180||a>180)return message('좌표와 몸 방향 범위를 확인하세요.');
