@@ -3906,6 +3906,15 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
       .filter((p) => p.memberFill).map((p) => `${side}:${p.jersey}`)),
   ), [lineupSides]);
   const isTempDot = (dot: { teamSide?: string; number?: string }) => isTempJersey(dot.teamSide, dot.number, tempJerseys);
+  // 임시 팀원 이름('팀원 3') — 점 아래 표식에 '임시 · 팀원 3' 으로 쓴다. 이어 적용 명단처럼 표시가 없으면 이름 없이 '임시 팀원'.
+  const tempNames = useMemo(() => new Map<string, string>(
+    (['home', 'away'] as const).flatMap((side) => (lineupSides[side]?.players ?? [])
+      .filter((p) => p.memberFill).map((p): [string, string] => [`${side}:${p.jersey}`, (p.name || '').replace(/\s+/g, '')])),
+  ), [lineupSides]);
+  const tempTag = (dot: { teamSide?: string; number?: string }) => {
+    const name = tempNames.get(`${dot.teamSide}:${dot.number}`);
+    return name ? `임시 · ${name}` : '임시 팀원';
+  };
   // 명단 탭 "선수 추가" 입력(등번호+이름). 추가하면 매치 잡 라인업에 저장 → 이 경기 전 클립에 반영.
   const [addPlayerForm, setAddPlayerForm] = useState<{ jersey: string; name: string }>({ jersey: '', name: '' });
   const [addingPlayer, setAddingPlayer] = useState(false);
@@ -4999,8 +5008,8 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
                 <DualToken side={dotShapeSide(dot, team)} role={dot.role} />
                 <span className="fpa-dot-num">{dot.label}</span>
                 {dot.role === 'gk'
-                  ? <span className="fpa-dot-gk">{isTempDot(dot) ? 'GK·임시' : 'GK'}</span>
-                  : isTempDot(dot) ? <span className="fpa-dot-temp">임시</span> : null}
+                  ? (isTempDot(dot) ? <span className="fpa-dot-temp">{tempTag(dot)}</span> : <span className="fpa-dot-gk">GK</span>)
+                  : isTempDot(dot) ? <span className="fpa-dot-temp">{tempTag(dot)}</span> : null}
                 {dot.needsCheck ? <span className="fpa-dot-check">?</span> : null}
               </div>
             );
@@ -5098,8 +5107,8 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
                 <DualToken side={dotShapeSide(dot, editTeam)} role={dot.role} />
                 <span className="fpa-dot-num">{dot.label}</span>
                 {dot.role === 'gk'
-                  ? <span className="fpa-dot-gk">{isTempDot(dot) ? 'GK·임시' : 'GK'}</span>
-                  : isTempDot(dot) ? <span className="fpa-dot-temp">임시</span> : null}
+                  ? (isTempDot(dot) ? <span className="fpa-dot-temp">{tempTag(dot)}</span> : <span className="fpa-dot-gk">GK</span>)
+                  : isTempDot(dot) ? <span className="fpa-dot-temp">{tempTag(dot)}</span> : null}
                 {dot.needsCheck ? <span className="fpa-dot-check">?</span> : null}
               </div>
             );

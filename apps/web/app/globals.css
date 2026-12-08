@@ -8303,21 +8303,32 @@ html.fpa-embed .topbar {
   color: #9dbcff;
 }
 
-/* 임시 번호(팀원 N, 101~) — 신청 라인업에서 번호를 몰라 FPC 가 붙인 번호. GK 표식과 같은 자리에 '임시'.
-   잔상일 때는 점선 링을 주황으로 바꿔, 흐리게 깔려 있어도 진짜 번호 선수와 갈리게 한다. (연결성/32 D5) */
+/* 임시 번호(팀원 N, 101~) — 신청 라인업에서 번호를 몰라 FPC 가 붙인 번호(연결성/32 D5). FPC 화면에서만.
+   진짜 번호 선수와 한눈에 갈리도록: 점 아래 주황 바탕 표식 '임시 · 팀원 3', 점에는 주황 점선 링(잔상·실제 점 모두),
+   번호는 기울임. 표식은 바탕색이 있어 잔상으로 흐리게 깔려도 읽힌다. (12-08 승준: 임시 등번호·임시 팀원임을 명시) */
 .fpa-live-shell .fpa-dot-temp {
   position: absolute;
   top: 100%;
   left: 50%;
-  transform: translate(-50%, 1px);
+  transform: translate(-50%, 2px);
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: #ffb56d;
+  color: #2a1600;
   font-size: 8px;
   font-weight: 800;
-  letter-spacing: 0.3px;
-  line-height: 1;
-  color: #ffb56d;
-  text-shadow: 0 1px 3px #000, 0 0 6px #000;
+  letter-spacing: 0.2px;
+  line-height: 1.2;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.55);
   pointer-events: none;
   white-space: nowrap;
+  z-index: 2;
+}
+
+.fpa-live-shell .fpa-dual-dot.is-temp {
+  outline: 2px dashed #ffb56d;
+  outline-offset: 2px;
+  border-radius: 999px;
 }
 
 .fpa-live-shell .fpa-dual-dot.is-temp .fpa-dot-num {
@@ -8360,7 +8371,10 @@ html.fpa-embed .topbar {
 }
 
 .fpa-live-shell .fpa-dual-dot.ghost.is-temp {
-  outline: 1.5px dashed #ffb56d;
+  outline: 2px dashed #ffb56d;
+  outline-offset: 3px;
+  /* 임시 팀원 잔상은 덜 흐리게 — 표식·번호가 읽혀야 누가 임시인지 고를 수 있다. */
+  opacity: 0.7;
 }
 
 /* 피치 헤더의 잔상 개수 뱃지 — A/O 개수와 다른 성격이라 색으로 갈라둔다. */
