@@ -86,6 +86,17 @@ export type LabVersionInfo = {
   scope: LabScope; requestIds: number[];
 };
 export type LabSavedVersion = LabVersionInfo & { changes: LabChanges };
+export type LabCanonical = {
+  versionId: number | null; revision: number; version: LabSavedVersion | null;
+  catalog: LabCatalog | null; previousVersionId: number | null;
+};
+export type LabReleaseManifest = {
+  versionId: number; policyHash: string;
+  verification: {
+    snapshotId: string; scope: LabScope; requestIds: number[]; summary: Record<string, unknown>;
+    baselineRevision: number; baselineVersionId: number | null;
+  };
+};
 
 export type Fixture = {
   requestId?: number | null;
@@ -228,6 +239,8 @@ export type LabVariant = {
 };
 export type LabReplay = {
   snapshot_id: string;
+  canonicalVersionId?: number | null;
+  canonicalRevision?: number;
   version: string;
   requests: unknown[];
   diagnostics: Record<string, unknown>;
@@ -606,6 +619,10 @@ export function labHref(tab: 'event' | 'action' | 'axis' | 'role' | 'model', id?
 
 export function axisOverviewHref(position: LabAxisPosition) {
   return `${labHref('axis')}&position=${position}`;
+}
+
+export function labVersionHref(versionId: number) {
+  return `/admin/fpa/xfp-lab?version=${versionId}`;
 }
 
 export function publishedProfileFor(replay: LabReplay | null, profile: LabProfile): PublishedProfile | undefined {

@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from . import xfp_lab_api, xfp_validation
 from .db import get_db
 from .models import User
+from .xfp_lab_canonical import current_canonical, resolve_canonical_policy
 from .xfp_lab_engine import catalog
 from .xfp_lab_engine.catalog import (
     AXIS_CALIBRATION_DEFAULTS, AXIS_CALIBRATION_LIMITS, AXIS_CALIBRATION_REFERENCE_RANGES, AXIS_CALIBRATION_SETTING,
@@ -23,6 +24,7 @@ from .xfp_lab_engine.catalog import (
 from .xfp_lab_engine.replay import compare_drafts
 from .xfp_lab_mcp_auth import require_lab_mcp_user
 from .xfp_lab_mcp_versions import save_preview, store_preview
+from .xfp_lab_release_api import read_release
 from .xfp_lab_source import load_lab_source
 from .xfp_validation_api import (
     SUPPORTED_PROTOCOLS, _origin_allowed, _rpc_error, _tool_result, get_fetcher,
@@ -48,6 +50,11 @@ class ListInput(ToolInput):
 class ContextInput(ToolInput):
     versionId: Id | None = None
     includeCatalog: bool = False
+
+
+class ReleaseManifestInput(ToolInput):
+    versionId: Id
+    section: Literal["summary", "policy", "verification", "fixture"] = "summary"
 
 
 def _bounded_setting_field(key, defaults, limits):
@@ -119,6 +126,7 @@ def _tool(name, title, description, model, *, writes=False):
 TOOL_INPUTS = {
     "list_xfp_lab_versions": ListInput,
     "get_xfp_lab_context": ContextInput,
+    "get_xfp_lab_release_manifest": ReleaseManifestInput,
     "preview_xfp_lab_draft": PreviewInput,
     "save_xfp_lab_draft": SaveInput,
 }
@@ -127,6 +135,10 @@ TOOLS = [
           "최근 FPC 개선본의 ID, 이름, 경기 범위를 읽습니다. 다음 페이지는 nextBefore를 before로 보냅니다.", ListInput),
     _tool("get_xfp_lab_context", "xFP Lab 설정 읽기",
           "versionId로 저장된 개선본의 설정을 읽습니다. 편집 가능한 정의가 필요하면 includeCatalog를 켭니다.", ContextInput),
+    _tool("get_xfp_lab_release_manifest", "인수용 xFP Lab 정책과 검증 자료 읽기",
+          "FPC에서 검증한 개선본을 번호로 조회합니다. summary는 버전·변경값·엔진·표본 식별자, "
+          "policy는 적용된 전체 정책, verification은 표본의 전후 계산 결과, fixture는 고정 검산 입력을 반환합니다. "
+          "검증 자료가 없다면 FPC Lab의 저장본 화면에서 실경기 검증을 먼저 실행하세요.", ReleaseManifestInput),
     _tool("preview_xfp_lab_draft", "같은 실경기로 개선본 전후 비교",
           "기존 개선본(baseVersionId)과 변경 후보를 한 실경기 스냅샷으로 비교합니다. "
           "대상은 requestIds 1~25개 또는 scope=all이며, 생략하면 저장본의 경기 범위를 사용합니다. "
@@ -246,8 +258,12 @@ def _lab_path(version_id):
 
 
 def _preview(body, db, user, fetcher, context_fetcher):
-    base = (xfp_lab_api.get_version(body.baseVersionId, Response(), db, user)
-            if body.baseVersionId is not None else None)
+    base_id = body.baseVersionId
+    if base_id is None:
+        canonical = current_canonical(db)
+        resolve_canonical_policy(db, canonical)
+        base_id = canonical.version_id if canonical is not None else None
+    base = xfp_lab_api.get_version(base_id, Response(), db, user) if base_id is not None else None
     if body.scope is not None and body.requestIds is not None:
         raise HTTPException(422, "전체 경기와 신청 ID 중 하나만 선택해 주세요.")
     if body.scope == "all":
@@ -301,10 +317,10 @@ def _preview(body, db, user, fetcher, context_fetcher):
         "rolesByPosition": {"before": original["roleSummary"], "after": candidate["roleSummary"]},
         "binEdges": candidate["distributions"]["binEdges"],
     }
-    preview_id = store_preview(db, user, base_version_id=body.baseVersionId, snapshot_id=snapshot_id,
+    preview_id = store_preview(db, user, base_version_id=base_id, snapshot_id=snapshot_id,
                                scope=scope, request_ids=ids, changes=after)
     return {
-        "previewId": preview_id, "snapshotId": snapshot_id, "baseVersionId": body.baseVersionId,
+        "previewId": preview_id, "snapshotId": snapshot_id, "baseVersionId": base_id,
         "catalogVersion": current["version"], "actionVersion": current["actionVersion"],
         "comparisonPolicy": "candidate-to-candidate", "scope": scope, "requestIds": ids,
         "missingRequestIds": missing_ids, "sample": source["summary"], "settingsDiff": diff,
@@ -325,6 +341,11 @@ def _call(db, user, name, args, fetcher, context_fetcher):
                 result["labPath"] = _lab_path(version["id"])
             if body.includeCatalog:
                 result["catalog"] = catalog()
+            canonical = current_canonical(db)
+            result["canonical"] = {"versionId": canonical.version_id if canonical else None,
+                                   "revision": canonical.revision if canonical else 0}
+        elif isinstance(body, ReleaseManifestInput):
+            result = read_release(db, body.versionId, body.section)
         elif isinstance(body, PreviewInput):
             result = _preview(body, db, user, fetcher, context_fetcher)
         else:
@@ -356,7 +377,7 @@ def _handle(db, user, message, fetcher, context_fetcher):
         requested = params.get("protocolVersion")
         result = {"protocolVersion": requested if requested in SUPPORTED_PROTOCOLS else SUPPORTED_PROTOCOLS[0],
                   "capabilities": {"tools": {"listChanged": False}}, "instructions": INSTRUCTIONS,
-                  "serverInfo": {"name": "fpc-xfp-lab", "title": "FPC xFP Lab", "version": "1.0.0"}}
+                  "serverInfo": {"name": "fpc-xfp-lab", "title": "FPC xFP Lab", "version": "1.1.0"}}
     elif method == "ping":
         result = {}
     elif method == "tools/list":

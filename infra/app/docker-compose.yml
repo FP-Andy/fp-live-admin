@@ -20,6 +20,8 @@ services:
   api:
     build:
       context: ../../apps/api
+      args:
+        FPC_RELEASE_SHA: ${FPC_RELEASE_SHA:-}
     container_name: app-api
     restart: unless-stopped
     # 미디어 서버 주소는 .env 로 바꿀 수 있게 한다(기본값 = 지금 운영 값이라 그대로 두면 동작 동일).

@@ -523,8 +523,10 @@ def _published_details(source, variant, detail_limit):
                                   if (row.get("match_id"), row.get("actor_id")) in detailed_profiles]})
 
 
-def compare_drafts(source, before, after):
+def compare_drafts(source, before, after, *, detail_limit=0):
     """Run two Lab improvements with identical input and candidate aggregation rules."""
+    if detail_limit is not None and (type(detail_limit) is not int or detail_limit < 0):
+        raise ValueError("detail_limit must be a nonnegative integer")
     public = catalog()
     lookup = event_links(source["events"])
     published_events = _published_events(source)
@@ -532,7 +534,7 @@ def compare_drafts(source, before, after):
     def play(draft):
         definitions = definitions_for_draft(draft)
         events, excluded = events_for_draft(public, draft)
-        return _play(source, lookup, published_events, definitions, public, events, excluded, 0,
+        return _play(source, lookup, published_events, definitions, public, events, excluded, detail_limit,
                      aggregation=OBSERVED_WEIGHT, extended_evidence=True,
                      coverage_pilot=draft.get("axisCoveragePilot", False), summarize_roles=True,
                      midfield_outcomes=draft.get("midfieldOutcomeEvidence", False),
@@ -543,8 +545,8 @@ def compare_drafts(source, before, after):
 
 
 def compare(source, changes=None, *, detail_limit=None, candidate_axis_aggregation=OBSERVED_WEIGHT,
-            candidate_axis_context=True):
-    """Return baseline and draft scored against the same snapshot, without any writes."""
+            candidate_axis_context=True, baseline_policy=None):
+    """Replay the selected baseline and draft against the same snapshot."""
     if detail_limit is not None and (type(detail_limit) is not int or detail_limit < 0):
         raise ValueError("detail_limit must be a nonnegative integer")
     public = catalog()
@@ -556,9 +558,19 @@ def compare(source, changes=None, *, detail_limit=None, candidate_axis_aggregati
     coverage_pilot = draft.get("axisCoveragePilot", False)
     verified_coverage = draft.get("verifiedCoverageEvidence", False)
     events, excluded = events_for_draft(public, draft)
-    baseline = _play(source, lookup, published_events, defaults, public,
-                     public["events"], set(), detail_limit, aggregation=FIXED_TOTAL_WEIGHT, extended_evidence=False)
-    if (candidate_definitions != defaults or excluded or candidate_axis_aggregation != FIXED_TOTAL_WEIGHT
+    if baseline_policy is None:
+        baseline = _play(source, lookup, published_events, defaults, public,
+                         public["events"], set(), detail_limit, aggregation=FIXED_TOTAL_WEIGHT, extended_evidence=False)
+    else:
+        frozen = baseline_policy["definitions"]
+        runtime = baseline_policy["runtime"]
+        baseline = _play(source, lookup, published_events, (frozen["action"], frozen["axes"], frozen["roles"]),
+                         baseline_policy["catalog"], baseline_policy["events"], set(baseline_policy["excludedEventTypes"]),
+                         detail_limit, aggregation=runtime["axisAggregation"], extended_evidence=runtime["extendedEvidence"],
+                         coverage_pilot=runtime["axisCoveragePilot"], midfield_outcomes=runtime["midfieldOutcomeEvidence"],
+                         verified_coverage=runtime["verifiedCoverageEvidence"])
+    if (baseline_policy is not None or candidate_definitions != defaults or excluded
+            or candidate_axis_aggregation != FIXED_TOTAL_WEIGHT
             or candidate_axis_context or coverage_pilot or verified_coverage):
         candidate = _play(source, lookup, published_events, candidate_definitions, public, events, excluded, detail_limit,
                           aggregation=candidate_axis_aggregation, extended_evidence=candidate_axis_context,

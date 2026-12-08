@@ -16,6 +16,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 RUN pip install --no-cache-dir --no-deps mplbasketball==1.0.1
 
 COPY app ./app
+ARG FPC_RELEASE_SHA
+ENV FPC_RELEASE_SHA=${FPC_RELEASE_SHA}
 
 EXPOSE 8000
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
