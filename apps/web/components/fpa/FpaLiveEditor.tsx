@@ -5915,7 +5915,8 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
               <button type="button" aria-label="닫기" onClick={() => setUnknownHelpOpen(false)}>×</button>
             </div>
             <ol>
-              <li><b>번호가 보이고 확실하다</b> → 그 번호로 찍는다 <code>7ss10</code></li>
+              <li><b>번호가 보이고 확실하다</b> → 그 번호로 찍는다 <code>7ss10</code>
+                <span>라인업에 없는 번호여도 된다 — 앱엔 'NO.14 · 확인 필요'로 가고 사용자가 알아보고 연결한다. 빈자리(팀원 N) 선수면 '선수 추가' 말고 그냥 14로.</span></li>
               <li><b>번호는 안 보여도 라인업 선수라고 확신한다</b> → 그 선수 번호</li>
               <li><b>라인업 빈자리 선수다</b>(누군지는 앎) → 그 자리 <b>임시 팀원 번호</b> <code>103ss10</code>
                 <span>점선 유령 점 · '임시 · 팀원 3'. 경기 내내 같은 사람은 같은 번호. 진짜 번호가 보이면 그 클립부터 진짜 번호로.</span></li>
