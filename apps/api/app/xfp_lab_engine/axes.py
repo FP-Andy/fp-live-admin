@@ -129,12 +129,14 @@ def _axis_result(axis, events, catalog, aggregation, condition_facts):
             code = effect["code"]
             if code not in weights and code not in general_codes:
                 continue
-            if code in conditions:
+            rule = conditions.get(code)
+            if rule:
                 source_id = effect.get("source_event_id") or event_id
-                if not matches_axis_condition(conditions[code], condition_facts.get((match, source_id), {})):
+                if not matches_axis_condition(rule, condition_facts.get((match, source_id), {})):
                     continue
             gain = effect["effect_score"] - FLOOR
-            direct_match = code in weights and _passes_gate(effect, axis["gates"].get(code), long_distance)
+            gate = None if rule and rule.get("useDefaultGate") is False else axis["gates"].get(code)
+            direct_match = code in weights and _passes_gate(effect, gate, long_distance)
             if press_axis and code in INTERVENTION_MODELS:
                 direct_match = direct_match and effect.get("outcome") == "success" and (
                     effect.get("basis") in {"pc", ATTACK_TRANSITION_BASIS, "xg"} or effect.get("basis") in OPPONENT_EPV_BASES)

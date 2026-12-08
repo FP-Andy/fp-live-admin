@@ -618,9 +618,10 @@ const conditionOutcomeLabels: Record<AxisConditionOutcome, string> = {
 const receiverEvidence = new Set(['RECEPTION_POSITION', 'MF_COMPLETE_PASS', 'MF4_ATTACK_ENTRY',
   'DF5_BUILDOUT_LINK', 'GK4_SHORT_LINK', 'GK5_LONG_LINK']);
 
-function AxisConditionEditor({ action, actionId, title, ranges, rule, onChange }: {
+function AxisConditionEditor({ action, actionId, title, ranges, rule, allowGateOverride, allowConcededFilter, onChange }: {
   action?: LabAction; actionId: string; title: string; ranges: NonNullable<LabCatalog['axisConditionRanges']>;
-  rule: AxisCondition; onChange: (rule?: AxisCondition) => void;
+  rule: AxisCondition; allowGateOverride?: boolean; allowConcededFilter?: boolean;
+  onChange: (rule?: AxisCondition) => void;
 }) {
   const shot = action?.eventType === 'Shot' || actionId === 'SHOT_POSITION';
   const outcomes = AXIS_CONDITION_OUTCOMES.filter(outcome => rule.outcome === outcome ||
@@ -647,6 +648,16 @@ function AxisConditionEditor({ action, actionId, title, ranges, rule, onChange }
       직접 반영
     </label>
     <fieldset disabled={rule.enabled === false} className={styles.axisConditionFields}>
+      {allowGateOverride && <label className={styles.axisConditionToggle}>
+        <input type="checkbox" checked={rule.useDefaultGate !== false} aria-label={`${title} 기본 조건 적용`}
+          onChange={event => edit('useDefaultGate', event.target.checked ? undefined : false)} />
+        기본 조건 적용
+      </label>}
+      {allowConcededFilter && <label className={styles.axisConditionToggle}>
+        <input type="checkbox" checked={rule.excludeGoalsConceded === true} aria-label={`${title} 실점 제외`}
+          onChange={event => edit('excludeGoalsConceded', event.target.checked || undefined)} />
+        실점 제외
+      </label>}
       <Select label="이벤트 결과" ariaLabel={`${title} 결과`} value={rule.outcome ?? ''}
         onChange={value => edit('outcome', outcomes.find(outcome => outcome === value))}>
         <option value="">결과 제한 없음</option>
@@ -694,6 +705,10 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
   const weights = readOnly ? axis.weights : changes.axisWeights?.[axis.id] ?? axis.weights;
   const rules = changes.axisConditions?.[axis.id];
   const conditionRanges = !readOnly ? catalog.axisConditionRanges : undefined;
+  const conditionOptions = catalog.axisConditionOptions;
+  const gkDistance = axis.id === 'GK4' || axis.id === 'GK5' ? catalog.gkLongDistribution : undefined;
+  const activeGkDistance = readOnly ? gkDistance?.defaultMeters
+    : changes.gkLongDistributionMinMeters ?? gkDistance?.defaultMeters;
   const weightIds = [...new Set([...Object.keys(baselineAxis.weights), ...Object.keys(axis.weights), ...Object.keys(weights)])];
   const options = catalog.actions.filter(action => !(action.id in weights));
   const evidenceOptions = [...new Set([...Object.keys(axis.weights), ...Object.keys(axis.positionEvidence ?? {})])]
@@ -731,12 +746,33 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
     else delete axisConditions[axis.id];
     return { ...old, axisConditions };
   });
+  const actionDescription = !readOnly && axis.id === 'GK3'
+    && catalog.actions.every(action => weights[action.id] > 0 && rules?.[action.id]?.excludeGoalsConceded)
+    ? '실점 기록을 제외한 골키퍼 액션으로 개입할 수 있는 위치를 잡은 기여를 평가합니다.'
+    : !readOnly && axis.id === 'GK4' && rules?.['P-PASS']?.useDefaultGate === false
+      && rules?.['S-PASS']?.useDefaultGate === false
+      ? '출발 위치와 거리에 관계없이 패스로 동료를 연결하고, 후방에서 공을 운반해 전개하는 능력.'
+      : axis.description;
 
   return <Panel title={`${axis.id} · ${axis.name}`} tools={<Link className="btn-secondary" href={axisOverviewHref(position)}>{axisPositionLabels[position]} 6축 요약</Link>}>
-    <Explanation item={axis} />
+    <Explanation item={{ ...axis, description: actionDescription }} />
     {!readOnly && axis.id === 'DF4' && <p className="field-help">
       개선본은 같은 이벤트에서 수신자가 확인된 자기 진영 성공 패스도 소유 유지 근거로 반영합니다. 측정된 PC가 낮아 소유 유지와 충돌하는 경우는 제외합니다.
     </p>}
+    {gkDistance && (readOnly
+      ? <p className="field-help">정본의 긴 배급 기준은 {gkDistance.defaultMeters}m입니다.</p>
+      : <div className={styles.controls}>
+        <label className="field-stack">
+          <span className="field-label">긴 배급 기준 거리 (m)</span>
+          <input className={styles.weight} type="number" step="any" min={gkDistance.minMeters} max={gkDistance.maxMeters}
+            value={changes.gkLongDistributionMinMeters ?? ''} placeholder={String(gkDistance.defaultMeters)}
+            onChange={event => {
+              const value = event.target.value;
+              setChanges(old => ({ ...old, gkLongDistributionMinMeters: value === '' ? undefined : Number(value) }));
+            }} />
+        </label>
+        <p className="field-help">짧은 배급과 긴 배급의 기본 기준입니다. 비워두면 {gkDistance.defaultMeters}m를 적용합니다.</p>
+      </div>)}
     {!readOnly && !!coverageRules?.length && <details className={styles.diagnostics}>
       <summary>실험에 쓰는 보조 근거</summary>
       <p className={styles.description}>직접 점수가 없는 선수–경기에만 사용합니다. 각 보조 근거의 50점 초과분에 반영률을 곱하고, 같은 클립에서는 가장 강한 근거를 사용합니다. 잠정 점수는 최대 70점입니다.</p>
@@ -753,7 +789,10 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
       <p className={styles.description}>{readOnly ? '정본의 설정 가중치입니다.' :
         '정본과 현재 개선본의 설정 가중치입니다. 실제 개선본 점수는 해당 선수–경기에서 직접 관측한 항목의 가중치 합을 기준으로 계산합니다.'}</p>
       {conditionRanges && <p className={styles.description}>
-        장면 조건은 기존 반영 근거에 더해 적용됩니다. 지정한 값이 확인되지 않으면 반영에서 제외합니다. X 좌표는 아군 골라인 0m에서 상대 골라인 105m 방향으로 읽습니다.
+        {conditionOptions?.useDefaultGate
+          ? '기본 조건을 해제하면 편집한 장면 조건을 적용합니다.'
+          : '장면 조건은 기존 반영 근거에 더해 적용됩니다.'}
+        {' 지정한 값이 확인되지 않으면 반영에서 제외합니다. X 좌표는 아군 골라인 0m에서 상대 골라인 105m 방향으로 읽습니다.'}
       </p>}
       <Table caption="축 가중치" headers={readOnly
         ? ['액션 또는 위치 근거', '정본 (%)', '반영 근거와 조건']
@@ -762,6 +801,11 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
           const action = catalog.actions.find(item => item.id === id);
           const actionName = action?.name ?? evidenceName(id);
           const rationale = axis.directWeightReasons?.[id] ?? baselineAxis.directWeightReasons?.[id];
+          const gate = axis.gates?.[id];
+          const gateOverridden = !readOnly && rules?.[id]?.useDefaultGate === false;
+          const condition = gkDistance && (gate === 'gk_long_distribution' || gate === 'gk_short_buildup')
+            ? rationale?.condition?.replace(`${gkDistance.defaultMeters}m`, `${activeGkDistance}m`)
+            : rationale?.condition;
           const value = weights[id];
           const included = id in weights;
           return <tr key={id}>
@@ -769,10 +813,15 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
             {!readOnly && <td>{included ? <input className={styles.weight} type="number"
               aria-label={`${actionName} 개선본 가중치`} value={value} min="0" max="100" step="0.1"
               onChange={event => edit({ ...weights, [id]: Number(event.target.value) })} /> : '0% · 제외'}</td>}
-            <td>{rationale?.reason ?? (id in axis.weights ? '—' : '개선본에서 새로 연결한 항목입니다.')}
-              {rationale?.condition && <div className={styles.description}>{rationale.condition}</div>}
+            <td>{(gateOverridden ? action?.description : rationale?.reason)
+              ?? (id in axis.weights ? '—' : '개선본에서 새로 연결한 항목입니다.')}
+              {gateOverridden
+                ? <div className={styles.description}>기본 조건 해제</div>
+                : condition && <div className={styles.description}>{condition}</div>}
               {conditionRanges && (value ?? 0) > 0 && <AxisConditionEditor
                 action={action} actionId={id} title={`${actionName} · ${id}`} ranges={conditionRanges} rule={rules?.[id] ?? {}}
+                allowGateOverride={conditionOptions?.useDefaultGate && (!!axis.gates?.[id] || rules?.[id]?.useDefaultGate === false)}
+                allowConcededFilter={conditionOptions?.excludeGoalsConceded && (axis.position === 'GK' || rules?.[id]?.excludeGoalsConceded)}
                 onChange={rule => editCondition(id, rule)} />}
             </td>
             {!readOnly && <td>{included && <button type="button" aria-label={`${actionName} 제거`} onClick={() => {

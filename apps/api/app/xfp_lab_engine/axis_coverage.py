@@ -329,16 +329,18 @@ def _claim_away_from_goal(event, scores):
     return None
 
 
-def _short_keeper_pass(event, scores):
+def _short_keeper_pass(event, scores, long_distribution_min=None):
     distance = event.get("pass_distance_m")
-    if positive(distance) and distance < _long_distribution_min():
+    threshold = _long_distribution_min() if long_distribution_min is None else long_distribution_min
+    if positive(distance) and distance < threshold:
         return _safe_buildout(event, scores)
     return None
 
 
-def _long_keeper_pass(event, scores):
+def _long_keeper_pass(event, scores, long_distribution_min=None):
     distance = event.get("pass_distance_m")
-    if positive(distance) and distance >= _long_distribution_min():
+    threshold = _long_distribution_min() if long_distribution_min is None else long_distribution_min
+    if positive(distance) and distance >= threshold:
         if _verified_pass(event, scores) is not None:
             return _effect(scores, "P-PASS") or LINK_EFFECTS[COMPLETED_PASS_EFFECT][1]
     return None
@@ -453,7 +455,7 @@ AXIS_RELATED_RULES = {
 }
 
 
-def related_axis_evidence(axis_id, events, effects):
+def related_axis_evidence(axis_id, events, effects, *, long_distribution_min=None):
     """Return qualifying event ID, clip ID, evidence code, score and coefficient."""
     if not (rules := RULES.get(axis_id)):
         return []
@@ -481,7 +483,11 @@ def related_axis_evidence(axis_id, events, effects):
             if (event["event_type"] not in rule.events or event_is_reception != rule.receiver_only
                     or event_is_companion != rule.companion_only):
                 continue
-            score = rule.score(event, {} if event_is_reception else scores.get(key, {}))
+            measured = {} if event_is_reception else scores.get(key, {})
+            if axis_id in {"GK4", "GK5"}:
+                score = rule.score(event, measured, long_distribution_min)
+            else:
+                score = rule.score(event, measured)
             if score is not None:
                 result.append((event["event_id"], event["clip_id"], rule.code, score, rule.weight))
     return result

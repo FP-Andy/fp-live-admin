@@ -1,6 +1,7 @@
 from unittest import TestCase
 
 from app.xfp_lab_engine import compare
+from app.xfp_lab_engine.axis_coverage import related_axis_evidence
 
 
 VERIFIED = {"verifiedCoverageEvidence": True}
@@ -93,3 +94,48 @@ class XfpLabAxisConditionsTests(TestCase):
                   "profiles": [profile("defender", "DF")]}
         result = compare(source, {"axisConditions": {"DF5": {"P-PASS": {"startX": [65, 75]}}}})
         self.assertEqual(counts(result, "DF5"), {"defender": 0})
+        overridden = compare(source, {"axisConditions": {
+            "DF5": {"P-PASS": {"useDefaultGate": False, "startX": [65, 75]}},
+        }})
+        self.assertEqual(counts(overridden, "DF5"), {"defender": 1})
+
+    def test_keeper_position_keeps_box_interventions_and_excludes_goals_conceded(self):
+        source = {"events": [
+            event("clearance", "keeper", event_type="Clear", intervention_x_adj=15, intervention_y=34,
+                  opponent_epv_at_stop=.05),
+            event("goal", "conceded", event_type="Save", xgot=.6, provenance={"tags": ["Goal conceded"]}),
+            event("shot", "scorer", event_type="Shot", outcome="goal", xg=.12),
+        ], "profiles": [profile(actor, "GK") for actor in ("keeper", "conceded", "scorer")]}
+        draft = VERIFIED | {"axisWeights": {"GK3": {"D-CLEAR": 30, "D-SAVE": 40, "G-SHOT": 30}},
+                            "axisConditions": {"GK3": {
+                                "D-CLEAR": {"useDefaultGate": False, "excludeGoalsConceded": True},
+                                "D-SAVE": {"excludeGoalsConceded": True},
+                                "G-SHOT": {"excludeGoalsConceded": True},
+                            }}}
+        result = compare(source, draft)
+        self.assertEqual(counts(result, "GK3"), {"keeper": 1, "conceded": 0, "scorer": 1})
+        self.assertEqual(counts(result, "GK1")["conceded"], 1)
+
+    def test_keeper_build_up_includes_long_passes_and_long_distance_is_inclusive(self):
+        linked = {"candidate_coverage_path_verified": True, "pass_receiver_verified": True,
+                  "receiver_actor_id": "teammate"}
+        source = {"events": [
+            event("short", "short", pass_distance_m=19.9, observation=observation(10, 29.9), **linked),
+            event("boundary", "boundary", pass_distance_m=20, observation=observation(10, 30), **linked),
+            event("long", "long", epv_delta=.02, pass_distance_m=40, observation=observation(15, 55)),
+        ], "profiles": [profile(actor, "GK") for actor in ("short", "boundary", "long")]}
+        draft = VERIFIED | {"gkLongDistributionMinMeters": 20,
+                            "axisWeights": {"GK4": {"P-PASS": 75, "GK4_COMPLETED_PASS": 25}},
+                            "axisConditions": {"GK4": {"P-PASS": {"useDefaultGate": False}}}}
+        result = compare(source, draft)
+        self.assertEqual(counts(result, "GK4"), {"short": 1, "boundary": 1, "long": 1})
+        self.assertEqual(counts(result, "GK5"), {"short": 0, "boundary": 1, "long": 1})
+        reset = compare(source, {key: value for key, value in draft.items() if key != "gkLongDistributionMinMeters"})
+        self.assertEqual(counts(reset, "GK5"), {"short": 0, "boundary": 0, "long": 1})
+        related_pass = {**source["events"][1], "axis_context": ["own_buildup"]}
+        self.assertTrue(related_axis_evidence("GK4", [related_pass], []))
+        self.assertFalse(related_axis_evidence("GK4", [related_pass], [], long_distribution_min=20))
+        self.assertTrue(related_axis_evidence("GK5", [related_pass], [], long_distribution_min=20))
+        for distance in (0, 106, True, "20"):
+            with self.subTest(distance=distance), self.assertRaises(ValueError):
+                compare(source, VERIFIED | {"gkLongDistributionMinMeters": distance})

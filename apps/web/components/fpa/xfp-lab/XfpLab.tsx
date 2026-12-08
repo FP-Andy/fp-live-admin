@@ -118,8 +118,9 @@ function XfpLabWorkspace() {
   const changedAxes = new Set([...Object.keys(draft.axisWeights ?? {}), ...Object.keys(draft.axisConditions ?? {})]).size;
   const changedExperiments = [draft.axisCoveragePilot, draft.midfieldOutcomeEvidence, draft.verifiedCoverageEvidence]
     .filter(enabled => enabled === true).length;
+  const changedDistance = draft.gkLongDistributionMinMeters === undefined ? 0 : 1;
   const changeCount = [draft.eventDefinitions, draft.actionMeans]
-    .reduce((count, group) => count + Object.keys(group ?? {}).length, changedRoles + changedAxes + changedExperiments);
+    .reduce((count, group) => count + Object.keys(group ?? {}).length, changedRoles + changedAxes + changedExperiments + changedDistance);
   const changesKey = JSON.stringify(draft);
   const comparisonStale = comparison != null && comparison.changesKey !== changesKey;
   const scopeChanged = pinned != null && (pinned.scope !== scopeMode ||

@@ -50,4 +50,6 @@ tool_timeout_sec = 125
 
 MF2·MF3·MF5의 이벤트 결과 근거를 실험할 때는 `changes: {"midfieldOutcomeEvidence":true}`를 사용한다. 이 축들의 별도 가중치가 들어 있는 저장본을 기준으로 새 기본 가중치까지 비교하려면 `resetOverrides: {"axisWeights":["MF2","MF3","MF5"]}`를 함께 보낸다. 원래 저장본은 계속 열 수 있다.
 
+장면 조건의 `useDefaultGate: false`는 해당 항목의 기본 축 조건을 해제하고 `excludeGoalsConceded: true`는 명시적인 실점 기록을 제외한다. `changes.gkLongDistributionMinMeters`는 긴 배급의 최소 거리이며, `null`을 보내면 저장본에서 거리 재정의를 제거한다.
+
 브리지는 `node --test scripts/xfp-lab-mcp.test.mjs`로 테스트할 수 있다.

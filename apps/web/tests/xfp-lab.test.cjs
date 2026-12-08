@@ -72,6 +72,30 @@ test('axis conditions normalize against supported fields and current positive ac
   assert.match(validateChanges({ axisConditions: { FW3: { 'P-PASS': { enabled: false } } } }, supported), /양의 가중치/);
 });
 
+test('goalkeeper distance and gate overrides round trip through supported Lab drafts', () => {
+  const supported = {
+    ...catalog,
+    axes: [...catalog.axes, { id: 'GK4', name: '빌드업', weights: { 'P-PASS': 100 } }],
+    axisConditionRanges: {},
+    axisConditionOptions: { useDefaultGate: true, excludeGoalsConceded: true },
+    gkLongDistribution: { defaultMeters: 30, minMeters: 1, maxMeters: 105 },
+  };
+  const changes = {
+    gkLongDistributionMinMeters: 20,
+    axisConditions: { GK4: { 'P-PASS': { useDefaultGate: false, excludeGoalsConceded: true } } },
+  };
+  const saved = readDraft(JSON.stringify({ requestIds: [], changes }));
+  const draft = normalizeChanges(saved.changes, supported);
+  assert.deepEqual(plain(draft), changes);
+  assert.equal(validateChanges(draft, supported), null);
+
+  const legacy = { ...supported, gkLongDistribution: undefined, axisConditionOptions: undefined };
+  assert.deepEqual(plain(normalizeChanges(saved.changes, legacy)), {});
+  assert.equal(readDraft('{"requestIds":[],"changes":{"gkLongDistributionMinMeters":"20"}}').changes.gkLongDistributionMinMeters, undefined);
+  assert.match(validateChanges({ gkLongDistributionMinMeters: 106 }, supported), /1~105m/);
+  assert.match(validateChanges({ axisConditions: changes.axisConditions }, legacy), /지원하지 않는 장면 조건/);
+});
+
 test('browser drafts retain candidate-only event changes and discard unknown official IDs', () => {
   const entry = { name: '회복 질주', eventType: 'Recovery Sprint', documentedCode: 'qa', tags: ['Success'], description: '실험용' };
   const saved = readDraft(JSON.stringify({ requestIds: [], changes: {

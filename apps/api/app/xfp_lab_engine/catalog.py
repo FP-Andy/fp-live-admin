@@ -9,7 +9,7 @@ import re
 
 from ..fpa import ACTION_CODES
 from .actions import KEYS, load_config
-from .axis_conditions import RANGES, bind_axis_conditions
+from .axis_conditions import CONDITION_OPTIONS, RANGES, bind_axis_conditions
 from .axes import load_catalog
 from .axis_coverage import AXIS_RELATED_RULES
 from .axis_weight_reasons import direct_weight_reasons
@@ -20,6 +20,7 @@ from .verified_coverage import (AXIS_REASONS as COVERAGE_AXIS_REASONS, LABELS as
 
 
 ROLE_CATALOG_VERSION = "fineplay-role-weights-lineup-v1"
+GK_DISTRIBUTION_DISTANCE = {"minMeters": 1, "maxMeters": 105}
 MODEL_DEFINITIONS = (
     {"id": "PC", "name": "Pitch Control", "description": "우리 팀의 볼 통제 여건을 전후 배치로 비교합니다."},
     {"id": "EPV", "name": "EPV", "description": "전진과 공격 전환이 더한 가치, 수비가 줄인 상대 위협을 계산합니다."},
@@ -84,13 +85,17 @@ def direct_weights(axis):
     return axis["core"] | axis["major"] | axis.get("position_evidence", {})
 
 
+def _position_evidence_ids(axis):
+    return axis.get("position_evidence", {}).keys() | axis.get("available_position_evidence", set())
+
+
 def _public_axis(axis, long_distance, extra_reasons=None):
     weights = direct_weights(axis)
     return {
         "id": axis["id"], "name": axis["name"], "description": axis["definition"],
         "position": axis["position"], "weights": weights, "gates": axis["gates"].copy(),
         "generalActions": axis["general"].copy(), "coreActions": list(axis["core"]),
-        "positionEvidence": {key: POSITION_EVIDENCE[key] for key in axis.get("position_evidence", {})},
+        "positionEvidence": {key: POSITION_EVIDENCE[key] for key in sorted(_position_evidence_ids(axis))},
         "directWeightReasons": direct_weight_reasons(axis, weights, long_distance, MIDFIELD_REASONS | (extra_reasons or {})),
     }
 
@@ -140,6 +145,8 @@ def catalog():
             "midfieldOutcomeAxes": midfield_axes,
             "verifiedCoverageAxes": coverage_axes,
             "axisConditionRanges": deepcopy(RANGES),
+            "axisConditionOptions": CONDITION_OPTIONS.copy(),
+            "gkLongDistribution": {"defaultMeters": distance, **GK_DISTRIBUTION_DISTANCE},
             "axisCoverageRules": deepcopy(AXIS_RELATED_RULES),
             "valueModels": deepcopy(list(MODEL_DEFINITIONS)),
             "actionDistribution": {"sigma": ACTION_SIGMA, "halfWidth": ACTION_HALF_WIDTH},
@@ -236,7 +243,7 @@ def _weights(incoming, allowed, label):
 
 
 def _edit_axis(axis, weights, known_actions):
-    position_evidence = axis.get("position_evidence", {})
+    position_evidence = _position_evidence_ids(axis)
     ordinary = {key: value for key, value in weights.items() if key in known_actions}
     core = {key: value for key, value in ordinary.items() if key in axis["core"]}
     if not ordinary:
@@ -265,6 +272,8 @@ def _verified_axis(axis, known_actions):
     gates = axis["gates"] | VERIFIED_GATES.get(axis["id"], {})
     if axis["id"] == "DF5":
         axis = {**axis, "definition": "공을 연결하거나 운반해 팀의 소유를 이어가고 공격 전개를 진전시키는 능력."}
+    if axis["id"] == "GK4":
+        axis = {**axis, "available_position_evidence": {"GK4_COMPLETED_PASS"}}
     return _edit_axis({**axis, "position_evidence": position_evidence, "gates": gates}, weights, known_actions)
 
 
@@ -283,11 +292,15 @@ def definitions_for_draft(changes):
     draft = _mapping(changes, "draft")
     toggles = ("axisCoveragePilot", "midfieldOutcomeEvidence", "verifiedCoverageEvidence")
     if set(draft) - {"actionMeans", "axisWeights", "axisConditions", "roleWeights", "roleDefinitions",
-                     "eventDefinitions", *toggles}:
+                     "eventDefinitions", "gkLongDistributionMinMeters", *toggles}:
         raise ValueError("Unknown draft setting")
     for toggle in toggles:
         if type(draft.get(toggle, False)) is not bool:
             raise ValueError(f"{toggle}: expected a boolean")
+    long_distance = draft.get("gkLongDistributionMinMeters", axes["gkLongDistributionMinMeters"])
+    if (not _number(long_distance)
+            or not GK_DISTRIBUTION_DISTANCE["minMeters"] <= long_distance <= GK_DISTRIBUTION_DISTANCE["maxMeters"]):
+        raise ValueError("골키퍼 롱패스 기준 거리는 1~105m여야 합니다.")
 
     means = _mapping(draft.get("actionMeans", {}), "actionMeans")
     for code, value in means.items():
@@ -313,7 +326,7 @@ def definitions_for_draft(changes):
             by_axis[key] = _verified_axis(by_axis[key], known_actions)
     for key, incoming in axis_changes.items():
         axis = by_axis[key]
-        allowed = known_actions | axis.get("position_evidence", {}).keys()
+        allowed = known_actions | _position_evidence_ids(axis)
         new_weights = _weights(incoming, allowed, key)
         if new_weights != direct_weights(axis):
             updated = _edit_axis(axis, new_weights, known_actions)
@@ -341,4 +354,5 @@ def definitions_for_draft(changes):
             edited["name"] = _draft_text(fields, "name", key, 120, required=True)
             edited["description"] = _draft_text(fields, "description", key, 1200)
         edited_roles.append(edited)
-    return action_config, {**axes, "axes": list(by_axis.values())}, edited_roles
+    return action_config, {**axes, "axes": list(by_axis.values()),
+                           "gkLongDistributionMinMeters": long_distance}, edited_roles

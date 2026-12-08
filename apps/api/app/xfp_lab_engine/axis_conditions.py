@@ -17,8 +17,11 @@ RANGES = {
     "epvDelta": {"name": "이벤트 EPV 변화", "min": -1, "max": 1},
     "xg": {"name": "슈팅 위치 xG", "min": 0, "max": 1},
 }
-FLAGS = {"enabled", "requireReceiver", "requireRetention"}
+CONDITION_OPTIONS = {"useDefaultGate": True, "excludeGoalsConceded": True}
+FLAGS = {"enabled", "requireReceiver", "requireRetention", *CONDITION_OPTIONS}
 OUTCOMES = ("success", "failure", "goal", "on_target", "off_target", "blocked")
+CONCEDED_TAGS = {"conceded", "goal conceded", "conceded goal", "own goal", "실점", "자책골"}
+KEEPER_STOPS = {"Save", "Catching", "Punching"}
 
 
 def _bounded_number(value, lower, upper):
@@ -73,6 +76,7 @@ def event_facts(event):
     end = _coordinate(observation.get("end_xy")) if geometry_ok else None
     relative_x = event.get("intervention_x_adj") if geometry_ok else None
     tags = _tags(event)
+    goal_tags = {tag.replace("_", " ").replace("-", " ") for tag in tags}
     retained = not _lost_control(event, tags)
     receiver = event.get("receiver_actor_id")
     verified_receiver = bool(retained and event.get("outcome") == "success"
@@ -87,6 +91,9 @@ def event_facts(event):
         "distanceM": dist(start, end) if start and end else None,
         "pcDelta": round(pc_delta, 4) if pc_delta is not None else None,
         "epvDelta": event.get("epv_delta"), "xg": event.get("xg"), "outcome": event.get("outcome"),
+        "goalConceded": (event.get("event_type") == "Own Goal" or bool(goal_tags & CONCEDED_TAGS)
+                         or (event.get("event_type") in KEEPER_STOPS
+                             and ("goal" in tags or event.get("outcome") == "goal"))),
         "requireReceiver": verified_receiver,
         "requireRetention": retained and (verified_receiver or event.get("possession_outcome") in RETAINED_OUTCOMES
                                            or "possession retained" in tags),
@@ -95,6 +102,8 @@ def event_facts(event):
 
 def matches_axis_condition(rule, facts):
     if rule.get("enabled") is False:
+        return False
+    if rule.get("excludeGoalsConceded") and facts.get("goalConceded") is not False:
         return False
     if "outcome" in rule and rule["outcome"] != facts.get("outcome"):
         return False

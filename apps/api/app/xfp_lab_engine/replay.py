@@ -246,14 +246,16 @@ def _coverage_events(events, profiles, event_effects):
     return by_actor
 
 
-def _add_coverage_pilot_scores(radar, events, effects):
+def _add_coverage_pilot_scores(radar, events, effects, long_distribution_min):
     """Fill only axes without a directly observed action; use one contribution per clip."""
     origins = {event["event_id"]: event.get("clip_id") for event in events}
     for row in radar:
         if row["direct_evidence"]:
             continue
         by_clip = {}
-        for event_id, clip_id, code, score, coefficient in related_axis_evidence(row["axis_id"], events, effects):
+        axis_id = row["axis_id"]
+        settings = {"long_distribution_min": long_distribution_min} if axis_id in {"GK4", "GK5"} else {}
+        for event_id, clip_id, code, score, coefficient in related_axis_evidence(axis_id, events, effects, **settings):
             if not clip_id or origins.get(event_id) != clip_id or not FLOOR < score <= 100 or not 0 < coefficient <= 1:
                 continue
             impact = (score - FLOOR) * coefficient
@@ -286,6 +288,7 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     if verified_coverage:
         for axis in axes["axes"]:
             verified_codes[axis["position"]].update(axis.get("position_evidence", {}))
+    include_gk_completed_pass = "GK4_COMPLETED_PASS" in verified_codes.get("GK", ())
     nonpositive = defaultdict(set)
     effects = [score_action(effect, config, {}) for event in active_events
                for effect in derive_actions(event, active_lookup,
@@ -335,7 +338,10 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
         if verified_coverage:
             source_key = event_key(event)
             measured = event_effects[source_key]
-            for effect in coverage_observations(event, position, measured, long_distribution_min=axes["gkLongDistributionMinMeters"]):
+            for effect in coverage_observations(
+                event, position, measured, long_distribution_min=axes["gkLongDistributionMinMeters"],
+                include_gk_completed_pass=include_gk_completed_pass,
+            ):
                 append_verified(effect, source_key)
             for effect in cooperating_defenders(event, measured):
                 append_verified(effect, source_key)
@@ -391,7 +397,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
             radar[0] = replay_fw1(observed, events_by_match[match], actor, axes, config,
                                   use_ordered_shots=True, aggregation=aggregation, condition_facts=condition_facts)["after"]
         if coverage_pilot:
-            _add_coverage_pilot_scores(radar, coverage_events.get((match, actor), ()), observed)
+            _add_coverage_pilot_scores(radar, coverage_events.get((match, actor), ()), observed,
+                                       axes["gkLongDistributionMinMeters"])
         include_details = detail_limit is None or len(displayed_profiles) < detail_limit
         display_axes = []
         player = _player_key(profile)

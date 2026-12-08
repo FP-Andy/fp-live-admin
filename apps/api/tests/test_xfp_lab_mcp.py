@@ -148,16 +148,23 @@ class XfpLabMcpTest(TestCase):
     def test_axis_conditions_can_be_saved_reopened_and_reset_with_mcp(self):
         axis = "FW2"
         conditions = {axis: {"P-PASS": {"enabled": False}}}
-        preview = self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {"axisConditions": conditions}})
+        preview = self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {
+            "axisConditions": conditions, "gkLongDistributionMinMeters": 20,
+        }})
         self.assertEqual(preview["settingsDiff"]["axisConditions"][axis]["after"], conditions[axis])
+        self.assertEqual(preview["settingsDiff"]["gkLongDistributionMinMeters"], {"before": None, "after": 20})
+        self.assertTrue({"GK4", "GK5"} <= preview["comparison"]["axes"].keys())
         before_after = preview["comparison"]["axes"][axis]
         self.assertEqual((before_after["before"]["observedCount"], before_after["after"]["observedCount"]), (1, 0))
         saved = self.tool("save_xfp_lab_draft", {"previewId": preview["previewId"], "name": "축 반영 조건 검증"})
         version = self.tool("get_xfp_lab_context", {"versionId": saved["version"]["id"]})["version"]
         self.assertEqual(version["changes"]["axisConditions"], conditions)
+        self.assertEqual(version["changes"]["gkLongDistributionMinMeters"], 20)
         reset = self.tool("preview_xfp_lab_draft", {
             "baseVersionId": version["id"], "resetOverrides": {"axisConditions": [axis]},
+            "changes": {"gkLongDistributionMinMeters": None},
         })
+        self.assertEqual(reset["settingsDiff"]["gkLongDistributionMinMeters"], {"before": 20, "after": None})
         before_after = reset["comparison"]["axes"][axis]
         self.assertEqual((before_after["before"]["observedCount"], before_after["after"]["observedCount"]), (0, 1))
         self.assertFalse(reset["publishedScoresChanged"])
