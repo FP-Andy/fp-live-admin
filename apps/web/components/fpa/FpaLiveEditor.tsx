@@ -5909,21 +5909,36 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
           ?
         </button>
         {unknownHelpOpen ? (
-          <div className="fpa-unknown-help" role="dialog" aria-label="선수 번호 고르는 기준">
+          <div className="fpa-unknown-help" role="dialog" aria-label="선수 번호 찍는 법">
             <div className="fpa-unknown-help-head">
-              <strong>번호 고르는 기준</strong>
+              <strong>선수 번호, 이렇게 찍으세요</strong>
               <button type="button" aria-label="닫기" onClick={() => setUnknownHelpOpen(false)}>×</button>
             </div>
-            <ol>
-              <li><b>번호가 보이고 확실하다</b> → 그 번호로 찍는다 <code>7ss10</code>
-                <span>라인업에 없는 번호여도 된다 — 앱엔 'NO.14 · 확인 필요'로 가고 사용자가 알아보고 연결한다. 빈자리(팀원 N) 선수면 '선수 추가' 말고 그냥 14로.</span></li>
-              <li><b>번호는 안 보여도 라인업 선수라고 확신한다</b> → 그 선수 번호</li>
-              <li><b>라인업 빈자리 선수다</b>(누군지는 앎) → 그 자리 <b>임시 팀원 번호</b> <code>103ss10</code>
-                <span>점선 유령 점 · '임시 · 팀원 3'. 경기 내내 같은 사람은 같은 번호. 진짜 번호가 보이면 그 클립부터 진짜 번호로.</span></li>
-              <li><b>누군지 자신 없다</b>(겹침·가림·흐림) → <b>? 확인필요</b>
-                <span>그 장면에 없는 번호를 쓰고 점을 골라 '? 확인필요'. 짐작 번호를 써도 회원 기록에 안 섞인다. 켜는 걸 잊을까 걱정되면 <code>100</code>(자동으로 확인필요 취급).</span></li>
-            </ol>
-            <p>앱에는 둘 다 번호 없이 <b>'팀원 1·2'</b>로 가고(클립마다 새로 셈), 사용자가 클립에서 직접 연결합니다. 임시 팀원 번호에 ? 확인필요를 겹칠 필요는 없습니다.</p>
+            <div className="fpa-unknown-help-step">
+              <div className="q">① 영상에서 등번호가 <b>확실히</b> 보인다</div>
+              <div className="a">→ <b>그 번호</b>로 찍기 <code>14ss10</code></div>
+              <div className="n">라인업에 없는 번호여도 괜찮아요. 앱: <b>NO.14</b>로 보여요.</div>
+            </div>
+            <div className="fpa-unknown-help-step">
+              <div className="q">② 번호는 안 보이지만 <b>누군지 안다</b></div>
+              <div className="a">· 라인업에 번호가 있는 선수 → <b>그 선수 번호</b> <code>7ss10</code></div>
+              <div className="a">· 라인업 <b>빈자리</b> 선수 → <b>임시 팀원 번호</b>(101~) <code>103ss10</code></div>
+              <div className="n">임시 팀원은 피치의 점선 '유령' 점이에요. 같은 사람은 경기 내내 같은 번호로. 나중에 진짜 번호가 보이면 그 클립부터 진짜 번호로.</div>
+            </div>
+            <div className="fpa-unknown-help-step">
+              <div className="q">③ <b>누군지 모르겠다</b>(겹침·가림·흐림)</div>
+              <div className="a">→ 그 장면에 없는 번호로 찍고, 그 점을 골라 <b>? 확인필요</b></div>
+              <div className="n">짐작 번호를 써도 돼요(앱엔 안 가요). 더 쉽게: <code>100ss10</code> — 100은 확인필요를 안 켜도 자동으로 확인필요예요.</div>
+            </div>
+            <div className="fpa-unknown-help-app">
+              <b>앱에서는</b> ②의 임시 팀원과 ③ 확인필요 선수는 번호 없이 <b>'팀원 1', '팀원 2'</b>로 보이고, 사용자가 클립에서 직접 연결해요.
+            </div>
+            <div className="fpa-unknown-help-warn">
+              <b>주의</b>
+              <span>· 짐작한 번호로 찍었는데 ? 확인필요를 안 켜면 → 그 번호 선수의 기록이 돼요.</span>
+              <span>· 빈자리 선수의 번호가 보였을 때 '선수 추가'는 쓰지 마세요 → 같은 사람이 둘이 돼요. 그냥 그 번호로 찍으면 돼요.</span>
+              <span>· 임시 팀원 번호에 ? 확인필요를 같이 켤 필요는 없어요.</span>
+            </div>
           </div>
         ) : null}
       </span>

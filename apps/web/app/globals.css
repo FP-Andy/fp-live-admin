@@ -8668,7 +8668,7 @@ html.fpa-embed .topbar {
   font-weight: 800; font-size: 12px; line-height: 1;
 }
 .fpa-live-shell .fpa-unknown-help {
-  position: absolute; top: calc(100% + 6px); right: 0; z-index: 40; width: 360px;
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 40; width: 400px;
   padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border-ghost, #3a3a42);
   background: var(--surface-card, #1d2129); color: var(--text, #eef0f4);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35); font-size: 12px; line-height: 1.55; text-align: left;
@@ -8680,3 +8680,11 @@ html.fpa-embed .topbar {
 .fpa-live-shell .fpa-unknown-help li span { display: block; color: var(--text-tertiary, #9aa0aa); }
 .fpa-live-shell .fpa-unknown-help code { padding: 0 4px; border-radius: 3px; background: rgba(255, 255, 255, .08); font-size: 11px; }
 .fpa-live-shell .fpa-unknown-help p { margin: 0; color: var(--text-tertiary, #9aa0aa); }
+
+.fpa-live-shell .fpa-unknown-help-step { padding: 8px 0; border-top: 1px solid var(--border-ghost, #2c2c32); }
+.fpa-live-shell .fpa-unknown-help-step .q { font-size: 13px; margin-bottom: 3px; }
+.fpa-live-shell .fpa-unknown-help-step .a { margin: 2px 0 2px 2px; }
+.fpa-live-shell .fpa-unknown-help-step .n { margin-top: 3px; color: var(--text-tertiary, #9aa0aa); font-size: 11.5px; }
+.fpa-live-shell .fpa-unknown-help-app { margin-top: 6px; padding: 8px 10px; border-radius: 6px; background: rgba(255, 255, 255, .05); }
+.fpa-live-shell .fpa-unknown-help-warn { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: rgba(255, 116, 0, .1); border: 1px solid rgba(255, 116, 0, .35); }
+.fpa-live-shell .fpa-unknown-help-warn span { display: block; margin-top: 2px; }
