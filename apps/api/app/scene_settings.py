@@ -31,7 +31,7 @@ HALVES = ("1H", "2H")
 DIRECTIONS = ("left", "right")
 SIDES = ("home", "away")
 ROSTER_ORIGINAL = "original"
-_PLAYER_KEYS = ("jersey", "name", "positionSlot", "isSubstitute", "bib", "rosterNumber", "bibAmbiguous", "positionInferred")
+_PLAYER_KEYS = ("jersey", "name", "positionSlot", "isSubstitute", "bib", "rosterNumber", "bibAmbiguous", "positionInferred", "tempFrom")
 MAX_PLAYERS = 60
 
 

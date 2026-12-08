@@ -81,6 +81,12 @@ class EffectiveTest(unittest.TestCase):
                 ss.clean_patch(bad)
         self.assertEqual(ss.clean_patch({'roster': {'home': 'original'}}), {'roster': {'home': 'original'}})
 
+    def test_clean_patch_keeps_temp_from(self):
+        # 임시 팀원 진짜 번호 지정(12-08) — 옛 임시 번호를 지점에 같이 남겨야 다음 클립에서도 103→14 대응이 산다.
+        out = ss.clean_patch({'roster': {'home': [{'jersey': '14', 'name': '팀원 3', 'positionSlot': 'player_1_0', 'tempFrom': '103'}]}})
+        self.assertEqual(out['roster']['home'][0]['tempFrom'], '103')
+        self.assertEqual(out['roster']['home'][0]['jersey'], '14')
+
     def test_labels(self):
         self.assertEqual(ss.change_labels({'half': '2H', 'homeDirection': 'left', 'roster': {'home': SUBBED}}),
                          ['후반', '홈 공격 왼쪽', '홈 명단'])

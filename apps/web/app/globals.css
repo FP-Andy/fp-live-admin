@@ -8688,3 +8688,23 @@ html.fpa-embed .topbar {
 .fpa-live-shell .fpa-unknown-help-app { margin-top: 6px; padding: 8px 10px; border-radius: 6px; background: rgba(255, 255, 255, .05); }
 .fpa-live-shell .fpa-unknown-help-warn { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: rgba(255, 116, 0, .1); border: 1px solid rgba(255, 116, 0, .35); }
 .fpa-live-shell .fpa-unknown-help-warn span { display: block; margin-top: 2px; }
+
+/* 임시 팀원 진짜 번호 지정(12-08) */
+.fpa-live-shell .fpa-roster-row .alt.assigned { color: #8fd3c8; border-color: rgba(20, 184, 166, .45); }
+.fpa-live-shell .fpa-roster-row .fpa-renumber-open {
+  flex: none; min-height: 0; height: 20px; line-height: 1; white-space: nowrap; padding: 1px 7px; border-radius: 5px; font-size: 10.5px; font-weight: 700; cursor: pointer;
+  border: 1px solid rgba(255, 116, 0, .5); background: rgba(255, 116, 0, .12); color: #ffb27a;
+}
+.fpa-roster-row .fpa-renumber { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.fpa-live-shell .fpa-roster-row .fpa-renumber input {
+  width: 38px; height: 22px; min-height: 0; padding: 2px 5px; border-radius: 5px; font-size: 12px; font-weight: 700; text-align: center;
+  border: 1px solid rgba(255, 116, 0, .7); background: rgba(0, 0, 0, .35); color: #fff;
+}
+.fpa-live-shell .fpa-roster-row .fpa-renumber button {
+  min-height: 0; height: 22px; line-height: 1; white-space: nowrap; padding: 2px 7px; border-radius: 5px; font-size: 10.5px; font-weight: 700; cursor: pointer;
+  border: 1px solid rgba(255, 116, 0, .7); background: #ff7400; color: #111;
+}
+.fpa-live-shell .fpa-roster-row .fpa-renumber button:disabled { opacity: .45; cursor: default; }
+.fpa-live-shell .fpa-roster-row .fpa-renumber button.x { background: transparent; color: rgba(255, 255, 255, .6); border-color: rgba(255, 255, 255, .2); }
+.fpa-stat-alias { margin-top: 4px; font-size: 11.5px; color: #8fd3c8; }
+.fpa-stat-alias code { padding: 0 5px; border-radius: 4px; background: rgba(20, 184, 166, .15); color: #c6f1ea; }

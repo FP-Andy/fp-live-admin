@@ -279,6 +279,8 @@ const isTempJersey = (side: string | undefined, jersey: string | undefined, mark
 type RosterPlayer = {
   jersey: string; name?: string; positionSlot: string; isSubstitute: boolean;
   bib?: boolean; rosterNumber?: string; bibAmbiguous?: boolean; positionInferred?: boolean;
+  // 임시 팀원(101~)에게 진짜 번호를 지정했을 때 원래 임시 번호. 지정 뒤 옛 번호를 쳐도 진짜 번호로 찍는다(볼트 연결성/32 D4).
+  tempFrom?: string;
 };
 
 type PersistedLogRow = LogPreview & {
@@ -3528,7 +3530,10 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
     setDirection((prev) => (prev === 'right' ? 'left' : 'right'));
   };
 
+  const typedStatInput = statInput;
   const addLog = async () => {
+    // 임시 팀원에게 진짜 번호를 지정했으면 옛 임시 번호(103)를 진짜 번호(14)로 바꿔 찍는다 — 입력 아래 안내로 미리 보인다.
+    const statInput = aliasTempInput(typedStatInput);
     if (!statInput.trim()) return;
     if (pendingXgot) {
       setStatus('진행 중인 xGOT 입력을 먼저 완료하세요');
@@ -4007,6 +4012,58 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
     setStatus(`${sideLabel(side)} 명단을 신청 원본으로 되돌렸습니다`);
     // 클립 귀속 모드: '이 클립부터 신청 원본' 으로 남긴다(앞 클립·씬 있는 뒤 클립은 그대로).
     void carrySetting({ roster: { [side]: 'original' } });
+  };
+
+  // 임시 팀원 진짜 번호 지정 — 명단 탭에서 열려 있는 입력(한 번에 한 줄).
+  const [renumber, setRenumber] = useState<{ side: TeamSide; jersey: string; value: string } | null>(null);
+  // 지정한 번호 대응 — 팀별 {옛 임시 번호 → 진짜 번호}.
+  const tempAlias = useMemo(() => {
+    const out: Partial<Record<TeamSide, Map<string, string>>> = {};
+    (['home', 'away'] as const).forEach((side) => {
+      const pairs = (effectiveRoster[side] ?? []).filter((p) => p.tempFrom).map((p): [string, string] => [p.tempFrom as string, p.jersey]);
+      if (pairs.length) out[side] = new Map(pairs);
+    });
+    return out;
+  }, [effectiveRoster]);
+  /** 입력 코드의 행위자·받는 사람 번호 중 지정된 옛 임시 번호를 진짜 번호로 바꾼다(103ss108 → 14ss108). */
+  const aliasTempInput = (input: string, side: TeamSide = team) => {
+    const alias = tempAlias[side];
+    if (!alias?.size) return input;
+    const [base, ...rest] = input.split('.');
+    const swapped = base
+      .replace(/^(\s*)(\d+)/, (_m, sp: string, n: string) => sp + (alias.get(n) ?? n))
+      .replace(/([a-z])(\d+)(\s*)$/i, (_m, c: string, n: string, sp: string) => c + (alias.get(n) ?? n) + sp);
+    return [swapped, ...rest].join('.');
+  };
+
+  /** 임시 팀원(101~)의 진짜 등번호를 알게 됐을 때 — '이 클립부터' 그 번호로 간다(볼트 연결성/32 D4·D6).
+   *  앞 클립과 이미 씬이 있는 뒤 클립은 찍은 번호 그대로(명단 이어 적용 규칙). 앱에는 이 클립부터 진짜 번호(NO.14)로 간다. */
+  const assignTempNumber = (side: TeamSide, oldJersey: string, raw: string) => {
+    const list = effectiveRoster[side];
+    const next = raw.trim().replace(/^0+(?=\d)/, '');
+    if (!list) return;
+    if (!/^\d{1,2}$/.test(next)) { setStatus('진짜 등번호는 0~99 숫자로 넣어 주세요'); return; }
+    const row = list.find((p) => p.jersey === oldJersey);
+    if (!row) return;
+    const clash = list.find((p) => p.jersey === next);
+    if (clash) {
+      setStatus(`${next}번은 이미 명단에 있어요(${clash.name || '이름 없음'}) — 같은 사람이면 이 선수 대신 ${next}번으로 찍으세요`);
+      return;
+    }
+    const from = row.tempFrom || oldJersey;
+    const nextList = list.map((p) => (p.jersey === oldJersey ? { ...p, jersey: next, tempFrom: from } : p));
+    setRosterOverride((prev) => ({ ...prev, [side]: nextList }));
+    void carrySetting({ roster: { [side]: nextList } });
+    // 지금 피치에 그 번호로 찍힌 점도 같이 바꾼다.
+    const renum = (prev: PitchDot[]) => prev.map((d) => (d.teamSide === side && d.number === oldJersey ? { ...d, number: next } : d));
+    setBeforeDots(renum);
+    setAfterDots(renum);
+    setRenumber(null);
+    const tagged = rows.some((r) => String(r.Player ?? '').trim() === oldJersey || String(r.Receiver ?? '').trim() === oldJersey);
+    setStatus(
+      `${(row.name || '임시 팀원').replace(/\s+/g, ' ')} → ${next}번. 이 클립부터 ${next}번으로 갑니다 · 앞으로 ${from}을 쳐도 ${next}로 찍혀요`
+      + (tagged ? ` · 이 클립에서 이미 ${oldJersey}로 찍은 액션은 그대로예요(필요하면 다시 찍기)` : ''),
+    );
   };
 
   // 선발 한 명과 교체 한 명을 맞바꾼다 — 들어온 선수가 나간 선수의 자리(positionSlot)를 그대로 받는다.
@@ -6019,7 +6076,12 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
       >
         <span className="no">{player.jersey}</span>
         {isTempJersey(side, player.jersey, tempJerseys) ? (
-          <span className="alt temp" title="신청 라인업에서 번호를 몰라 붙인 임시 번호입니다. 영상에서 번호를 알아보면 그 번호로 찍으세요.">임시</span>
+          <span className="alt temp" title="신청 라인업에서 번호를 몰라 붙인 임시 번호입니다. 진짜 번호를 알게 되면 '번호 지정'을 누르세요.">임시</span>
+        ) : null}
+        {player.tempFrom ? (
+          <span className="alt assigned" title={`임시 ${player.tempFrom}번이던 선수 — 이 클립부터 ${player.jersey}번. ${player.tempFrom}을 쳐도 ${player.jersey}로 찍힙니다.`}>
+            임시 {player.tempFrom}→
+          </span>
         ) : null}
         {/* 조끼를 입은 선수는 영상 번호(조끼)와 기록지 번호가 다르다. 원 번호를 같이
             보여주지 않으면 "명단에 없는 번호" 로 보여 태거가 헤맨다. */}
@@ -6032,6 +6094,36 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
           {player.positionInferred ? '*' : ''}
         </span>
         <span className="nm">{player.name || '이름 없음'}</span>
+        {/* 번호 지정은 임시 팀원(또는 지정했던 줄)에만 연다 — 신청 라인업 번호는 앱 계정과 이어져 있어 바꾸지 않는다(D6). */}
+        {isTempJersey(side, player.jersey, tempJerseys) || player.tempFrom ? (
+          renumber && renumber.side === side && renumber.jersey === player.jersey ? (
+            <span className="fpa-renumber" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
+              <input
+                aria-label="진짜 등번호"
+                autoFocus
+                inputMode="numeric"
+                maxLength={2}
+                placeholder="번호"
+                value={renumber.value}
+                onChange={(e) => setRenumber({ ...renumber, value: e.target.value.replace(/\D/g, '') })}
+                onKeyDown={(e) => {
+                  e.stopPropagation();
+                  if (e.key === 'Enter') assignTempNumber(side, player.jersey, renumber.value);
+                  if (e.key === 'Escape') setRenumber(null);
+                }}
+              />
+              <button type="button" disabled={!renumber.value} onClick={() => assignTempNumber(side, player.jersey, renumber.value)}>지정</button>
+              <button type="button" className="x" aria-label="취소" onClick={() => setRenumber(null)}>×</button>
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="fpa-renumber-open"
+              title="영상에서 이 선수의 진짜 등번호를 알게 됐을 때 — 이 클립부터 그 번호로 바뀝니다"
+              onClick={(e) => { e.stopPropagation(); setRenumber({ side, jersey: player.jersey, value: '' }); }}
+            >{player.tempFrom ? '번호 수정' : '번호 지정'}</button>
+          )
+        ) : null}
       </div>
     );
 
@@ -6220,6 +6312,9 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
           ↵
         </button>
       </div>
+      {statInput.trim() && aliasTempInput(statInput) !== statInput ? (
+        <div className="fpa-stat-alias">지정한 번호로 찍혀요 → <code>{aliasTempInput(statInput).trim()}</code></div>
+      ) : null}
     </div>
   );
 
