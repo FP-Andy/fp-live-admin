@@ -1,10 +1,11 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { apiJson } from '../../../lib/api';
+import { apiJson, FpcError } from '../../../lib/api';
 import { errorMessage } from '../../../lib/error-messages';
 import ErrorNotice from '../../ErrorNotice';
-import type { LabChanges, LabSavedVersion, LabScope, LabVersionInfo } from './lab-model';
+import { LabRelease, updateLabCanonical } from './LabRelease';
+import type { LabCanonical, LabChanges, LabSavedVersion, LabScope, LabVersionInfo } from './lab-model';
 import styles from './lab.module.css';
 
 const API = '/fpa/xfp-lab/versions';
@@ -16,15 +17,18 @@ type Page = { versions: LabVersionInfo[]; nextBefore: number | null };
 type McpCredential = { token: string; expiresAt: string };
 type Props = {
   scope: LabScope; requestIds: number[] | null; changes: LabChanges; canSave: boolean; comparing: boolean;
+  canonical: LabCanonical | null; onCanonicalChange: (value: LabCanonical) => void;
+  onCanonicalRefresh: () => Promise<LabCanonical | null>;
   onLoad: (version: LabSavedVersion) => void;
 };
 
-export function LabVersions({ scope, requestIds, changes, canSave, comparing, onLoad }: Props) {
+export function LabVersions({ scope, requestIds, changes, canSave, comparing, canonical, onCanonicalChange,
+  onCanonicalRefresh, onLoad }: Props) {
   const [versions, setVersions] = useState<LabVersionInfo[]>([]);
   const [nextBefore, setNextBefore] = useState<number | null>(null);
   const [selected, setSelected] = useState('');
   const [name, setName] = useState('');
-  const [busy, setBusy] = useState<'list' | 'save' | 'load' | null>('list');
+  const [busy, setBusy] = useState<'list' | 'save' | 'load' | 'canonical' | null>('list');
   const [listFailed, setListFailed] = useState(false);
   const [feedback, setFeedback] = useState('');
   const [error, setError] = useState('');
@@ -33,6 +37,7 @@ export function LabVersions({ scope, requestIds, changes, canSave, comparing, on
   const [mcpFeedback, setMcpFeedback] = useState('');
   const [mcpError, setMcpError] = useState('');
   const chosen = versions.find(version => String(version.id) === selected);
+  const canRestore = !!canonical && canonical.revision > 0 && canonical.previousVersionId !== canonical.versionId;
 
   const list = useCallback(async (before: number | null, signal?: AbortSignal) => {
     setBusy('list');
@@ -87,6 +92,23 @@ export function LabVersions({ scope, requestIds, changes, canSave, comparing, on
       onLoad(await apiJson<LabSavedVersion>(`${API}/${chosen.id}`));
     } catch (err) {
       setError(errorMessage(err, '선택한 개선본을 불러오지 못했습니다.'));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function changeCanonical(versionId: number | null, label: string, restore = false) {
+    if (!canonical || busy || comparing || versionId === canonical.versionId) return;
+    if (!window.confirm(`Lab 정본을 ${label}(으)로 ${restore ? '복원' : '변경'}할까요?\n이 설정은 이후 Lab 비교의 기준이 됩니다.`)) return;
+    setBusy('canonical');
+    setError('');
+    setFeedback('');
+    try {
+      onCanonicalChange(await updateLabCanonical(canonical, versionId));
+      setFeedback(`Lab 정본을 ${label}(으)로 ${restore ? '복원' : '변경'}했습니다.`);
+    } catch (err) {
+      if (err instanceof FpcError && err.status === 409) await onCanonicalRefresh();
+      setError(errorMessage(err, 'Lab 정본을 변경하지 못했습니다.'));
     } finally {
       setBusy(null);
     }
@@ -148,6 +170,15 @@ export function LabVersions({ scope, requestIds, changes, canSave, comparing, on
       <button type="button" disabled={!!busy} onClick={() => void list(null)}>목록 새로고침</button>
     </div>
     {chosen && <p className={styles.description}>{chosen.scope === 'all' ? '전체 FPC 경기' : chosen.requestIds.map(id => `#${id}`).join(' · ')}</p>}
+    {chosen && <LabRelease key={chosen.id} version={chosen} selectedRequests={scope === 'selected' ? requestIds : null}
+      locked={!!busy || comparing} current={canonical}
+      onPromote={() => void changeCanonical(chosen.id, `버전 #${chosen.id} ‘${chosen.name}’`)} />}
+    {canonical && canRestore && <div className={styles.controls}>
+      <button type="button" disabled={!!busy || comparing} onClick={() => void changeCanonical(canonical.previousVersionId,
+        canonical.previousVersionId == null ? '기본 정본' : `버전 #${canonical.previousVersionId}`, true)}>
+        이전 정본 복원 · {canonical.previousVersionId == null ? '기본 정본' : `#${canonical.previousVersionId}`}
+      </button>
+    </div>}
     {feedback && <p className="field-help" role="status">{feedback}</p>}
     <ErrorNotice message={error} />
     <div className={styles.heading}>

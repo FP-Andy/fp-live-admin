@@ -165,5 +165,6 @@ def direct_weight_reasons(axis, weights, long_distance, extra_reasons=None):
         conditions = [SPECIAL_CONDITIONS[code]] if code in SPECIAL_CONDITIONS else []
         if gate is not None:
             conditions.append(GATE_REASONS[gate].format(distance=long_distance))
-        result[code] = {"reason": reasons[code], "condition": " ".join(conditions)}
+        result[code] = {"reason": reasons.get(code, "이 개선본이 직접 근거로 지정한 항목입니다."),
+                        "condition": " ".join(conditions)}
     return result

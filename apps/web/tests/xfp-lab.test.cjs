@@ -10,7 +10,7 @@ const context = { exports: {}, URLSearchParams };
 vm.runInNewContext(ts.transpileModule(model, { compilerOptions: {
   module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020,
 } }).outputText, context);
-const { axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, LAB_ULTIMATE_COVERAGE_TARGET, labAxisPosition, labHref,
+const { axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, LAB_ULTIMATE_COVERAGE_TARGET, labAxisPosition, labHref, labVersionHref,
   normalizeChanges, parseRequestIds,
   publishedAxisFor, publishedProfileFor, readDraft, validateChanges } = context.exports;
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -276,6 +276,7 @@ test('list and detail links stay in Lab and keep stable identifiers', () => {
   assert.equal(labHref('event', '1'), '/admin/fpa/xfp-lab?tab=event&id=1');
   assert.equal(labHref('action', 'P-INTERCEPT'), '/admin/fpa/xfp-lab?tab=action&id=P-INTERCEPT');
   assert.equal(labHref('axis', 'FW1'), '/admin/fpa/xfp-lab?tab=axis&id=FW1');
+  assert.equal(labVersionHref(9), '/admin/fpa/xfp-lab?version=9');
 });
 
 test('position overview routes cover all four cohorts without changing axis detail identifiers', () => {

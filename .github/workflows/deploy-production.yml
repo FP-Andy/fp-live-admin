@@ -45,6 +45,7 @@ jobs:
             echo "origin/main changed after this deployment was requested; review the new revision and rerun"
             exit 1
           fi
+          export FPC_RELEASE_SHA="$DEPLOY_SHA"
 
           # Run the reviewed helper from the exact target revision, never from
           # a possibly modified working tree. A dirty checkout is reset only

@@ -14,7 +14,7 @@ from sqlalchemy.pool import StaticPool
 from app import xfp_lab_api, xfp_lab_mcp, xfp_lab_mcp_auth
 from app.auth import COOKIE_NAME
 from app.auth_security import fingerprint
-from app.models import AdminAccount, AuditLog, AuthSession, User, XfpLabMcpPreview, XfpLabVersion
+from app.models import AdminAccount, AuditLog, AuthSession, User, XfpLabCanonicalRevision, XfpLabMcpPreview, XfpLabRelease, XfpLabVersion
 from app.xfp_lab_engine import compare
 from app.xfp_lab_engine.catalog import definitions_for_draft
 from test_xfp_lab_engine import event, profile
@@ -25,7 +25,8 @@ class XfpLabMcpTest(TestCase):
         db = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         self.addCleanup(db.dispose)
         self.db = db
-        for model in (User, AdminAccount, AuthSession, AuditLog, XfpLabVersion, XfpLabMcpPreview):
+        for model in (User, AdminAccount, AuthSession, AuditLog, XfpLabVersion, XfpLabMcpPreview,
+                      XfpLabRelease, XfpLabCanonicalRevision):
             model.__table__.create(db)
         browser_session = "v2_test_session"
         with Session(db) as session:
@@ -283,7 +284,9 @@ class XfpLabMcpTest(TestCase):
         list_tools = self.client.post("/api/mcp/xfp-lab", headers=self.token, json={
             "jsonrpc": "2.0", "id": 2, "method": "tools/list",
         })
-        self.assertEqual(len(list_tools.json()["result"]["tools"]), 4)
+        advertised = {row["name"]: row for row in list_tools.json()["result"]["tools"]}
+        self.assertEqual(len(advertised), 5)
+        self.assertTrue(advertised["get_xfp_lab_release_manifest"]["annotations"]["readOnlyHint"])
         notification = self.client.post("/api/mcp/xfp-lab", headers=self.token, json={
             "jsonrpc": "2.0", "method": "notifications/initialized",
         })

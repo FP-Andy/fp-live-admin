@@ -58,6 +58,7 @@ from .xfp_validation_api import router as xfp_validation_router
 from .xfp_lab_api import router as xfp_lab_router
 from .xfp_lab_mcp import router as xfp_lab_mcp_router
 from .xfp_lab_mcp_auth import router as xfp_lab_mcp_auth_router
+from .xfp_lab_release_api import router as xfp_lab_release_router
 from .courtside_bridge import router as courtside_bridge_router
 from .db import Base, SessionLocal, engine, get_db
 from .fcm_cards import (
@@ -227,6 +228,7 @@ app.include_router(xfp_validation_router)  # xFP 검증 조회 — 콘솔 REST(�
 app.include_router(xfp_lab_router)
 app.include_router(xfp_lab_mcp_auth_router)
 app.include_router(xfp_lab_mcp_router)
+app.include_router(xfp_lab_release_router)
 
 origins = [v.strip() for v in os.getenv("CORS_ORIGINS", "*").split(",") if v.strip()]
 app.add_middleware(

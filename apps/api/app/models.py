@@ -26,6 +26,23 @@ class XfpLabVersion(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
 
 
+class XfpLabRelease(Base):
+    __tablename__ = "xfp_lab_releases"
+
+    version_id: Mapped[int] = mapped_column(ForeignKey("xfp_lab_versions.id"), primary_key=True)
+    artifact: Mapped[dict] = mapped_column(JSONB, nullable=False)
+
+
+class XfpLabCanonicalRevision(Base):
+    __tablename__ = "xfp_lab_canonical_revisions"
+
+    revision: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    version_id: Mapped[int | None] = mapped_column(ForeignKey("xfp_lab_releases.version_id"), nullable=True)
+    previous_version_id: Mapped[int | None] = mapped_column(ForeignKey("xfp_lab_releases.version_id"), nullable=True)
+    actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+
+
 class XfpLabMcpPreview(Base):
     __tablename__ = "xfp_lab_mcp_previews"
 
