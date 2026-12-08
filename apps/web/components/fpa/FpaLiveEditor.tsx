@@ -2173,7 +2173,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
     }
     const who = target.number ? `${target.number}번` : '번호 없는 점';
     setStatus(next
-      ? `확인필요 표시 — ${who} · 등번호가 확실하지 않다는 뜻으로 앱까지 전달됩니다`
+      ? `확인필요 표시 — ${who} · 앱엔 번호 없이 '팀원 N'으로 가고, 사용자가 클립에서 연결합니다`
       : `확인필요 해제 — ${who}`);
   };
 
@@ -3917,6 +3917,8 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
   };
   // 명단 탭 "선수 추가" 입력(등번호+이름). 추가하면 매치 잡 라인업에 저장 → 이 경기 전 클립에 반영.
   const [addPlayerForm, setAddPlayerForm] = useState<{ jersey: string; name: string }>({ jersey: '', name: '' });
+  // 임시 팀원 / ? 확인필요 고르는 기준 펼침(12-08 승준 — 분석관이 듀얼 모드에서 바로 보게).
+  const [unknownHelpOpen, setUnknownHelpOpen] = useState(false);
   const [addingPlayer, setAddingPlayer] = useState(false);
 
   // 피치 오른쪽 패널 탭 — 액션 목록 / 신청 명단
@@ -5887,14 +5889,43 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
       >
         잔상 지우기{beforeGhostCount ? ` (${beforeGhostCount})` : ''}
       </button>
-      <button
-        type="button"
-        onClick={toggleDotNeedsCheck}
-        disabled={busy}
-        title="선택한 점의 등번호가 확실하지 않다고 표시합니다 — 저장·전송에 함께 실립니다"
-      >
-        ? 확인필요
-      </button>
+      <span className="fpa-unknown-help-wrap">
+        <button
+          type="button"
+          onClick={toggleDotNeedsCheck}
+          disabled={busy}
+          title="선택한 점의 선수가 누군지 확실하지 않다고 표시합니다 — 앱엔 번호 없이 가고 사용자가 연결합니다"
+        >
+          ? 확인필요
+        </button>
+        <button
+          type="button"
+          className="fpa-unknown-help-btn"
+          aria-label="임시 팀원과 ? 확인필요 고르는 기준"
+          aria-expanded={unknownHelpOpen}
+          title="임시 팀원과 ? 확인필요 고르는 기준"
+          onClick={() => setUnknownHelpOpen((v) => !v)}
+        >
+          ?
+        </button>
+        {unknownHelpOpen ? (
+          <div className="fpa-unknown-help" role="dialog" aria-label="선수 번호 고르는 기준">
+            <div className="fpa-unknown-help-head">
+              <strong>번호 고르는 기준</strong>
+              <button type="button" aria-label="닫기" onClick={() => setUnknownHelpOpen(false)}>×</button>
+            </div>
+            <ol>
+              <li><b>번호가 보이고 확실하다</b> → 그 번호로 찍는다 <code>7ss10</code></li>
+              <li><b>번호는 안 보여도 라인업 선수라고 확신한다</b> → 그 선수 번호</li>
+              <li><b>라인업 빈자리 선수다</b>(누군지는 앎) → 그 자리 <b>임시 팀원 번호</b> <code>103ss10</code>
+                <span>점선 유령 점 · '임시 · 팀원 3'. 경기 내내 같은 사람은 같은 번호. 진짜 번호가 보이면 그 클립부터 진짜 번호로.</span></li>
+              <li><b>누군지 자신 없다</b>(겹침·가림·흐림) → <b>? 확인필요</b>
+                <span>그 장면에 없는 번호를 쓰고 점을 골라 '? 확인필요'. 짐작 번호를 써도 회원 기록에 안 섞인다. 켜는 걸 잊을까 걱정되면 <code>100</code>(자동으로 확인필요 취급).</span></li>
+            </ol>
+            <p>앱에는 둘 다 번호 없이 <b>'팀원 1·2'</b>로 가고(클립마다 새로 셈), 사용자가 클립에서 직접 연결합니다. 임시 팀원 번호에 ? 확인필요를 겹칠 필요는 없습니다.</p>
+          </div>
+        ) : null}
+      </span>
     </div>
   );
 
