@@ -15,6 +15,10 @@ from . import xfp_lab_api, xfp_validation
 from .db import get_db
 from .models import User
 from .xfp_lab_engine import catalog
+from .xfp_lab_engine.catalog import (
+    DF2_TEAMMATE_CREDIT_DEFAULTS, DF2_TEAMMATE_CREDIT_LIMITS, DF2_TEAMMATE_CREDIT_SETTING,
+    normalize_df2_teammate_credit,
+)
 from .xfp_lab_engine.replay import compare_drafts
 from .xfp_lab_mcp_auth import require_lab_mcp_user
 from .xfp_lab_mcp_versions import save_preview, store_preview
@@ -45,11 +49,24 @@ class ContextInput(ToolInput):
     includeCatalog: bool = False
 
 
+def _teammate_credit_field(key):
+    lower, upper = DF2_TEAMMATE_CREDIT_LIMITS[key]
+    return Field(default=DF2_TEAMMATE_CREDIT_DEFAULTS[key], ge=lower, le=upper, strict=True)
+
+
+class TeammateCreditInput(ToolInput):
+    radiusMeters: float = _teammate_credit_field("radiusMeters")
+    maxFactor: float = _teammate_credit_field("maxFactor")
+    minFactor: float = _teammate_credit_field("minFactor")
+    maxTeammates: int = _teammate_credit_field("maxTeammates")
+
+
 class DraftPatch(ToolInput):
     actionMeans: dict[str, Any] = Field(default_factory=dict)
     axisWeights: dict[str, Any] = Field(default_factory=dict)
     axisConditions: dict[str, Any] = Field(default_factory=dict)
     gkLongDistributionMinMeters: float | None = Field(default=None, ge=1, le=105, strict=True)
+    df2TeammateCredit: TeammateCreditInput | None = None
     roleWeights: dict[str, Any] = Field(default_factory=dict)
     roleDefinitions: dict[str, Any] = Field(default_factory=dict)
     eventDefinitions: dict[str, Any] = Field(default_factory=dict)
@@ -100,6 +117,8 @@ TOOLS = [
           "좌표·거리·PC·EPV·xG는 [최소, 최대]이고 한쪽은 null로 둘 수 있습니다. "
           "useDefaultGate=false는 해당 항목의 기본 조건을 해제하며, excludeGoalsConceded=true는 실점 기록을 제외합니다. "
           "gkLongDistributionMinMeters는 긴 배급의 최소 거리이며 null이면 기본값으로 돌립니다. "
+          "df2TeammateCredit는 같은 수비 이벤트에서 확인된 동료의 거리별 기여를 실험하며 기본 반경은 10m입니다. "
+          "verifiedCoverageEvidence=true가 필요하며 바꿀 필드만 보내고, null을 보내 기존 방식으로 돌릴 수 있습니다. "
           "resetOverrides에는 기본값으로 돌릴 설정 그룹별 ID 배열을 보냅니다. "
           "midfieldOutcomeEvidence는 미드필더 소유·탈압박·볼 탈취에 이벤트 결과 근거를 사용합니다. "
           "verifiedCoverageEvidence는 위치·수신·실제 수비 개입이 확인된 축 근거를 추가합니다. "
@@ -123,8 +142,10 @@ def _apply_patch(base, changes, resets):
     for group, ids in resets.items():
         merged[group] = {key: value for key, value in merged.get(group, {}).items() if key not in ids}
     for group, value in changes.items():
-        if group == GK_DISTANCE_SETTING and value is None:
+        if group in {GK_DISTANCE_SETTING, DF2_TEAMMATE_CREDIT_SETTING} and value is None:
             merged.pop(group, None)
+        elif group == DF2_TEAMMATE_CREDIT_SETTING:
+            merged[group] = normalize_df2_teammate_credit((merged.get(group) or {}) | value)
         elif group == GK_DISTANCE_SETTING or group in BOOLEAN_SETTINGS:
             merged[group] = value
         else:
@@ -140,7 +161,9 @@ def _setting_diff(before, after):
             if bool(left) != bool(right):
                 diff[group] = {"before": bool(left), "after": bool(right)}
             continue
-        if group == GK_DISTANCE_SETTING:
+        if group == DF2_TEAMMATE_CREDIT_SETTING:
+            left, right = normalize_df2_teammate_credit(left), normalize_df2_teammate_credit(right)
+        if group in {GK_DISTANCE_SETTING, DF2_TEAMMATE_CREDIT_SETTING}:
             if left != right:
                 diff[group] = {"before": left, "after": right}
             continue
@@ -239,7 +262,8 @@ def _preview(body, db, user, fetcher, context_fetcher):
                                   _compact_distribution),
         "axes": _distributions(original, candidate, "axes", set(body.axisIds) | diff.get("axisWeights", {}).keys()
                                | diff.get("axisConditions", {}).keys()
-                               | ({"GK4", "GK5"} if GK_DISTANCE_SETTING in diff else set()),
+                               | ({"GK4", "GK5"} if GK_DISTANCE_SETTING in diff else set())
+                               | ({"DF2"} if DF2_TEAMMATE_CREDIT_SETTING in diff else set()),
                                _axis_summary),
         "rolesByPosition": {"before": original["roleSummary"], "after": candidate["roleSummary"]},
         "binEdges": candidate["distributions"]["binEdges"],

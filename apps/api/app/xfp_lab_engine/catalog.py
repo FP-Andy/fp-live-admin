@@ -21,6 +21,11 @@ from .verified_coverage import (AXIS_REASONS as COVERAGE_AXIS_REASONS, LABELS as
 
 ROLE_CATALOG_VERSION = "fineplay-role-weights-lineup-v1"
 GK_DISTRIBUTION_DISTANCE = {"minMeters": 1, "maxMeters": 105}
+DF2_TEAMMATE_CREDIT_SETTING = "df2TeammateCredit"
+DF2_TEAMMATE_CREDIT_DEFAULTS = {"radiusMeters": 10.0, "maxFactor": 0.9, "minFactor": 0.3, "maxTeammates": 2}
+DF2_TEAMMATE_CREDIT_LIMITS = {
+    "radiusMeters": (1, 30), "maxFactor": (0, 1), "minFactor": (0, 1), "maxTeammates": (1, 2),
+}
 MODEL_DEFINITIONS = (
     {"id": "PC", "name": "Pitch Control", "description": "우리 팀의 볼 통제 여건을 전후 배치로 비교합니다."},
     {"id": "EPV", "name": "EPV", "description": "전진과 공격 전환이 더한 가치, 수비가 줄인 상대 위협을 계산합니다."},
@@ -147,6 +152,10 @@ def catalog():
             "axisConditionRanges": deepcopy(RANGES),
             "axisConditionOptions": CONDITION_OPTIONS.copy(),
             "gkLongDistribution": {"defaultMeters": distance, **GK_DISTRIBUTION_DISTANCE},
+            DF2_TEAMMATE_CREDIT_SETTING: {
+                "defaults": DF2_TEAMMATE_CREDIT_DEFAULTS.copy(),
+                "ranges": {key: {"min": low, "max": high} for key, (low, high) in DF2_TEAMMATE_CREDIT_LIMITS.items()},
+            },
             "axisCoverageRules": deepcopy(AXIS_RELATED_RULES),
             "valueModels": deepcopy(list(MODEL_DEFINITIONS)),
             "actionDistribution": {"sigma": ACTION_SIGMA, "halfWidth": ACTION_HALF_WIDTH},
@@ -166,6 +175,24 @@ def _mapping(value, label):
     if not isinstance(value, dict):
         raise ValueError(f"{label}: expected an object")
     return value
+
+
+def normalize_df2_teammate_credit(value):
+    if value is None:
+        return None
+    settings = _mapping(value, DF2_TEAMMATE_CREDIT_SETTING)
+    if set(settings) - DF2_TEAMMATE_CREDIT_DEFAULTS.keys():
+        raise ValueError("협력 수비 동료 반영에 알 수 없는 설정이 있습니다.")
+    effective = DF2_TEAMMATE_CREDIT_DEFAULTS | settings
+    for key, (lower, upper) in DF2_TEAMMATE_CREDIT_LIMITS.items():
+        setting = effective[key]
+        if not _number(setting) or not lower <= setting <= upper:
+            raise ValueError(f"{key}: {lower}~{upper} 범위의 수를 입력해 주세요.")
+    if type(effective["maxTeammates"]) is not int:
+        raise ValueError("maxTeammates: 정수를 입력해 주세요.")
+    if effective["minFactor"] > effective["maxFactor"]:
+        raise ValueError("minFactor는 maxFactor보다 클 수 없습니다.")
+    return effective
 
 
 def event_type_key(value):
@@ -292,7 +319,7 @@ def definitions_for_draft(changes):
     draft = _mapping(changes, "draft")
     toggles = ("axisCoveragePilot", "midfieldOutcomeEvidence", "verifiedCoverageEvidence")
     if set(draft) - {"actionMeans", "axisWeights", "axisConditions", "roleWeights", "roleDefinitions",
-                     "eventDefinitions", "gkLongDistributionMinMeters", *toggles}:
+                     "eventDefinitions", "gkLongDistributionMinMeters", DF2_TEAMMATE_CREDIT_SETTING, *toggles}:
         raise ValueError("Unknown draft setting")
     for toggle in toggles:
         if type(draft.get(toggle, False)) is not bool:
@@ -301,6 +328,9 @@ def definitions_for_draft(changes):
     if (not _number(long_distance)
             or not GK_DISTRIBUTION_DISTANCE["minMeters"] <= long_distance <= GK_DISTRIBUTION_DISTANCE["maxMeters"]):
         raise ValueError("골키퍼 롱패스 기준 거리는 1~105m여야 합니다.")
+    teammate_credit = normalize_df2_teammate_credit(draft.get(DF2_TEAMMATE_CREDIT_SETTING))
+    if teammate_credit is not None and not draft.get("verifiedCoverageEvidence"):
+        raise ValueError("협력 수비 동료 반영에는 verifiedCoverageEvidence 설정이 필요합니다.")
 
     means = _mapping(draft.get("actionMeans", {}), "actionMeans")
     for code, value in means.items():
@@ -354,5 +384,5 @@ def definitions_for_draft(changes):
             edited["name"] = _draft_text(fields, "name", key, 120, required=True)
             edited["description"] = _draft_text(fields, "description", key, 1200)
         edited_roles.append(edited)
-    return action_config, {**axes, "axes": list(by_axis.values()),
-                           "gkLongDistributionMinMeters": long_distance}, edited_roles
+    return action_config, {**axes, "axes": list(by_axis.values()), "gkLongDistributionMinMeters": long_distance,
+                           DF2_TEAMMATE_CREDIT_SETTING: teammate_credit}, edited_roles

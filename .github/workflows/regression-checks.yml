@@ -57,7 +57,8 @@ jobs:
           PYTHONPATH=apps/api:apps/api/tests python -m unittest \
             test_xfp_validation test_xfp_lab_source test_xfp_lab_api test_xfp_lab_engine \
             test_xfp_lab_mcp_auth test_xfp_lab_mcp_versions test_xfp_lab_mcp test_xfp_lab_midfield_outcomes \
-            test_xfp_lab_attacking_observations test_xfp_lab_coverage_observations test_xfp_lab_axis_conditions -v
+            test_xfp_lab_attacking_observations test_xfp_lab_coverage_observations test_xfp_lab_axis_conditions \
+            test_xfp_lab_df2_distance_credit test_xfp_lab_df2_source -v
 
   web:
     runs-on: ubuntu-latest

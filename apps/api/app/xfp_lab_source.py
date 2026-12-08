@@ -390,6 +390,26 @@ def _verified_team_positions(tagged_pairs, frame_index, team):
             and all(not alternative or alternative.get(jersey) == row for alternative in numbered[1:])}
 
 
+def _df2_teammate_distances(tagged_pairs, team, actor_jersey, roster):
+    before = _verified_team_positions(tagged_pairs, 0, team)
+    if actor_jersey not in before:
+        return []
+    observed_jerseys = set().union(*(_numbered_team_positions(pair[0], team) for pair in tagged_pairs))
+    aliases = Counter(roster[jersey]["actor_id"] for jersey in observed_jerseys if jersey in roster)
+    actor_id = roster[actor_jersey]["actor_id"]
+    if aliases[actor_id] != 1:
+        return []
+    distances = []
+    for jersey, point in before.items():
+        teammate = roster.get(jersey)
+        if not teammate or teammate["position"] != "DF":
+            continue
+        teammate_id = teammate["actor_id"]
+        if teammate_id != actor_id and aliases[teammate_id] == 1:
+            distances.append({"actor_id": teammate_id, "distance_m": dist(before[actor_jersey], point)})
+    return sorted(distances, key=lambda row: (row["distance_m"], row["actor_id"]))
+
+
 def _tags(row):
     raw = row.get("tags")
     return [tag.strip() for tag in raw.split(",") if tag.strip()] if isinstance(raw, str) else []
@@ -463,7 +483,7 @@ def _block_evidence(event, original, current, diagnostics):
 def _event_links(collected, rows):
     sources = {clip.id: validation._flat_scene_rows(clip.fpa_scenes)
                for clips in collected.clips_by_job.values() for clip in clips}
-    result, frame_rows = {}, defaultdict(set)
+    result, frame_rows, before_rows = {}, defaultdict(set), defaultdict(set)
     for row in rows:
         dual = _mapping(row.get("dual"))
         seq = row.get("seq")
@@ -479,8 +499,13 @@ def _event_links(collected, rows):
                                                           _side(row.get("teamSide")))
         if all(frames):
             frame_rows[(row["clipId"], frames)].add((scene_index, row_index))
-        result[row["rowKey"]] = (details, scene, geometry, frames, frame_source, tagged_pairs)
-    return result, {key: len(rows) for key, rows in frame_rows.items()}
+        before_key = (row["clipId"], frames[0])
+        if frames[0]:
+            before_rows[before_key].add((scene_index, row_index))
+        result[row["rowKey"]] = ((details, scene, geometry, frames, frame_source, tagged_pairs), before_key)
+    return ({key: (*reference, len(before_rows.get(before_key, ())) == 1)
+             for key, (reference, before_key) in result.items()},
+            {key: len(rows) for key, rows in frame_rows.items()})
 
 
 def _positional_pc(frames, points, team):
@@ -505,7 +530,7 @@ def _observed_model_fields(event, row, actor, reference, frame_uses, roster, dia
     if reference is None:
         diagnostics["missing_bound_original_scene"] += 1
         return
-    author_row, _, geometry, frames, frame_source, tagged_pairs = reference
+    author_row, _, geometry, frames, frame_source, tagged_pairs, before_frame_unique = reference
     if str(author_row.get("Sport") or "FOOTBALL").upper() != "FOOTBALL":
         return
     event["observation"] = {key: value for key, value in geometry.items()
@@ -590,10 +615,11 @@ def _observed_model_fields(event, row, actor, reference, frame_uses, roster, dia
 
     minimum = min(n for per_side in counted.values() for n in per_side.values())
     aligned = frame_source in {"event_dual_state", "event_alignment_marker"}
+    shared_frames = all(frames) and (frames[0] == frames[1] or frame_uses[(row["clipId"], frames)] != 1)
     points = (start, end) if kind in MOVEMENTS else (stop, stop) if kind in STOP_CONTROL else (None, None)
     pc_state = "missing_frames" if not all(frames) else "unverified_event_alignment"
     diagnostics["pc_frame_source_" + frame_source] += 1
-    if all(frames) and (frames[0] == frames[1] or frame_uses[(row["clipId"], frames)] != 1):
+    if shared_frames:
         pc_state = "shared_frames"
     elif all(frames) and minimum < 3:
         pc_state = "insufficient_tags"
@@ -619,10 +645,12 @@ def _observed_model_fields(event, row, actor, reference, frame_uses, roster, dia
     elif pc_state == "unverified_event_alignment" and frame_source in {"invalid_event_dual_state", "conflicting_dual_frames"}:
         event["pc_evidence_issue"] = frame_source
     diagnostics["pc_" + pc_state] += 1
-    _candidate_axis_evidence(event, row, actor, author_row, geometry, explicit_stop, tagged_pairs, roster, diagnostics)
+    _candidate_axis_evidence(event, row, actor, author_row, geometry, explicit_stop, tagged_pairs, roster, diagnostics,
+                             df2_before_frame_verified=aligned and all(frames) and not shared_frames and before_frame_unique)
 
 
-def _candidate_axis_evidence(event, row, actor, original, geometry, explicit_stop, tagged_pairs, roster, diagnostics):
+def _candidate_axis_evidence(event, row, actor, original, geometry, explicit_stop, tagged_pairs, roster, diagnostics,
+                             *, df2_before_frame_verified):
     """Keep new attribution out of the original Lab calculation and published data."""
     kind, team = event["event_type"], event["team"]
     jersey = row.get("jersey")
@@ -642,6 +670,11 @@ def _candidate_axis_evidence(event, row, actor, original, geometry, explicit_sto
     context = location_context(event, actor.get("position"))
     direction = geometry["attack_direction"]
     actor_bound = team in SIDES and jersey in roster and roster[jersey]["actor_id"] == event["actor_id"]
+    if kind in INTERVENTIONS and actor_bound and df2_before_frame_verified:
+        distances = _df2_teammate_distances(tagged_pairs, team, jersey, roster)
+        if distances:
+            event["candidate_df2_teammate_distances"] = distances
+            diagnostics["candidate_axis_df2_proximity_attributions"] += len(distances)
     tags = {tag.casefold() for tag in event["provenance"]["tags"]}
     if (kind in {"Tackle", "Cutout"} and actor_bound and event.get("outcome") == "success" and (explicit_stop or end or start)
             and (tags & {"contact duel", "physical contact", "shoulder challenge"}

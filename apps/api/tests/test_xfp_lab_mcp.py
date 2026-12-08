@@ -16,6 +16,7 @@ from app.auth import COOKIE_NAME
 from app.auth_security import fingerprint
 from app.models import AdminAccount, AuditLog, AuthSession, User, XfpLabMcpPreview, XfpLabVersion
 from app.xfp_lab_engine import compare
+from app.xfp_lab_engine.catalog import definitions_for_draft
 from test_xfp_lab_engine import event, profile
 
 
@@ -168,6 +169,50 @@ class XfpLabMcpTest(TestCase):
         before_after = reset["comparison"]["axes"][axis]
         self.assertEqual((before_after["before"]["observedCount"], before_after["after"]["observedCount"]), (0, 1))
         self.assertFalse(reset["publishedScoresChanged"])
+
+    def test_df2_teammate_credit_can_be_saved_partially_changed_and_reset(self):
+        setting = "df2TeammateCredit"
+        baseline = {"verifiedCoverageEvidence": True}
+        self.assertIsNone(definitions_for_draft(baseline)[1][setting])
+        base = self.client.post("/api/fpa/xfp-lab/versions", json={
+            "name": "기존 버전", "scope": "selected", "requestIds": [496], "changes": baseline,
+        }).json()
+        preview = self.tool("preview_xfp_lab_draft", {
+            "baseVersionId": base["id"], "changes": {setting: {}},
+        })
+        effective = {"radiusMeters": 10, "maxFactor": 0.9, "minFactor": 0.3, "maxTeammates": 2}
+        self.assertEqual(preview["settingsDiff"][setting], {"before": None, "after": effective})
+        self.assertIn("DF2", preview["comparison"]["axes"])
+        saved = self.tool("save_xfp_lab_draft", {"previewId": preview["previewId"], "name": "협력 수비 검증"})
+        context = self.tool("get_xfp_lab_context", {"versionId": saved["version"]["id"], "includeCatalog": True})
+        self.assertEqual(context["version"]["changes"][setting], effective)
+        self.assertEqual(definitions_for_draft(context["version"]["changes"])[1][setting], effective)
+        self.assertEqual(context["catalog"][setting]["defaults"], effective)
+        partial = self.tool("preview_xfp_lab_draft", {
+            "baseVersionId": saved["version"]["id"], "changes": {setting: {"minFactor": 0.4}},
+        })
+        self.assertEqual(partial["settingsDiff"][setting]["after"], {**effective, "minFactor": 0.4})
+        explicit_radius = self.tool("preview_xfp_lab_draft", {
+            "baseVersionId": saved["version"]["id"], "changes": {setting: {"radiusMeters": 8}},
+        })
+        self.assertEqual(explicit_radius["settingsDiff"][setting]["after"], {**effective, "radiusMeters": 8})
+        reset = self.tool("preview_xfp_lab_draft", {
+            "baseVersionId": saved["version"]["id"], "changes": {setting: None},
+        })
+        self.assertEqual(reset["settingsDiff"][setting], {"before": effective, "after": None})
+        self.assertIn("DF2", reset["comparison"]["axes"])
+        self.assertFalse(reset["publishedScoresChanged"])
+        self.assertEqual(self.tool("get_xfp_lab_context", {"versionId": base["id"]})["version"]["changes"], baseline)
+
+    def test_df2_teammate_credit_rejects_invalid_values_before_match_reads(self):
+        invalid = ({"radiusMeters": 31}, {"minFactor": 0.8, "maxFactor": 0.5}, {"maxTeammates": 1.5}, {"unknown": 1})
+        for setting in invalid:
+            with self.subTest(setting=setting):
+                self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {
+                    "verifiedCoverageEvidence": True, "df2TeammateCredit": setting,
+                }}, expect_error=True)
+        self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {"df2TeammateCredit": {}}}, expect_error=True)
+        self.load.assert_not_called()
 
     def test_protocol_discovery_and_reset_are_independent_of_match_io(self):
         list_tools = self.client.post("/api/mcp/xfp-lab", headers=self.token, json={

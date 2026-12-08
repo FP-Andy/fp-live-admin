@@ -52,4 +52,6 @@ MF2·MF3·MF5의 이벤트 결과 근거를 실험할 때는 `changes: {"midfiel
 
 장면 조건의 `useDefaultGate: false`는 해당 항목의 기본 축 조건을 해제하고 `excludeGoalsConceded: true`는 명시적인 실점 기록을 제외한다. `changes.gkLongDistributionMinMeters`는 긴 배급의 최소 거리이며, `null`을 보내면 저장본에서 거리 재정의를 제거한다.
 
+DF2 협력 수비에서는 수비 개입자의 같은 이벤트에서 확인된 동료의 위치를 `changes.df2TeammateCredit`로 실험한다. `verifiedCoverageEvidence`가 켜진 개선본에서 `{"df2TeammateCredit":{}}`으로 처음 활성화하면 반경 `10m`, 최대·최소 반영 비율 `0.9`, `0.3`, 최대 동료 수 `2`를 사용한다. `{"df2TeammateCredit":{"radiusMeters":8}}`처럼 반경을 지정할 수 있다. 허용 범위는 반경 `1~30m`, 비율 `0~1`, 동료 수 `1~2명`이며 `minFactor`는 `maxFactor` 이하여야 한다. 저장본에서 일부 필드만 바꾸면 다른 값은 유지되고, `null`을 보내면 동료 거리 반영에 대한 재정의를 제거한다. 설정을 바꾼 프리뷰에는 DF2 결과가 포함된다.
+
 브리지는 `node --test scripts/xfp-lab-mcp.test.mjs`로 테스트할 수 있다.
