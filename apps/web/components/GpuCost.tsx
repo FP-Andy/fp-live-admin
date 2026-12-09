@@ -70,38 +70,28 @@ export function GpuCostPanel({ cost, gpuState }: { cost?: GpuCost | null; gpuSta
   const hourlyText = `시간당 $${cost.usd_per_hour} (${formatKrw(cost.usd_per_hour, rate)})`;
   const state = (gpuState || '').toLowerCase();
 
-  let now: ReactNode;
+  // 12-09 승준 "정보가 과하다" — 한 줄만. 자세한 값(켜진 시간·시간당·환율)은 마우스를 올리면.
+  let now: ReactNode = null;
+  let nowText = '';
   if (running) {
     const hours = running.hours + extra;
     const usd = hours * cost.usd_per_hour;
-    now = (
-      <>
-        <strong style={{ color: 'var(--warning)' }}>지금 켜진 지 {formatDuration(hours)} · {formatUsd(usd)} ({formatKrw(usd, rate)})</strong>
-        <span className="muted"> · {hourlyText}</span>
-      </>
-    );
-  } else if (state === 'running' || state === 'pending') {
-    now = <span>{state === 'pending' ? '켜는 중' : '켜져 있음'} — {hourlyText}</span>;
-  } else if (state === 'stopping' || state === 'shutting-down') {
-    now = <span>끄는 중 — 이제 비용 안 나감</span>;
-  } else {
-    now = <span style={{ color: 'var(--success)' }}>꺼져 있음 — 비용 안 나감</span>;
+    nowText = `지금 켜진 지 ${formatDuration(hours)} (${formatKrw(usd, rate)})`;
+    now = <strong style={{ color: 'var(--warning)' }}> · {nowText}</strong>;
+  } else if (state === 'pending') {
+    now = <span className="muted"> · 켜는 중</span>;
   }
+  const detail = [
+    `이번 달 켜진 시간 ${monthHours.toFixed(1)}시간`,
+    nowText,
+    `시간당 $${cost.usd_per_hour} (${formatKrw(cost.usd_per_hour, rate)})`,
+    `환율 ${rate.toLocaleString('ko-KR')}원 기준 추정 · 실제 청구와 조금 다를 수 있음 · 디스크 보관비 별도`,
+  ].filter(Boolean).join('\n');
 
   return (
-    <div
-      className="grid"
-      style={{ gap: 4, padding: '10px 12px', borderRadius: 10, border: '1px solid var(--border-emphasis)', background: 'var(--accent-soft)' }}
-      data-testid="gpu-cost"
-    >
-      <div style={{ fontSize: 16 }}>
-        <strong>{monthLabel(cost.month)} GPU 비용 {formatUsd(monthUsd)} ({formatKrw(monthUsd, rate)})</strong>
-        <span className="muted"> · 켜진 시간 {monthHours.toFixed(1)}시간</span>
-      </div>
-      <div>{now}</div>
-      <div className="muted" style={{ fontSize: 12 }}>
-        환율 {rate.toLocaleString('ko-KR')}원 기준 · 온디맨드 단가 추정, 실제 청구와 조금 다를 수 있음 · 디스크 보관비는 따로
-      </div>
+    <div data-testid="gpu-cost" title={detail} style={{ fontSize: 15 }}>
+      <strong>{monthLabel(cost.month)} GPU 비용 {formatUsd(monthUsd)} · {formatKrw(monthUsd, rate)}</strong>
+      {now}
     </div>
   );
 }

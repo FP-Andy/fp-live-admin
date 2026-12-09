@@ -643,33 +643,22 @@ export default function SystemPage() {
         ) : (
           <>
             <GpuCostPanel cost={systemInfo?.gpu_cost} gpuState={systemInfo?.highlight_worker?.state} />
-            <div className="muted">
-              provider: {systemInfo?.highlight_worker?.provider || 'aws'} · instance: {systemInfo?.highlight_worker?.instance_name || '-'} · public IP:{' '}
-              {systemInfo?.highlight_worker?.public_ip || '-'} · private IP: {systemInfo?.highlight_worker?.private_ip || '-'}
-            </div>
-            <div className="muted">
-              대기/처리 중 FHL 작업: {systemInfo?.highlight_worker?.active_jobs || 0}개. 작업이 있으면 stop 요청은 기본 차단됩니다.
-            </div>
-            {systemInfo?.highlight_worker?.detail ? <div className="muted">detail: {systemInfo.highlight_worker.detail}</div> : null}
             {systemInfo?.gpu_auto_stop ? (() => {
               const autoStop = systemInfo.gpu_auto_stop;
               return (
                 <div className="grid" style={{ gap: 6 }}>
-                  <div>
-                    <strong>자동 켜고 끄기</strong>{' '}
+                  <div
+                    title={autoStop.enabled ? `${autoStop.idle_minutes}분 동안 GPU 작업이 없으면 예고 후 ${autoStop.grace_minutes ?? 0}분 뒤 끕니다${autoStop.auto_start ? ' · GPU 작업이 들어오면 켭니다' : ''}` : undefined}
+                  >
+                    <strong>자동 끄기</strong>{' '}
                     {autoStop.enabled && autoStop.hold_until
-                      ? `지금은 잠시 꺼 둠 · ${formatKstShort(autoStop.hold_until)}까지 끄지 않습니다`
+                      ? `잠시 꺼 둠 · ${formatKstShort(autoStop.hold_until)}까지`
                       : autoStop.enabled
-                      ? `켜짐 · ${autoStop.idle_minutes}분 동안 GPU 작업이 없으면 예고 후 ${autoStop.grace_minutes ?? 0}분 뒤 끕니다${autoStop.auto_start ? ' · GPU 작업이 들어오면 켭니다' : ''}`
-                      : '꺼짐 (서버 설정 GPU_AUTO_STOP_ENABLED)'}
+                      ? `켜짐${autoStop.idle_for_minutes != null ? ` · 작업 없이 ${Math.floor(autoStop.idle_for_minutes)}분째` : ''}`
+                      : '꺼짐'}
                   </div>
                   {autoStop.enabled ? (
                     <>
-                      <div className="muted">
-                        상태: {GPU_AUTO_STOP_DECISIONS[autoStop.last_decision || ''] || autoStop.last_decision || '-'}
-                        {autoStop.idle_for_minutes != null ? ` · 작업 없이 ${Math.floor(autoStop.idle_for_minutes)}분` : ''}
-                        {' '}· 마지막 확인 {formatKst(autoStop.last_checked_at)} · 다음 확인 {formatKst(autoStop.next_check_at)}
-                      </div>
                       {autoStop.busy_reasons ? <div className="muted">사용 중: {autoStop.busy_reasons}</div> : null}
                       {autoStop.start_pending_reason ? <div className="muted">꺼지면 다시 켭니다 — 이유: {autoStop.start_pending_reason}</div> : null}
                       {autoStop.warned_at ? (
@@ -680,9 +669,6 @@ export default function SystemPage() {
                           </button>
                         </div>
                       ) : null}
-                      <div className="muted">
-                        마지막 사용 {formatKst(autoStop.last_activity_at)} · 마지막 자동 종료 {formatKst(autoStop.last_stop_requested_at)} · 마지막 켜기 {formatKst(autoStop.last_start_requested_at)}
-                      </div>
                       {autoStop.last_error ? <div className="muted">확인 필요: {autoStop.last_error}</div> : null}
                       {autoStop.hold_until ? (
                         <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
@@ -692,8 +678,9 @@ export default function SystemPage() {
                           </button>
                         </div>
                       ) : (
-                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-                          <span>자동 종료 잠시 끄기</span>
+                        <details>
+                        <summary className="muted" style={{ cursor: 'pointer' }}>자동 종료 잠시 끄기</summary>
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 6 }}>
                           <input
                             type="text"
                             value={holdReason}
@@ -719,6 +706,7 @@ export default function SystemPage() {
                             이 시각까지
                           </button>
                         </div>
+                        </details>
                       )}
                       {gpuNotice ? (
                         <div role={gpuNotice.kind === 'error' ? 'alert' : 'status'} style={{ color: gpuNotice.kind === 'error' ? 'var(--danger, #e5484d)' : undefined }} className={gpuNotice.kind === 'ok' ? 'muted' : undefined}>
@@ -750,6 +738,29 @@ export default function SystemPage() {
                 {submittingAction === 'highlight-stop' ? 'Working...' : 'Stop FHL GPU Worker'}
               </button>
             </div>
+            {/* 12-09 승준 "정보가 과하다" — 운영 세부는 접어 둔다(필요할 때만 펼쳐 봄). */}
+            <details className="muted" style={{ fontSize: 13 }}>
+              <summary style={{ cursor: 'pointer' }}>자세히</summary>
+              <div className="grid" style={{ gap: 4, marginTop: 6 }}>
+                <div>
+                  provider: {systemInfo?.highlight_worker?.provider || 'aws'} · instance: {systemInfo?.highlight_worker?.instance_name || '-'} · public IP:{' '}
+                  {systemInfo?.highlight_worker?.public_ip || '-'} · private IP: {systemInfo?.highlight_worker?.private_ip || '-'}
+                </div>
+                <div>대기/처리 중 FHL 작업: {systemInfo?.highlight_worker?.active_jobs || 0}개. 작업이 있으면 stop 요청은 기본 차단됩니다.</div>
+                {systemInfo?.highlight_worker?.detail ? <div>detail: {systemInfo.highlight_worker.detail}</div> : null}
+                {systemInfo?.gpu_auto_stop?.enabled ? (
+                  <>
+                    <div>
+                      자동 끄기 상태: {GPU_AUTO_STOP_DECISIONS[systemInfo.gpu_auto_stop.last_decision || ''] || systemInfo.gpu_auto_stop.last_decision || '-'}
+                      {' '}· 마지막 확인 {formatKst(systemInfo.gpu_auto_stop.last_checked_at)} · 다음 확인 {formatKst(systemInfo.gpu_auto_stop.next_check_at)}
+                    </div>
+                    <div>
+                      마지막 사용 {formatKst(systemInfo.gpu_auto_stop.last_activity_at)} · 마지막 자동 종료 {formatKst(systemInfo.gpu_auto_stop.last_stop_requested_at)} · 마지막 켜기 {formatKst(systemInfo.gpu_auto_stop.last_start_requested_at)}
+                    </div>
+                  </>
+                ) : null}
+              </div>
+            </details>
           </>
         )}
       </section>
