@@ -247,6 +247,25 @@ class AutoOnOffRecordsCostTests(Base):
         self.assertEqual(spans[0][:2], (self.at(0), self.at(stop_minute)))
         self.assertEqual(spans[0][3], "stop_request")
 
+    def test_slack_notices_carry_cost(self):
+        # 12-09 승준 "GPU 알림에 금액도" — 예고: 이번 켜짐 지금까지 + 이번 달 누적 / 꺼짐: 켜져 있던 시간·금액 + 누적 / 켜기: 시간당
+        self.every(0, 40)
+        warn = next(n for n in self.notices if "뒤 끕니다" in n)
+        stopped = next(n for n in self.notices if "GPU를 껐습니다" in n)
+        self.assertRegex(warn, r"이번에 켜진 지 \d+분 · 약 [\d,]+원\(\$\d+\.\d\d\) · \d+월 누적 ")
+        self.assertRegex(stopped, r"이번에 켜져 있던 시간 \d+분 · 약 [\d,]+원\(\$\d+\.\d\d\) · \d+월 누적 ")
+        self.fake.state = "stopped"
+        self.screen(50)
+        self.tick(51)
+        started = next(n for n in self.notices if "GPU를 켰습니다" in n)
+        self.assertIn("시간당 약 726원($0.53)", started)
+
+    def test_krw_text(self):
+        self.assertEqual(gpu_cost.krw_text(0.63, 1380), "약 869원")
+        self.assertEqual(gpu_cost.krw_text(31.09, 1380), "약 4.3만 원")
+        self.assertEqual(gpu_cost.krw_text(1.2, 1380), "약 1,660원")
+        self.assertEqual(gpu_cost.krw_text(7.25, 1380), "약 1만 원")
+
     def test_auto_start_opens_span_at_request(self):
         self.fake.state = "stopped"
         self.tick(0)

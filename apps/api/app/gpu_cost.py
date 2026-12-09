@@ -252,3 +252,55 @@ def summary_or_none(db: Session, now: datetime) -> dict[str, Any] | None:
         db.rollback()
         logger.warning("GPU cost: summary failed: %s", exc)
         return None
+
+
+# ── 알림 문구용 금액 (12-09 승준 "GPU 알림에 금액도") ──────────────────────────────
+def krw_text(usd: float, rate: float) -> str:
+    krw = usd * rate
+    if krw >= 10_000:
+        return f"약 {krw / 10_000:.1f}".rstrip("0").rstrip(".") + "만 원"
+    if krw >= 1_000:
+        return f"약 {int(round(krw / 10) * 10):,}원"
+    return f"약 {int(round(krw)):,}원"
+
+
+def money_text(usd: float, rate: float) -> str:
+    return f"{krw_text(usd, rate)}(${usd:.2f})"
+
+
+def _duration_text(hours: float) -> str:
+    minutes = int(hours * 60)
+    if minutes < 1:
+        return "1분 미만"
+    h, m = divmod(minutes, 60)
+    if not h:
+        return f"{m}분"
+    return f"{h}시간 {m}분" if m else f"{h}시간"
+
+
+def notice_cost_text(db: Session, now: datetime, kind: str) -> str:
+    """알림 끝에 붙일 금액 한 줄 — 실패하면 빈 문자열(알림은 그대로 나간다).
+
+    start: 시간당 값 / warn: 이번 켜짐 지금까지 + 이번 달 누적 / stopped: 방금 끝난 켜짐 + 이번 달 누적."""
+    try:
+        settings = CostSettings.from_env()
+        rate = settings.krw_per_usd
+        info = summary(db, now, settings)
+        month = f"{int(info['month'][5:7])}월 누적 {money_text(info['month_usd'], rate)}"
+        if kind == "start":
+            return f"켜 두면 시간당 {money_text(settings.usd_per_hour, rate)}."
+        if kind == "warn":
+            run = info.get("running")
+            if run:
+                return f"이번에 켜진 지 {_duration_text(run['hours'])} · {money_text(run['usd'], rate)} · {month}."
+            return f"{month}."
+        if kind == "stopped":
+            last = (db.query(GpuUsageSpan).filter(GpuUsageSpan.ended_at.isnot(None))
+                    .order_by(GpuUsageSpan.ended_at.desc()).first())
+            if last is not None and now - last.ended_at <= timedelta(minutes=5):
+                hours = max(0.0, (last.ended_at - last.started_at).total_seconds() / 3600)
+                return f"이번에 켜져 있던 시간 {_duration_text(hours)} · {money_text(hours * settings.usd_per_hour, rate)} · {month}."
+            return f"{month}."
+    except Exception as exc:  # 금액 계산 실패가 켜고 끄기 알림을 막으면 안 된다
+        logger.warning("GPU cost notice text failed: %s", exc)
+    return ""

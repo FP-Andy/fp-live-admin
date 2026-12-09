@@ -680,6 +680,9 @@ def run_tick(
         if state.warned_at is None:
             state.warned_at = now
             text = f"GPU를 {settings.idle_minutes}분 동안 쓰지 않아 {settings.grace_minutes}분 뒤 끕니다."
+            cost = gpu_cost.notice_cost_text(db, now, "warn")  # 12-09 승준: 알림에 금액도
+            if cost:
+                text = f"{text} {cost}"
             targets = _safe_direct(direct, "warn", db, state, now, text + " 계속 쓰려면 [계속 사용]을 누르세요.")
             state.dm_targets = json.dumps(targets) if targets else None
             outcome = finish(TickResult("warned", warned=True, state=gpu_state, idle_minutes=idle_min,
@@ -720,6 +723,9 @@ def run_tick(
         created_at=now,
     ))
     stopped_text = "GPU를 껐습니다. 코트사이드 화면을 열거나 작업을 넣으면 다시 켜집니다."
+    stopped_cost = gpu_cost.notice_cost_text(db, now, "stopped")
+    if stopped_cost:
+        stopped_text = f"{stopped_text} {stopped_cost}"
     _safe_direct(direct, "stopped", db, state, now, stopped_text)
     state.dm_targets = None
     outcome = finish(TickResult("stopped", stopped=True, state=gpu_state, idle_minutes=idle_min, work=work.summary()))
@@ -786,7 +792,8 @@ def _tick_not_running(db, state, now, settings, control, notify, courtside, gpu_
         created_at=now,
     ))
     outcome = finish(TickResult("started", started=True, state=gpu_state, reason=reason))
-    _safe_notify(notify, f"GPU를 켰습니다 — 이유: {reason} ({_kst(now)})")
+    start_cost = gpu_cost.notice_cost_text(db, now, "start")
+    _safe_notify(notify, f"GPU를 켰습니다 — 이유: {reason}{' · ' + start_cost if start_cost else ''} ({_kst(now)})")
     return outcome
 
 
