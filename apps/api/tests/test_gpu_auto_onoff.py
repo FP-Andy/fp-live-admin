@@ -431,6 +431,24 @@ class HoldAndWorkOnlyTests(Base):
         self.assertEqual(self.tick(32).decision, "warning")      # 화면 조작으로는 예고가 풀리지 않음
         self.assertTrue(self.tick(35).stopped)
 
+    def test_courtside_list_and_report_pages_do_not_start_gpu(self):
+        # 12-09 승준: 코트사이드 목록·리포트 보기만 열어서는 켜지 않는다. 작업 화면을 열면 켠다.
+        self.fake.state = "stopped"
+        self.tick(0)
+        self.screen(1, path="/kbl-grayzone/fpc-library.html")
+        self.screen(1, path="/api/courtside/matches/m/cases/c/bridge/report-review.html", user="other")
+        self.every(2, 5)
+        self.assertEqual(self.fake.count("start"), 0)
+        self.screen(6, path="/kbl-grayzone/fpc-match.html")
+        self.assertTrue(self.tick(7).started)
+
+    def test_courtside_page_counts(self):
+        self.assertFalse(gas.courtside_page_counts("/kbl-grayzone/fpc-library.html"))
+        self.assertFalse(gas.courtside_page_counts("/x/bridge/report-review.html?id=1"))
+        for path in ("/kbl-grayzone/fpc-match.html", "/kbl-grayzone/pose-review.html", "/kbl-grayzone/fpc-intake.html",
+                     "/kbl-grayzone/workflow.html", "/kbl-grayzone/reconstruction.html", "/x", None):
+            self.assertTrue(gas.courtside_page_counts(path), path)
+
     def test_screen_activity_still_starts_gpu_when_off(self):
         self.fake.state = "stopped"
         self.tick(0)

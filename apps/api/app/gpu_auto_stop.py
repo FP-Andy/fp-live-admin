@@ -7,7 +7,8 @@ GPU 서버에 따로 설치할 것이 없고, 새 AWS 권한도 없다.
 끄기 순서: 30분 동안 "사용 중"이 아님 → 끄기 예고(슬랙 1회) → 5분 유예 동안 다시 "사용 중"이
 되거나 누가 [계속 사용]을 누르면 취소 → 그대로면 stop(슬랙 1회). 켠 직후 15분은 끄지 않는다.
 
-켜기: 꺼져 있을 때 GPU 작업이 대기 중이거나 누가 코트사이드 경기 화면을 새로 열면 start.
+켜기: 꺼져 있을 때 GPU 작업이 대기 중이거나 누가 코트사이드 **작업 화면**(경기 상세·판독·검수 등)을 새로 열면 start.
+보기만 하는 화면(경기 라이브러리 목록·리포트 보기, ``COURTSIDE_VIEW_ONLY_PAGES``)은 켜지 않는다(2026-12-09 승준).
 끄는 중(stopping, 약 6분 30초, 취소 불가)이면 꺼짐을 기다렸다가 켠다. 사람이 손으로 끈 뒤
 10분은 자동으로 켜지 않는다.
 
@@ -90,6 +91,17 @@ COURTSIDE_LOCK_GLOBS = tuple(pattern.replace("transport.json", "transport.lock")
 TRANSPORT_IDLE = ("complete", "failed", "interrupted")
 TRANSPORT_PRE_POLL = ("preparing", "submitted")
 SCREEN_SURFACES = ("console", "courtside")
+# 코트사이드에서 GPU 작업을 넣지 않는 화면 — 이 화면의 신호로는 GPU 를 켜지도, 켜 두지도 않는다(2026-12-09 승준:
+# "목록 화면에 들어가기만 해도 켜진다"). 화면 주소 마지막 파일 이름으로 가른다(직접 열기·콘솔 안·중계 경로 모두 같음).
+COURTSIDE_VIEW_ONLY_PAGES = ("fpc-library.html", "report-review.html")
+
+
+def courtside_page_counts(path: str | None) -> bool:
+    """코트사이드 화면 신호가 GPU 켜기·켜 두기에 들어가는가 — 보기만 하는 화면이면 False."""
+    name = (path or "").split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+    return name not in COURTSIDE_VIEW_ONLY_PAGES
+
+
 DEFAULT_SCREEN_PATHS = (
     "/admin/highlight",
     "/admin/fpa/tracking",
@@ -477,8 +489,10 @@ def collect_gpu_work(db: Session, now: datetime, settings: Settings,
     screen = db.query(func.max(GpuScreenActivity.last_input_at)).filter(
         GpuScreenActivity.counts.is_(True), GpuScreenActivity.last_input_at <= future).scalar()
     work.screen_at = screen
+    # 켜기 이유 — 코트사이드 작업 화면만(보기 화면은 counts=False, record_screen_activity).
     work.courtside_screen_at = db.query(func.max(GpuScreenActivity.last_input_at)).filter(
-        GpuScreenActivity.surface == "courtside", GpuScreenActivity.last_input_at <= future).scalar()
+        GpuScreenActivity.surface == "courtside", GpuScreenActivity.counts.is_(True),
+        GpuScreenActivity.last_input_at <= future).scalar()
 
     if courtside is not None:
         work.courtside = courtside()
@@ -929,8 +943,8 @@ def record_screen_activity(db: Session, now: datetime, settings: Settings, user_
     if now - at > timedelta(hours=12):
         return None
     path = (path or "")[:200] or None
-    counts = surface == "courtside" or bool(path and any(
-        path == prefix or path.startswith(prefix.rstrip("/") + "/") for prefix in settings.screen_paths))
+    counts = (surface == "courtside" and courtside_page_counts(path)) or (surface != "courtside" and bool(path and any(
+        path == prefix or path.startswith(prefix.rstrip("/") + "/") for prefix in settings.screen_paths)))
     row = db.get(GpuScreenActivity, (user_id, surface))
     if row is None:
         row = GpuScreenActivity(user_id=user_id, surface=surface, last_input_at=at, updated_at=now)
