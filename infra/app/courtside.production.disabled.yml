@@ -26,6 +26,7 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     cpus: 2
+    cpu_shares: 256  # 녹화·API·DB·웹이 먼저 돈다(2코어 서버에서 다툴 때만 적용). 렌더 계열과 같은 값
     mem_limit: 4g
     pids_limit: 256
     working_dir: /workspace
