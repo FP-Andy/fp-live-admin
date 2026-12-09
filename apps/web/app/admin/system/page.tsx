@@ -6,6 +6,7 @@ import { ConsoleSectionNav } from '../../../components/ConsoleTools';
 import { useEffect, useState } from 'react';
 import { apiFetch, apiJson, displayRole, type SessionUser } from '../../../lib/api';
 import ErrorNotice from '../../../components/ErrorNotice';
+import { GpuCostPanel, GpuHourlyHint, type GpuCost } from '../../../components/GpuCost';
 import { errorFromResponse, errorMessage } from '../../../lib/error-messages';
 
 type SystemInfo = {
@@ -29,6 +30,7 @@ type SystemInfo = {
     active_jobs?: number;
   };
   gpu_auto_stop?: GpuAutoStop;
+  gpu_cost?: GpuCost | null;
   health: {
     gateway_ok: boolean;
     running_streams: number;
@@ -640,6 +642,7 @@ export default function SystemPage() {
           </div>
         ) : (
           <>
+            <GpuCostPanel cost={systemInfo?.gpu_cost} gpuState={systemInfo?.highlight_worker?.state} />
             <div className="muted">
               provider: {systemInfo?.highlight_worker?.provider || 'aws'} · instance: {systemInfo?.highlight_worker?.instance_name || '-'} · public IP:{' '}
               {systemInfo?.highlight_worker?.public_ip || '-'} · private IP: {systemInfo?.highlight_worker?.private_ip || '-'}
@@ -738,10 +741,11 @@ export default function SystemPage() {
                 </div>
               );
             })() : null}
-            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center' }}>
               <button type="button" className="btn-primary" onClick={() => runHighlightWorkerAction('start')} disabled={Boolean(submittingAction)}>
                 {submittingAction === 'highlight-start' ? 'Working...' : 'Start FHL GPU Worker'}
               </button>
+              <GpuHourlyHint cost={systemInfo?.gpu_cost} gpuState={systemInfo?.highlight_worker?.state} />
               <button type="button" className="btn-danger" onClick={() => runHighlightWorkerAction('stop')} disabled={Boolean(submittingAction)}>
                 {submittingAction === 'highlight-stop' ? 'Working...' : 'Stop FHL GPU Worker'}
               </button>
