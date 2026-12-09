@@ -67,7 +67,8 @@ def route_app(storage):
                  scene_settings=scene_settings,
                  delete_job_files=Mock())
     for name in ['action_label', 'canonical_action_name', 'base_action_name', 'pick_primary',
-                 'annotate_action_codes', 'equal_split_offsets', 'scene_action_rows', 'scrimmage_opponent_lineup']:
+                 'annotate_action_codes', 'equal_split_offsets', 'scene_action_rows', 'scrimmage_opponent_lineup',
+                 'temp_jerseys_of', 'is_temp_jersey', 'unknown_ref_lookup']:
         scope['fineplay_' + name] = getattr(fpa, name)
     names = {'_require_manual_job', '_fineplay_work_done', 'upload_manual_clip', 'register_manual_clip_results', '_serialize_clip_action',
              '_clip_job_context', '_clip_team_routes', '_fineplay_lineup_sides', '_carry_over_offsets',
