@@ -64,6 +64,7 @@ import httpx
 from sqlalchemy import DateTime, String, Text, func, inspect, text
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from . import gpu_cost
 from .db import Base
 from .models import AuditLog, BroadcastOverlayProject, CourtsidePresence, HighlightJob
 
@@ -604,6 +605,8 @@ def run_tick(
         logger.warning("GPU auto on/off: status check failed: %s", exc)
         return finish(TickResult("status_failed", error=f"상태 확인 실패: {str(exc)[:300]}"))
 
+    gpu_cost.safe(gpu_cost.observe, db, now, gpu_state)  # 켜진 시간(비용 표시)
+
     if gpu_state != "running":
         return _tick_not_running(db, state, now, settings, control, notify, courtside, gpu_state, finish)
 
@@ -697,6 +700,7 @@ def run_tick(
     state.running_since = None
     state.warned_at = None
     state.busy_reasons = None
+    gpu_cost.safe(gpu_cost.mark_off, db, now, "stop_request")
     state.last_state = str(result.get("state") or "stopping").lower() if isinstance(result, dict) else "stopping"
     db.add(AuditLog(
         action="HIGHLIGHT_WORKER_EC2_AUTO_STOP",
@@ -765,6 +769,7 @@ def _tick_not_running(db, state, now, settings, control, notify, courtside, gpu_
     state.last_start_requested_at = now
     state.last_activity_at = now
     state.start_pending_reason = None
+    gpu_cost.safe(gpu_cost.mark_on, db, now, "request")
     state.last_state = str(result.get("state") or "pending").lower() if isinstance(result, dict) else "pending"
     db.add(AuditLog(
         action="HIGHLIGHT_WORKER_EC2_AUTO_START",
@@ -801,6 +806,7 @@ def note_manual_start(db: Session, now: datetime) -> None:
     state.warned_at = None
     state.start_pending_reason = None
     state.updated_at = now
+    gpu_cost.safe(gpu_cost.mark_on, db, now, "request")
 
 
 def note_manual_stop(db: Session, now: datetime) -> None:
@@ -811,6 +817,7 @@ def note_manual_stop(db: Session, now: datetime) -> None:
     state.warned_at = None
     state.start_pending_reason = None
     state.updated_at = now
+    gpu_cost.safe(gpu_cost.mark_off, db, now, "stop_request")
 
 
 def keep_using(db: Session, now: datetime) -> GpuAutoStopState:

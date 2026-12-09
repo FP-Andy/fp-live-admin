@@ -35,6 +35,7 @@ from PIL import Image
 from .lineup_pdf import parse_lineup_pdf
 from .highlight_render_queue import HighlightRenderTask
 from . import gpu_auto_stop
+from . import gpu_cost
 from . import gpu_notice, gpu_slack
 from .scene_motion_queue import SceneMotionTask, enqueue as enqueue_scene_motion, find_task as find_scene_motion_task
 from .manual_highlight_log import router as manual_highlight_log_router
@@ -1827,9 +1828,23 @@ def _gpu_auto_stop_tick(settings: gpu_auto_stop.Settings) -> None:
         db.close()
 
 
+def _gpu_cost_tick() -> None:
+    # 자동 켜고 끄기가 꺼진 환경에서도 GPU 켜진 시간(비용 표시)은 센다 — status 만 본다.
+    db = SessionLocal()
+    try:
+        state = str(_highlight_worker_control_request("status").get("state") or "unknown").lower()
+        gpu_cost.observe(db, datetime.utcnow(), state)
+        db.commit()
+    except HTTPException:
+        db.rollback()
+    finally:
+        db.close()
+
+
 async def gpu_auto_stop_worker(stop_event: asyncio.Event) -> None:
     # 기본은 꺼짐(GPU_AUTO_STOP_ENABLED=1 일 때만). 제어 URL이 없으면 끌 방법이 없으니 돌지 않는다.
     settings = gpu_auto_stop.Settings.from_env()
+    cost_settings = gpu_cost.CostSettings.from_env()
     while not stop_event.is_set():
         if settings.enabled and HIGHLIGHT_WORKER_CONTROL_URL:
             try:
@@ -1837,6 +1852,11 @@ async def gpu_auto_stop_worker(stop_event: asyncio.Event) -> None:
             except Exception as ex:
                 # DB 연결 끊김 같은 예외도 루프를 죽이지 않는다. 다음 차례에 다시 본다.
                 print(f"gpu auto-stop failed: {ex}")
+        elif cost_settings.track and HIGHLIGHT_WORKER_CONTROL_URL:
+            try:
+                await asyncio.to_thread(_gpu_cost_tick)
+            except Exception as ex:
+                print(f"gpu cost tick failed: {ex}")
         try:
             await asyncio.wait_for(stop_event.wait(), timeout=settings.check_seconds)
         except asyncio.TimeoutError:
@@ -1907,6 +1927,14 @@ async def startup() -> None:
     ensure_highlight_runtime_dirs()
     db = SessionLocal()
     try:
+        try:
+            # gpu_usage_span 이 비어 있으면(첫 배포) 이번 달 1일부터 감사 로그로 한 번 채운다.
+            if gpu_cost.backfill_from_audit(db, datetime.utcnow()):
+                print("gpu cost: backfilled this month from audit log")
+            db.commit()
+        except Exception as ex:
+            db.rollback()
+            print(f"gpu cost backfill failed: {ex}")
         bootstrap_admin_accounts(db)
         _seed_competition_classes(db)
         _seed_existing_fcm_templates(db)
@@ -7861,6 +7889,7 @@ def get_admin_system(db: Session = Depends(get_db), _user: User = Depends(_requi
             "active_jobs": active_highlight_jobs,
         },
         "gpu_auto_stop": gpu_auto_stop.status_payload(db, datetime.utcnow(), gpu_auto_stop.Settings.from_env()),
+        "gpu_cost": gpu_cost.summary_or_none(db, datetime.utcnow()),
         "health": {
             "gateway_ok": bool(gateway_status.get("ok")),
             "running_streams": len(gateway_status.get("running_match_ids") or []),
