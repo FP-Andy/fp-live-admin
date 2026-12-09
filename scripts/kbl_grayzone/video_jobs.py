@@ -120,13 +120,13 @@ def inputs(case,event,player_orientation='map',allow_incomplete_crew=False):
  source=root/'broadcast'/name
  if source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to(root) or sha(source)!=broadcast.get('sha256'):raise ValueError('중계 원본이 변경됐습니다.')
  scene_file=root/'reconstructions'/event/'current.json';mesh=(pose_variant.folder(case,event,variant) if variant else pose_jobs.folder(job))/'meshes.json';library=case_store.ROOT/'apps/web/public/kbl-grayzone/assets/humans/mpfb-court-v1.json';font=report_assets.report_assets_dir()/'KBLJump_B.ttf'
- for p in (scene_file,mesh,library,font,HERE/'video_cpu_worker.py',HERE/'video_renderer_cpu.py',HERE/'video_depth.py',HERE/'video_depth_raster.cpp',HERE/'video_safety.py',HERE/'video-assets/procedural-court.png'):
+ for p in (scene_file,mesh,library,font,HERE/'video_cpu_worker.py',HERE/'video_smartcut.py',HERE/'video_renderer_cpu.py',HERE/'video_depth.py',HERE/'video_depth_raster.cpp',HERE/'video_safety.py',HERE/'video-assets/procedural-court.png'):
   if p.is_symlink() or not p.is_file():raise ValueError('영상 제작에 필요한 저장 파일이 없습니다.')
  if player_orientation=='refit':
   import video_pose_refit
   if not video_pose_refit.BLENDER.is_file():raise RuntimeError('자세 보정에 필요한 로컬 Blender를 찾을 수 없습니다.')
  labels=referee_labels(case,event,scene)
- identity={'case':case,'event':event,'capture':scene['captureId'],'frame':entry.get('selectedBroadcastFrame'),'scene':sha(scene_file),'source':sha(source),'mesh':sha(mesh),'pose':digest(pose),'library':sha(library),'font':sha(font),'referees':labels,'playerOrientation':player_orientation,'renderer':sha(HERE/'video_renderer_cpu.py'),'depth':sha(HERE/'video_depth.py'),'depthRaster':sha(HERE/'video_depth_raster.cpp'),'worker':sha(HERE/'video_cpu_worker.py'),'safety':sha(HERE/'video_safety.py'),'texture':sha(HERE/'video-assets/procedural-court.png'),'version':VERSION}
+ identity={'case':case,'event':event,'capture':scene['captureId'],'frame':entry.get('selectedBroadcastFrame'),'scene':sha(scene_file),'source':sha(source),'mesh':sha(mesh),'pose':digest(pose),'library':sha(library),'font':sha(font),'referees':labels,'playerOrientation':player_orientation,'renderer':sha(HERE/'video_renderer_cpu.py'),'depth':sha(HERE/'video_depth.py'),'depthRaster':sha(HERE/'video_depth_raster.cpp'),'worker':sha(HERE/'video_cpu_worker.py'),'smartcut':sha(HERE/'video_smartcut.py'),'safety':sha(HERE/'video_safety.py'),'texture':sha(HERE/'video-assets/procedural-court.png'),'version':VERSION}
  import pose_variant
  neutral=pose_variant.approved_neutral(case,event,scene)
  if neutral:identity['neutralPoseApproval']=neutral
@@ -198,7 +198,7 @@ def run(job):
      for name in ('render-pose.json','render-meshes.json'):spec['inputHashes'][name]=sha(path/name)
      spec.update(renderPoseFile='render-pose.json',renderMeshFile='render-meshes.json');atomic(path/'inputs.json',spec)
     with (path/'render-error.log').open('wb') as errors:
-     proc=subprocess.Popen([sys.executable,str(HERE/'video_cpu_worker.py'),str(path)],stdout=subprocess.PIPE,stderr=errors,text=True,start_new_session=True,env={**os.environ,'OPENBLAS_NUM_THREADS':'2'})
+     proc=subprocess.Popen([sys.executable,str(HERE/'video_cpu_worker.py'),str(path)],stdout=subprocess.PIPE,stderr=errors,text=True,start_new_session=True,env={**os.environ,'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1'})
      def timeout():
       if proc.poll() is None:
        try:os.killpg(proc.pid,signal.SIGTERM)

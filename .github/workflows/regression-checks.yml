@@ -236,6 +236,11 @@ jobs:
           docker run --rm --network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g,mode=1777 \
             -e COURTSIDE_QA_ROOT=/workspace -v "$PWD/scripts/test-courtside-auto-pose-full.cjs:/qa/auto-pose.cjs:ro" \
             --entrypoint node courtside-worker-ci /qa/auto-pose.cjs
+      - name: Review video smart-cut with the production ffmpeg
+        run: |
+          docker run --rm --network none --read-only --tmpfs /tmp:rw,exec,nosuid,nodev,size=2g,mode=1777 \
+            -e PYTHONPATH=/workspace/scripts/kbl_grayzone -w /workspace/scripts/kbl_grayzone \
+            --entrypoint python courtside-worker-ci -m unittest test_video_smartcut -v
       - name: Versioned 11-page PDF in isolated container
         run: |
           docker run --rm --network none -e COURTSIDE_ISOLATED_QA=1 -e COURTSIDE_QA_TOKEN=ci-only-not-secret \
