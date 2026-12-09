@@ -140,7 +140,11 @@ def build_video(ffmpeg,source,insert,output,job,idx,count,n_insert):
   return actual,diffs
  import shutil,video_smartcut
  assembly={'method':'smartcut','fallbackReason':None,'splice':None,'threads':THREADS};work=job/'smartcut.tmp'
+ # Operations switch: this file (or KBL_VIDEO_SMARTCUT=0) makes every next job use the full
+ # re-encode without a redeploy or restart. Workspace runtime/ is the shared Courtside store.
+ switch=Path(__file__).resolve().parents[2]/'runtime/kbl-video-smartcut.off'
  try:
+  if switch.exists() or os.environ.get('KBL_VIDEO_SMARTCUT')=='0':raise video_smartcut.Fallback('smart-cut 꺼짐(운영 스위치)')
   splice=video_smartcut.assemble(ffmpeg,source,insert,idx,count,n_insert,audio,output,work,THREADS)
   actual,diffs=verify(video_smartcut.copied_frame_pairs(splice,count,n_insert));assembly['splice']=splice
  except (video_smartcut.Fallback,ValueError,subprocess.CalledProcessError,OSError) as exc:
