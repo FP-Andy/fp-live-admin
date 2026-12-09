@@ -31,6 +31,7 @@ type SystemInfo = {
   };
   gpu_auto_stop?: GpuAutoStop;
   gpu_cost?: GpuCost | null;
+  media_auto_stop?: MediaAutoStop;
   health: {
     gateway_ok: boolean;
     running_streams: number;
@@ -111,6 +112,21 @@ type GpuAutoStop = {
   idle_for_minutes?: number | null;
   last_stop_requested_at?: string | null;
   last_decision?: string | null;
+  last_error?: string | null;
+};
+
+// 미디어 서버 자동 끄기(media_auto_stop) — 서버가 상태 한 줄(line)을 만들어 준다.
+type MediaAutoStop = {
+  enabled: boolean;
+  auto_start?: boolean;
+  grace_minutes: number;
+  line: string;
+  hold_until?: string | null;
+  hold_reason?: string | null;
+  hold_by?: string | null;
+  last_checked_at?: string | null;
+  last_stop_requested_at?: string | null;
+  last_start_requested_at?: string | null;
   last_error?: string | null;
 };
 
@@ -301,6 +317,25 @@ export default function SystemPage() {
       window.clearInterval(timer);
     };
   }, []);
+
+  // 미디어 서버 "자동 끄기 잠시 끄기" — 정한 시각이 지나면 저절로 풀린다.
+  const setMediaHold = async (choice: string | null) => {
+    if (submittingAction) return;
+    setSubmittingAction('media-hold');
+    setActionMessage('');
+    setError('');
+    try {
+      const body = choice === 'midnight' ? { untilMidnight: true } : choice ? { minutes: Number(choice) } : {};
+      const response = await apiFetch('/admin/media-auto-stop/hold', { method: 'POST', body: JSON.stringify(body) });
+      if (!response.ok) throw await errorFromResponse(response, '자동 끄기 설정을 바꾸지 못했습니다.');
+      await load();
+      setActionMessage(choice ? '정한 시각까지 미디어 서버를 자동으로 끄지 않습니다.' : '미디어 서버 자동 끄기를 다시 켰습니다.');
+    } catch (actionError) {
+      setError(errorMessage(actionError, '자동 끄기 설정을 바꾸지 못했습니다.'));
+    } finally {
+      setSubmittingAction('');
+    }
+  };
 
   const runMediaAction = async (action: 'start' | 'stop') => {
     if (submittingAction) return;
@@ -612,6 +647,43 @@ export default function SystemPage() {
             <div className="muted">
               안전 가드: RUNNING 스트림 또는 STREAM 경기 존재 시 stop 요청은 기본 차단되며, 슈퍼어드민 확인 후에만 강제 실행됩니다.
             </div>
+            {systemInfo?.media_auto_stop ? (() => {
+              const mediaAuto = systemInfo.media_auto_stop;
+              return (
+                <div className="grid" style={{ gap: 6 }}>
+                  <div>
+                    <strong>자동 끄기</strong>{' '}
+                    {mediaAuto.enabled ? mediaAuto.line : '꺼짐 (서버 설정 MEDIA_AUTO_STOP_ENABLED)'}
+                  </div>
+                  {mediaAuto.enabled ? (
+                    <>
+                      <div className="muted">
+                        FLA 목록의 경기를 모두 보관하고 들어오는 스트림이 없으면 {mediaAuto.grace_minutes}분 뒤 끕니다
+                        {mediaAuto.auto_start ? ' · 경기를 만들면 다시 켭니다' : ''} · 마지막 확인 {formatKst(mediaAuto.last_checked_at)}
+                      </div>
+                      {mediaAuto.last_error ? <div className="muted">확인 필요: {mediaAuto.last_error}</div> : null}
+                      {mediaAuto.hold_until ? (
+                        <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <span className="muted">{formatKstShort(mediaAuto.hold_until)}까지 자동으로 끄지 않음{mediaAuto.hold_by ? ` · ${mediaAuto.hold_by}` : ''}</span>
+                          <button type="button" className="btn-secondary" onClick={() => void setMediaHold(null)} disabled={Boolean(submittingAction)}>
+                            {submittingAction === 'media-hold' ? '보내는 중…' : '지금 다시 켜기'}
+                          </button>
+                        </div>
+                      ) : (
+                        <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                          <span>자동 끄기 잠시 끄기</span>
+                          {[['60', '1시간'], ['180', '3시간'], ['midnight', '오늘은 끄지 않음']].map(([value, label]) => (
+                            <button key={value} type="button" className="btn-secondary" onClick={() => void setMediaHold(value)} disabled={Boolean(submittingAction)}>
+                              {label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  ) : null}
+                </div>
+              );
+            })() : null}
             {actionMessage ? <div className="muted">{actionMessage}</div> : null}
             {systemInfo?.media_server?.detail ? <div className="muted">detail: {systemInfo.media_server.detail}</div> : null}
             <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>

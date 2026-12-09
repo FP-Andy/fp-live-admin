@@ -36,6 +36,7 @@ from .lineup_pdf import parse_lineup_pdf
 from .highlight_render_queue import HighlightRenderTask
 from . import gpu_auto_stop
 from . import gpu_cost
+from . import media_auto_stop
 from . import gpu_notice, gpu_slack
 from .scene_motion_queue import SceneMotionTask, enqueue as enqueue_scene_motion, find_task as find_scene_motion_task
 from .manual_highlight_log import router as manual_highlight_log_router
@@ -257,6 +258,7 @@ schedule_slack_task: asyncio.Task | None = None
 broadcast_asset_task: asyncio.Task | None = None
 gpu_auto_stop_task: asyncio.Task | None = None
 scheduled_send_task: asyncio.Task | None = None
+media_auto_stop_task: asyncio.Task | None = None
 PUBLIC_HLS_BASE = os.getenv("PUBLIC_HLS_BASE", "https://console.fineludens.kr").rstrip("/")
 # Console 대시보드는 운영 화면을 열 때마다 gateway 상태를 확인한다. 미디어 서버가 꺼진
 # 상태에서는 이 확인이 전체 화면을 기다리게 해서는 안 된다.
@@ -1921,6 +1923,7 @@ def _probe_hls_url(hls_url: str | None) -> dict:
 @app.on_event("startup")
 async def startup() -> None:
     global worker_task, system_monitor_task, schedule_slack_task, broadcast_asset_task, competition_send_worker, gpu_auto_stop_task, scheduled_send_task
+    global media_auto_stop_task
     Base.metadata.create_all(bind=engine)
     _ensure_runtime_schema()
     gpu_auto_stop.ensure_schema(engine)  # gpu_auto_stop_state 새 컬럼(모두 NULL 허용)
@@ -1948,6 +1951,10 @@ async def startup() -> None:
     broadcast_asset_task = asyncio.create_task(broadcast_asset_worker(worker_stop_event))
     gpu_auto_stop_task = asyncio.create_task(gpu_auto_stop_worker(worker_stop_event))
     scheduled_send_task = asyncio.create_task(scheduled_send_worker(worker_stop_event))
+    # 미디어 서버 자동 끄기(기본 꺼짐, MEDIA_AUTO_STOP_ENABLED=1). FLA 목록이 비고 스트림이 없을 때만 끈다.
+    media_auto_stop_task = asyncio.create_task(media_auto_stop.worker(
+        worker_stop_event, SessionLocal, _media_control_request, _gateway_status,
+        control_configured=bool(MEDIA_CONTROL_URL)))
 
 
 @app.on_event("shutdown")
@@ -1967,6 +1974,8 @@ async def shutdown() -> None:
         await gpu_auto_stop_task
     if scheduled_send_task:
         await scheduled_send_task
+    if media_auto_stop_task:
+        await media_auto_stop_task
 
 
 def _require_write_lock(match_obj: Match, user: User | None) -> None:
@@ -7890,6 +7899,7 @@ def get_admin_system(db: Session = Depends(get_db), _user: User = Depends(_requi
         },
         "gpu_auto_stop": gpu_auto_stop.status_payload(db, datetime.utcnow(), gpu_auto_stop.Settings.from_env()),
         "gpu_cost": gpu_cost.summary_or_none(db, datetime.utcnow()),
+        "media_auto_stop": media_auto_stop.status_payload(db, datetime.utcnow(), media_auto_stop.Settings.from_env()),
         "health": {
             "gateway_ok": bool(gateway_status.get("ok")),
             "running_streams": len(gateway_status.get("running_match_ids") or []),
@@ -7919,6 +7929,9 @@ def get_admin_system(db: Session = Depends(get_db), _user: User = Depends(_requi
     }
 
 
+app.include_router(media_auto_stop.build_router(_require_superuser, get_db))
+
+
 @app.get("/api/admin/ec2/media-status")
 def get_media_server_status(_user: User = Depends(_require_superuser)):
     return {
@@ -7930,6 +7943,7 @@ def get_media_server_status(_user: User = Depends(_require_superuser)):
 @app.post("/api/admin/ec2/media-start")
 def start_media_server(db: Session = Depends(get_db), user: User = Depends(_require_superuser)):
     data = _media_control_request("start")
+    media_auto_stop.note_manual_start(db, datetime.utcnow())
     _audit(
         db,
         "MEDIA_EC2_START",
@@ -7968,6 +7982,7 @@ def stop_media_server(confirm_live_action: bool = Query(default=False), db: Sess
         )
 
     data = _media_control_request("stop", confirmed_live_action=confirm_live_action)
+    media_auto_stop.note_manual_stop(db, datetime.utcnow())
     _audit(
         db,
         "MEDIA_EC2_STOP",

@@ -92,7 +92,13 @@ def receiver_ready():
 
 @app.get('/health')
 def health():
-    return {'ok': recorder is not None}
+    # active: 미디어 서버 RTMP 를 받는 중이거나 기다리는 녹화 수. API 의 미디어 서버 자동 끄기가 내부 주소로 본다
+    # (nginx 는 /api/recordings/ 만 열어 두므로 밖에서는 안 보인다). 경기·키 정보는 넣지 않는다.
+    if recorder is None:
+        return {'ok': False}
+    states = recorder.states()
+    return {'ok': True, 'active': sum(1 for s in states if s.get('desired')),
+            'receiving': sum(1 for s in states if s.get('desired') and s.get('status') == 'recording')}
 
 
 @app.get('/api/recordings/matches/{match_id}')
