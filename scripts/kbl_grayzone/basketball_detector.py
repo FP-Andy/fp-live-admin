@@ -1,4 +1,4 @@
-"""RF-DETR basketball inference with explicit CPU/CUDA execution."""
+"""RF-DETR basketball inference with an explicit CPU/CUDA/CoreML/DirectML device."""
 from pathlib import Path
 import hashlib
 import json
@@ -63,14 +63,13 @@ def decode(boxes, logits, width, height, offset=(0, 0), threshold=.15, names=Non
 class BasketballDetector:
     def __init__(self, threads=6, device="cpu", device_id=0, profile_dir=None, model_manifest=None):
         import onnxruntime as ort
-        if device not in ("cpu", "cuda"):
-            raise ValueError("device must be cpu or cuda")
+        import gpu_device
+        if device not in gpu_device.DEVICES:
+            raise ValueError("device must be one of " + "/".join(gpu_device.DEVICES))
         if threads < 1 or device_id < 0:
             raise ValueError("threads must be positive and device_id nonnegative")
         started = time.perf_counter()
-        available = ort.get_available_providers()
-        if device == "cuda" and "CUDAExecutionProvider" not in available:
-            raise RuntimeError(f"CUDA was requested but is unavailable: {available}")
+        gpu_device.require_available(ort, device)
         model, expected_hash, self.names = MODEL, SHA256, NAMES
         manifest = {}
         if model_manifest:
@@ -83,20 +82,10 @@ class BasketballDetector:
                 raise ValueError('Only explicitly mapped 640x640 models are supported')
         if hashlib.sha256(model.read_bytes()).hexdigest() != expected_hash:
             raise ValueError("Basketball model checksum mismatch")
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = threads
-        options.inter_op_num_threads = 1
-        if profile_dir:
-            Path(profile_dir).mkdir(parents=True, exist_ok=True)
-            options.enable_profiling = True
-            options.profile_file_prefix = str(Path(profile_dir)/f"{device}-onnx")
-        providers = ([("CUDAExecutionProvider", {"device_id": device_id, "use_tf32": 0}),
-                      "CPUExecutionProvider"] if device == "cuda" else ["CPUExecutionProvider"])
-        self.session = ort.InferenceSession(str(model), sess_options=options, providers=providers)
-        if device == "cuda" and "CUDAExecutionProvider" not in self.session.get_providers():
-            raise RuntimeError("CUDA session initialization fell back to CPU")
-        # Runtime EP errors must not silently turn a CUDA benchmark into CPU work.
-        self.session.disable_fallback()
+        # Requested accelerator or failure; runtime EP errors never turn a GPU
+        # job into silent CPU work (create_session disables fallback).
+        prefix = Path(profile_dir)/f"{device}-onnx" if profile_dir else None
+        self.session = gpu_device.create_session(ort, model, device, threads, device_id, prefix)
         inputs, outputs = self.session.get_inputs(), self.session.get_outputs()
         if len(inputs) != 1 or inputs[0].shape != [1, 3, 640, 640]:
             raise ValueError('Unexpected detector input shape')

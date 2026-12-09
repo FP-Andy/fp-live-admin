@@ -1,7 +1,8 @@
-"""Private SSH job transport to the existing T4; no public inference endpoint.
+"""GPU job transport: a staff-laptop agent first (``local_agent``), else the T4.
 
-Local code uploads registered media/requests only. The remote single-worker lock
-serializes tracking and pose jobs. Failures never fall back to laptop inference.
+T4: private SSH; local code uploads registered media/requests only. The remote
+single-worker lock serializes tracking and pose jobs. A T4 failure never falls
+back to laptop inference; a missing or silent laptop falls back to the T4.
 """
 import copy,hashlib,json,os,shlex,subprocess,time,uuid
 from pathlib import Path
@@ -54,6 +55,17 @@ def ensure_running(c,stage):
         try:ssh(c,'docker info >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1',timeout=20);return
         except (RuntimeError,subprocess.TimeoutExpired):time.sleep(5)
     raise RuntimeError('T4 연결 준비가 지연되고 있습니다. 잠시 후 재처리하세요.')
+def wait_for_t4(c,stage,ticket,ticket_path,limit=600):
+    """After a laptop fallback the T4 may be stopped. A fresh ``awaiting-t4``
+    ticket makes the API auto-start it; wait for SSH instead of failing."""
+    end=time.monotonic()+limit
+    while True:
+        try:ssh(c,'true',timeout=20);return
+        except (RuntimeError,subprocess.TimeoutExpired):
+            if time.monotonic()>end:raise
+        ticket.update(lastSeenAt=now());atomic(ticket_path,ticket)
+        stage('T4 켜지는 중 · 노트북 대신 처리합니다')
+        time.sleep(10)
 def upload(c,media,sha,metrics=None):
     import re
     if not isinstance(sha,str) or not re.fullmatch(r'[a-f0-9]{64}',sha):raise ValueError('T4 원본 해시를 확인하세요.')
@@ -216,12 +228,16 @@ def _execute(operation,payload,media,output,stage,job_id):
         atomic(output/'gpu-result.json',result)
         stage('저장된 T4 결과 재사용 · 재추론 없음')
         return {**result,'reusedTransportResult':True}
+    import local_agent
+    local=local_agent.attempt(operation,payload,media,sha,output,ticket,ticket_path,stage,metrics)
+    if local is not None:return local
     c=config()
     if payload.get('trackingContract'):c={**c,'image':payload['trackingContract']['image']}
     job=ticket['jobId'];remote=c['workspace']+'/jobs/'+job
     try:
         clock=time.monotonic()
         ensure_running(c,stage)
+        if ticket.get('state')=='awaiting-t4':wait_for_t4(c,stage,ticket,ticket_path)
         # Schedule before dispatch as well, so low disk does not require a
         # successful new inference before old verified duplicates are removed.
         try:
@@ -372,6 +388,11 @@ def tracking(case_id,event_id,index,stage):
     if packet['inputSha256']!=event['broadcast']['sha256'] or not any(f['frameIndex']==index for f in packet['frames']):raise RuntimeError('T4 추적 결과가 선택 프레임과 다릅니다.')
     from broadcast_frame_processing import COURT_MODEL
     packet=object_cache.verified_packet(packet,expected,result.get('workerCodeSha256'),COURT_MODEL)
+    if packet.get('trackingProvenance'):
+        # Executor/runtime are evidence, not identity: T4 and laptop outputs are
+        # measured equivalent, so a laptop result stays a valid cached input.
+        packet['trackingProvenance']={**packet['trackingProvenance'],'executor':result.get('executor','t4'),
+                                      **({'runtime':result['runtime']} if result.get('runtime') else {})}
     from broadcast_tracking import atomic as tracking_atomic
     tracking_atomic(case_store.broadcast_root(case_id)/f'{event_id}.json',packet)
     # A new base invalidates old exact-frame supplements; preserve them in history.

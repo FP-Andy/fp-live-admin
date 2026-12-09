@@ -223,6 +223,8 @@ from . import futsal_substitution_redetection  # register private review evidenc
 from . import futsal_recovery_jobs  # persistent, bounded RF-DETR jobs
 app.include_router(analysis_snapshots_router)
 app.include_router(agent_fla_router)  # /api/agent/fla/** — 직원 에이전트 토큰 전용(이사68)
+from .courtside_gpu_agent import router as courtside_gpu_agent_router
+app.include_router(courtside_gpu_agent_router)  # /api/courtside-agent/** — 노트북 GPU 작업자(FHL) 토큰 전용
 app.include_router(gpu_notice.router)  # GPU 자동 끄기 화면 안내(로그인 사용자용 좁은 API)
 app.include_router(gpu_slack.router)  # GPU 끄기 예고 DM 의 [계속 사용] 버튼(슬랙 서명 필수)
 app.include_router(xfp_validation_router)  # xFP 검증 조회 — 콘솔 REST(관리자) + MCP(읽기 전용 토큰), T6

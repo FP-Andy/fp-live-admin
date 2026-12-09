@@ -33,6 +33,9 @@ GPU 서버에 따로 설치할 것이 없고, 새 AWS 권한도 없다.
      (``lastSeenAt``·``dispatchedAt``·``createdAt`` 중 가장 늦은 것)이 최근이면 사용 중. 폴링 중에는
      lastSeenAt 이 1.5초마다 갱신되므로 GPU 쪽 phase(queued/running/receiving)는 10분, 아직 폴링 전인
      preparing/submitted(원본 올리는 중)는 30분 넘게 멈춰 있으면 버려진 것으로 본다.
+   → 노트북(FHL) 작업자가 맡은 작업(``executor=local-agent``, awaiting-agent/agent-running/agent-receiving)은
+     T4 사용이 아니다(lock 도 세지 않음). 노트북이 못 받아 T4 로 넘어온 ``awaiting-t4`` 는 사용 중이고 켜기 이유다.
+     받기를 켠 노트북이 1분 안에 폴링했으면 화면 조작으로는 켜지 않는다(``courtside_gpu_agent.alive_agents``).
    → ``interrupted`` 는 사용 중이 아니다. GPU 가 꺼지거나 연결이 끊긴 작업이 그대로 남는 상태라,
      세면 끊긴 작업 하나가 GPU 를 켜 둔다. 사람이 이어받기를 누르면 다시 진행 상태가 되고 lock 이 잡힌다.
 5. 열린 화면의 마지막 조작 — 콘솔·코트사이드 화면(``gpu-notice``)이 1분마다 마지막 조작 시각
@@ -90,6 +93,9 @@ COURTSIDE_TRANSPORT_GLOBS = (
 COURTSIDE_LOCK_GLOBS = tuple(pattern.replace("transport.json", "transport.lock") for pattern in COURTSIDE_TRANSPORT_GLOBS)
 # interrupted 도 "끝남"으로 본다 — 위 설명 4 참고.
 TRANSPORT_IDLE = ("complete", "failed", "interrupted")
+# 노트북 작업자가 맡은 상태(scripts/kbl_grayzone/local_agent.py AGENT_STATES). T4 를 켜 두거나 켤 이유가 아니다.
+TRANSPORT_LOCAL_AGENT = ("awaiting-agent", "agent-running", "agent-receiving")
+TRANSPORT_AWAITING_T4 = "awaiting-t4"
 TRANSPORT_PRE_POLL = ("preparing", "submitted")
 SCREEN_SURFACES = ("console", "courtside")
 # 코트사이드에서 GPU 작업을 넣지 않는 화면 — 이 화면의 신호로는 GPU 를 켜지도, 켜 두지도 않는다(2026-12-09 승준:
@@ -273,6 +279,10 @@ class CourtsideWork:
     locked: int = 0
     abandoned: int = 0
     error: str | None = None
+    # 노트북(FHL) 작업자 — T4 사용이 아니다(2026-12-09). awaiting_t4 는 노트북이 못 받아 T4 로 넘어온 작업.
+    local_agent: int = 0
+    awaiting_t4: int = 0
+    agents_alive: int = 0
 
     @property
     def busy(self) -> bool:
@@ -327,6 +337,9 @@ class GpuWork:
             "courtside_transports": self.courtside.transports,
             "courtside_locked": self.courtside.locked,
             "courtside_abandoned": self.courtside.abandoned,
+            "courtside_local_agent": self.courtside.local_agent,
+            "courtside_awaiting_t4": self.courtside.awaiting_t4,
+            "courtside_agents_alive": self.courtside.agents_alive,
             "courtside_error": self.courtside.error,
             "courtside_presence_at": self.presence_at.isoformat() if self.presence_at else None,
             "screen_at": self.screen_at.isoformat() if self.screen_at else None,
@@ -416,6 +429,7 @@ def collect_courtside_work(root: str, now: datetime, settings: Settings,
         if not (base / "outputs").is_dir():
             return work
         seen: set[Path] = set()
+        local_locks: set[Path] = set()
         for pattern in COURTSIDE_TRANSPORT_GLOBS:
             for ticket in base.glob(pattern):
                 if ticket in seen or ticket.is_symlink():
@@ -428,6 +442,10 @@ def collect_courtside_work(root: str, now: datetime, settings: Settings,
                     continue
                 if not isinstance(data, dict) or data.get("state") in TRANSPORT_IDLE:
                     continue
+                if data.get("executor") == "local-agent" and data.get("state") in TRANSPORT_LOCAL_AGENT:
+                    work.local_agent += 1
+                    local_locks.add(ticket.with_name("transport.lock"))
+                    continue
                 stamps = [_parse_utc(data.get(key)) for key in ("lastSeenAt", "dispatchedAt", "createdAt")]
                 stamps = [value for value in stamps if value is not None]
                 last = max(stamps) if stamps else mtime
@@ -435,12 +453,14 @@ def collect_courtside_work(root: str, now: datetime, settings: Settings,
                          else settings.transport_poll_stale_minutes)
                 if now - last <= timedelta(minutes=limit):
                     work.transports += 1
+                    if data.get("state") == TRANSPORT_AWAITING_T4:
+                        work.awaiting_t4 += 1
                 else:
                     work.abandoned += 1
         checked: set[Path] = set()
         for pattern in COURTSIDE_LOCK_GLOBS:
             for lock in base.glob(pattern):
-                if lock in checked or lock.is_symlink():
+                if lock in checked or lock.is_symlink() or lock in local_locks:
                     continue
                 checked.add(lock)
                 try:
@@ -450,6 +470,11 @@ def collect_courtside_work(root: str, now: datetime, settings: Settings,
                     continue
     except OSError as exc:
         work.error = str(exc)[:300] or exc.__class__.__name__
+    try:
+        from .courtside_gpu_agent import alive_agents
+        work.agents_alive = alive_agents(base, now)
+    except (OSError, ValueError):
+        pass
     return work
 
 
@@ -543,8 +568,12 @@ def _safe_notify(notify: Callable[[str], None] | None, message: str) -> None:
 
 def _start_reason(work: GpuWork, state: GpuAutoStopState, now: datetime, settings: Settings) -> str | None:
     """꺼져 있을 때 켜야 할 이유. 없으면 None."""
-    if work.highlight_jobs or work.overlay_projects:
+    if work.highlight_jobs or work.overlay_projects or work.courtside.awaiting_t4:
         return REASON_GPU_WORK
+    # 받기를 켠 노트북이 살아 있으면 코트사이드 GPU 작업은 노트북이 먼저 받는다 — 화면을 열었다고 T4 를 켜지 않는다.
+    # 노트북이 못 받으면 작업이 awaiting-t4 가 되어 위 조건으로 켜진다.
+    if work.courtside.agents_alive:
+        return None
     # "새로" 연 코트사이드 화면만 — 마지막으로 끈 뒤에 생긴 조작이어야 한다. 콘솔 화면 조작으로는
     # 켜지 않는다(콘솔은 GPU 없이 하는 일이 대부분이고, GPU 작업을 넣으면 위 이유로 켜진다).
     stopped_at = max((value for value in (state.last_stop_requested_at, state.last_manual_stop_at)
@@ -739,9 +768,14 @@ def _tick_not_running(db, state, now, settings, control, notify, courtside, gpu_
         state.start_pending_reason = None
         return finish(TickResult("manual_hold", state=gpu_state))
 
-    # FPA 대기열은 GPU 서버 안에 있어 꺼져 있을 땐 물을 곳이 없다. 코트사이드 작업 파일도
-    # 켜기 이유로 쓰지 않는다(꺼져 있으면 interrupted 로 남을 뿐이고, 화면 조작으로 켠다).
+    # FPA 대기열은 GPU 서버 안에 있어 꺼져 있을 땐 물을 곳이 없다. 코트사이드 작업 파일은
+    # 노트북이 못 받아 T4 로 넘어온 작업(awaiting-t4)만 켜기 이유다. 그 밖엔 화면 조작으로 켠다 —
+    # 단 받기를 켠 노트북이 살아 있으면 화면으로는 켜지 않는다(2026-12-09, 노트북 GPU 작업자).
     work = collect_gpu_work(db, now, settings, None, None)
+    if courtside is not None:
+        work.courtside = courtside()
+    elif settings.courtside_root:
+        work.courtside = collect_courtside_work(settings.courtside_root, now, settings)
     reason = _start_reason(work, state, now, settings) or state.start_pending_reason
     if reason is None:
         return finish(TickResult("not_running", state=gpu_state))

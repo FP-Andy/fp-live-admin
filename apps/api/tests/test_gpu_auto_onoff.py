@@ -686,5 +686,49 @@ class SlackTests(Base):
         self.assertIn("계속 사용으로 바꿨습니다(owner)", reply["text"])
 
 
+
+class LocalAgentTests(Base):
+    """노트북(FHL) 작업자 — 노트북이 맡은 작업은 T4 사용이 아니고, 노트북이 살아 있으면 화면으로 T4 를 켜지 않는다."""
+
+    def agent(self, minute, accepting=True):
+        folder = self.root / "runtime/kbl-cv/agent-queue/agents"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "t1.json").write_text(json.dumps({"accepting": accepting, "lastSeenAt": iso(self.at(minute))}))
+
+    def local(self, name, state, minute):
+        path = self.transport(name, state, minute)
+        data = json.loads((path / "transport.json").read_text())
+        (path / "transport.json").write_text(json.dumps({**data, "executor": "local-agent"}))
+        (path / "transport.lock").write_text("")
+        return path
+
+    def test_laptop_job_does_not_keep_t4_on(self):
+        self.local("job1", "agent-running", 0)
+        work = gas.collect_courtside_work(str(self.root), self.at(0), self.settings, lock_check=lambda p: True)
+        self.assertEqual((work.local_agent, work.transports, work.locked, work.busy), (1, 0, 0, False))
+
+    def test_live_laptop_suppresses_screen_start_but_fallback_starts_t4(self):
+        self.fake.state = "stopped"
+        self.agent(3)
+        self.screen(3)
+        self.assertFalse(self.tick(3).started)
+        self.assertEqual(self.fake.count("start"), 0)
+        # 노트북이 못 받아 T4 로 넘어온 작업 → 켠다
+        self.agent(4)
+        self.transport("job2", "awaiting-t4", 4)
+        result = self.tick(4)
+        self.assertTrue(result.started)
+        self.assertEqual(result.reason, gas.REASON_GPU_WORK)
+
+    def test_paused_or_silent_laptop_does_not_suppress_start(self):
+        self.fake.state = "stopped"
+        self.agent(0, accepting=False)
+        self.screen(3)
+        self.assertTrue(self.tick(3).started)
+        self.fake.state = "stopped"
+        self.agent(0)
+        self.screen(20)
+        self.assertTrue(self.tick(20).started)
+
 if __name__ == "__main__":
     unittest.main()
