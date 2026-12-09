@@ -657,7 +657,7 @@ export default function SystemPage() {
                     {autoStop.enabled && autoStop.hold_until
                       ? `지금은 잠시 꺼 둠 · ${formatKstShort(autoStop.hold_until)}까지 끄지 않습니다`
                       : autoStop.enabled
-                      ? `켜짐 · ${autoStop.idle_minutes}분 동안 GPU 작업이 없으면 예고 후 ${autoStop.grace_minutes ?? 0}분 뒤 끕니다${autoStop.auto_start ? ' · 작업이 들어오거나 코트사이드 화면을 열면 켭니다' : ''}`
+                      ? `켜짐 · ${autoStop.idle_minutes}분 동안 GPU 작업이 없으면 예고 후 ${autoStop.grace_minutes ?? 0}분 뒤 끕니다${autoStop.auto_start ? ' · GPU 작업이 들어오면 켭니다' : ''}`
                       : '꺼짐 (서버 설정 GPU_AUTO_STOP_ENABLED)'}
                   </div>
                   {autoStop.enabled ? (

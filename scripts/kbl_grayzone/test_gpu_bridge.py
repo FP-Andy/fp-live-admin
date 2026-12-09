@@ -1,5 +1,5 @@
 """GPU routing must fail closed and report fresh selected-frame processing accurately."""
-import json,sys,tempfile,unittest
+import hashlib,json,sys,tempfile,unittest
 from pathlib import Path
 from unittest.mock import patch
 import gpu_bridge as gpu
@@ -72,9 +72,38 @@ if __name__=='__main__':unittest.main()
 
 class WorkerControlTests(unittest.TestCase):
  def test_private_broker_does_not_start_or_query_ec2(self):
-  with patch.dict(sys.modules,{'boto3':None}):
+  with patch.dict(sys.modules,{'boto3':None}),patch.object(gpu,'ssh',return_value='') as ssh:
    gpu.ensure_running({'transport':'fixed-eic-broker','autoStart':False,'instanceId':'i-test'},lambda _:None)
+   ssh.assert_called_once()
    with self.assertRaises(ValueError):gpu.ensure_running({'transport':'fixed-eic-broker','autoStart':True},lambda _:None)
+ def test_private_broker_waits_for_gpu_readiness(self):
+  stages=[]
+  heartbeats=[]
+  with patch.object(gpu,'ssh',side_effect=[RuntimeError('not ready'), '']) as ssh,patch.object(gpu.time,'sleep') as sleep:
+   gpu.ensure_running({'transport':'fixed-eic-broker','autoStart':False},stages.append,lambda:heartbeats.append(True))
+  self.assertEqual(ssh.call_count,2);sleep.assert_called_once_with(5);self.assertIn('기다립니다',stages[0]);self.assertEqual(len(heartbeats),2)
+ def test_private_broker_wait_is_bounded(self):
+  with patch.object(gpu,'ssh',side_effect=RuntimeError('offline')),patch.object(gpu.time,'sleep'),patch.object(gpu.time,'monotonic',side_effect=[0,1,901]):
+   with self.assertRaisesRegex(RuntimeError,'준비가 지연'):gpu.ensure_running({'transport':'fixed-eic-broker','autoStart':False},lambda _:None)
+ def test_gpu_demand_is_published_and_failed_request_is_interrupted(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=Path(d);media=root/'frame.mp4';media.write_bytes(b'frame');out=root/'job'
+   def not_ready(config,stage,heartbeat):
+    ticket=json.loads((out/'transport.json').read_text())
+    self.assertEqual(ticket['state'],'preparing');self.assertIn('wakeRequestedAt',ticket)
+    raise RuntimeError('offline')
+   with patch.object(gpu,'config',return_value={'workspace':'/gpu'}),patch.object(gpu,'ensure_running',side_effect=not_ready):
+    with self.assertRaises(gpu.RecoverableJobError):gpu.execute('pose',{},media,out)
+   self.assertEqual(json.loads((out/'transport.json').read_text())['state'],'interrupted')
+ def test_verified_result_reuse_does_not_request_gpu(self):
+  with tempfile.TemporaryDirectory() as d:
+   root=Path(d);media=root/'frame.mp4';media.write_bytes(b'frame');out=root/'job';out.mkdir()
+   sha=hashlib.sha256(b'frame').hexdigest()
+   ticket={'identity':gpu.request_identity('pose',{},sha),'state':'complete','jobId':'a'*24,'result':{'state':'complete'}}
+   (out/'transport.json').write_text(json.dumps(ticket))
+   with patch.object(gpu,'config') as config,patch.object(gpu,'validate_result'),patch.object(gpu,'extract_result'):
+    self.assertTrue(gpu.execute('pose',{},media,out)['reusedTransportResult'])
+    config.assert_not_called()
  def test_user_stop_cannot_be_undone_by_auto_start(self):
   import sys,types
   from unittest.mock import Mock

@@ -11,8 +11,8 @@ ROOT=Path(__file__).resolve().parents[1]
 
 class DeploymentWorkflowTests(unittest.TestCase):
  def test_fpc_only_and_enabled_worker_preflight(self):
-  for enabled,fail_t4,fail_s3 in ((False,False,False),(True,False,False),(True,True,False),(True,False,True)):
-   with self.subTest(enabled=enabled,fail_t4=fail_t4,fail_s3=fail_s3),tempfile.TemporaryDirectory() as temp:
+  for enabled,fail_t4,fail_s3,gpu_state in ((False,False,False,'running'),(True,False,False,'running'),(True,True,False,'running'),(True,False,True,'running'),(True,False,False,'stopped'),(True,False,False,'unknown')):
+   with self.subTest(enabled=enabled,fail_t4=fail_t4,fail_s3=fail_s3,gpu_state=gpu_state),tempfile.TemporaryDirectory() as temp:
     root=Path(temp);repo=root/'app';repo.mkdir();private=root/'private';private.mkdir();backup=root/'backup';bin_dir=root/'bin';bin_dir.mkdir()
     subprocess.run(['git','init','-q','-b','main',str(repo)],check=True)
     files={
@@ -48,6 +48,7 @@ class DeploymentWorkflowTests(unittest.TestCase):
 import json,os,sys
 with open(os.environ['DOCKER_TEST_LOG'],'a') as f:f.write(json.dumps(sys.argv[1:])+'\\n')
 if len(sys.argv)>1 and sys.argv[1]=='inspect':print('healthy')
+if any('_highlight_worker_control_request' in x for x in sys.argv):print(os.environ['GPU_TEST_STATE'])
 if os.environ.get('DOCKER_FAIL_T4')=='1' and any('nvidia-smi -L' in x for x in sys.argv):sys.exit(1)
 if os.environ.get('DOCKER_FAIL_S3')=='1' and 'run' in sys.argv and '--entrypoint' in sys.argv:
  calls=[json.loads(line) for line in open(os.environ['DOCKER_TEST_LOG'])]
@@ -59,23 +60,27 @@ if os.environ.get('DOCKER_FAIL_S3')=='1' and 'run' in sys.argv and '--entrypoint
     workflow=workflow.replace('/home/ubuntu/fp-live-admin',str(repo)).replace('/home/ubuntu/deploy-backups',str(backup))
     workflow=workflow.replace('/home/ubuntu/.config/courtside',str(private)).replace('/home/ubuntu/.fpc-docker-maintenance.lock',str(root/'maintenance.lock'))
     workflow=workflow.replace('${{ github.sha }}',sha)
-    env={**os.environ,'PATH':str(bin_dir)+os.pathsep+os.environ['PATH'],'DOCKER_TEST_LOG':str(log),'DOCKER_FAIL_T4':'1' if fail_t4 else '0','DOCKER_FAIL_S3':'1' if fail_s3 else '0'}
+    env={**os.environ,'PATH':str(bin_dir)+os.pathsep+os.environ['PATH'],'DOCKER_TEST_LOG':str(log),'DOCKER_FAIL_T4':'1' if fail_t4 else '0','DOCKER_FAIL_S3':'1' if fail_s3 else '0','GPU_TEST_STATE':gpu_state}
     result=subprocess.run(['bash','-s'],input=workflow,text=True,capture_output=True,env=env,timeout=60)
-    if fail_t4 or fail_s3:self.assertNotEqual(result.returncode,0)
+    if fail_t4 or fail_s3 or gpu_state=='unknown':self.assertNotEqual(result.returncode,0)
     else:self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
     calls=[json.loads(line) for line in log.read_text().splitlines()]
     flat=[' '.join(call) for call in calls]
     if fail_s3:
      self.assertFalse(any('up -d potoken api web' in v or 'up -d --no-deps courtside-eic courtside-v2' in v for v in flat))
-    elif fail_t4:
+    elif fail_t4 or gpu_state=='unknown':
      self.assertFalse(any('up -d potoken api web' in v for v in flat))
      self.assertTrue(any('stop courtside-v2 courtside-eic' in v for v in flat))
     elif enabled:
      worker=next(i for i,v in enumerate(flat) if 'up -d --no-deps courtside-eic courtside-v2' in v)
      preflight=next(i for i,v in enumerate(flat) if 'cloud_preflight.py --require-full' in v)
-     t4=next(i for i,v in enumerate(flat) if 'nvidia-smi -L' in v)
      public=next(i for i,v in enumerate(flat) if 'up -d potoken api web' in v)
-     self.assertLess(worker,preflight);self.assertLess(preflight,t4);self.assertLess(t4,public)
+     self.assertLess(worker,preflight)
+     if gpu_state=='running':
+      t4=next(i for i,v in enumerate(flat) if 'nvidia-smi -L' in v)
+      self.assertLess(preflight,t4);self.assertLess(t4,public)
+     else:
+      self.assertFalse(any('nvidia-smi -L' in v for v in flat));self.assertLess(preflight,public)
      self.assertTrue(any('courtside.production.enabled.yml' in v for v in flat))
      build=next(call for call in calls if call and call[0]=='build' and 'Dockerfile.courtside-worker' in ' '.join(call))
      context=Path(build[-1]);self.assertEqual(context.parent,(repo/'runtime/courtside-releases').resolve())

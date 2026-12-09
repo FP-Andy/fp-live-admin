@@ -205,9 +205,19 @@ jobs:
             if ! compose exec -T -e COURTSIDE_MAP_QA=1 -e PYTHONPATH=/workspace/scripts/kbl_grayzone courtside-v2 python -m unittest test_report_map_runtime -q; then
               restore_worker; echo 'Courtside report map preflight failed'; exit 1
             fi
-            if ! compose exec -T courtside-v2 ssh -F /tmp/courtside-t4/ssh_config -o BatchMode=yes -o ConnectTimeout=25 courtside-t4 'nvidia-smi -L >/dev/null'; then
-              restore_worker; echo 'Courtside T4 connection failed'; exit 1
+            # A stopped GPU is normal when no inference is requested. Check
+            # the live connection only if it is running; never wake it to deploy.
+            if ! gpu_state="$(compose exec -T api python -c 'from app.main import _highlight_worker_control_request; print(_highlight_worker_control_request("status").get("state", "unknown"))')"; then
+              restore_worker; echo 'Could not determine T4 state'; exit 1
             fi
+            case "$gpu_state" in
+              running)
+                if ! compose exec -T courtside-v2 ssh -F /tmp/courtside-t4/ssh_config -o BatchMode=yes -o ConnectTimeout=25 courtside-t4 'nvidia-smi -L >/dev/null'; then
+                  restore_worker; echo 'Courtside T4 connection failed'; exit 1
+                fi ;;
+              stopped|stopping|pending) echo "T4 is $gpu_state; live connection check deferred until GPU work" ;;
+              *) restore_worker; echo 'Unknown T4 state'; exit 1 ;;
+            esac
           fi
 
           # potoken(유튜브 PO 토큰 발급기)도 함께 띄운다. 빌드가 없는 기성 이미지라

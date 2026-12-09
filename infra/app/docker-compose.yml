@@ -124,7 +124,7 @@ services:
       FPA_CV_WORKER_TOKEN: ${FPA_CV_WORKER_TOKEN:-}
       FPA_CV_ALLOWED_ORIGINS: ${FPA_CV_ALLOWED_ORIGINS:-https://console.fineludens.kr}
       # GPU 자동 켜고 끄기(app/gpu_auto_stop.py). 기본 켜짐 — 끄려면 .env 에 GPU_AUTO_STOP_ENABLED=0 후 api 재생성.
-      # 30분 동안 안 쓰면 예고(슬랙·화면) → 5분 뒤 끔. 꺼져 있을 때 GPU 작업 대기·코트사이드 화면 조작이면 켬.
+      # 30분 동안 안 쓰면 예고(슬랙·화면) → 5분 뒤 끔. 꺼져 있을 때 실제 GPU 작업이 대기하면 켬.
       # 채널 알림 주소를 비우면 SYSTEM_MONITOR_SLACK_WEBHOOK_URL 로 보낸다(둘 다 비면 채널 알림 없음).
       GPU_AUTO_STOP_ENABLED: ${GPU_AUTO_STOP_ENABLED:-1}
       GPU_AUTO_START_ENABLED: ${GPU_AUTO_START_ENABLED:-1}
