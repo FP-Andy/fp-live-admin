@@ -95,6 +95,13 @@ jobs:
             compose build "$service"
           done
 
+          # GPU 가 꺼져 있어도 배포된다(2026-12-09) — 아래 T4 연결 확인 동안만 잠깐 켜고, 배포가 끝나면
+          # (성공·실패 모두) 배포가 켠 경우에만 다시 끈다. 그사이 GPU 일이 생겼으면 그대로 둔다(app/gpu_deploy_window.py).
+          GPU_WAS_RUNNING=unknown
+          gpu_window() { compose run --rm --no-deps -T --entrypoint python api -m app.gpu_deploy_window "$@"; }
+          restore_gpu() { if [ "$GPU_WAS_RUNNING" = false ]; then gpu_window restore || true; fi; }
+          trap 'restore_gpu; rm -f "$DEPLOY_HELPER"' EXIT
+
           # Reject a missing/invalid private account manifest before replacing
           # the running API. This check imports no DB code or delivery workers.
           compose run --rm --no-deps -T --entrypoint python api - <<'PY'
@@ -204,7 +211,20 @@ jobs:
             if ! compose exec -T -e COURTSIDE_MAP_QA=1 -e PYTHONPATH=/workspace/scripts/kbl_grayzone courtside-v2 python -m unittest test_report_map_runtime -q; then
               restore_worker; echo 'Courtside report map preflight failed'; exit 1
             fi
-            if ! compose exec -T courtside-v2 ssh -F /tmp/courtside-t4/ssh_config -o BatchMode=yes -o ConnectTimeout=25 courtside-t4 'nvidia-smi -L >/dev/null'; then
+            GPU_WAS_RUNNING="$(gpu_window ensure-on | tail -n 1)"
+            case "$GPU_WAS_RUNNING" in
+              true|false) ;;
+              *) restore_worker; echo 'GPU could not be started for the T4 check'; exit 1 ;;
+            esac
+            # 방금 켰으면 SSH 가 뜰 때까지 조금 걸린다 — 15초 간격으로 최대 3분.
+            t4_ok=false
+            for i in $(seq 1 12); do
+              if compose exec -T courtside-v2 ssh -F /tmp/courtside-t4/ssh_config -o BatchMode=yes -o ConnectTimeout=25 courtside-t4 'nvidia-smi -L >/dev/null'; then
+                t4_ok=true; break
+              fi
+              sleep 15
+            done
+            if [ "$t4_ok" != true ]; then
               restore_worker; echo 'Courtside T4 connection failed'; exit 1
             fi
           fi
