@@ -30,12 +30,21 @@ def scp(c,source,dest,**kw):return call(['scp','-q','-F',c['sshConfig'],*multipl
 def scp_many(c,sources,dest,**kw):
     """Transfer a job's immutable dispatch files over one SCP connection."""
     return call(['scp','-q','-F',c['sshConfig'],*multiplex_options(),*[str(p) for p in sources],str(dest)],**kw)
-def ensure_running(c,stage):
-    # In the EIC deployment the network-isolated worker cannot inspect or start
-    # EC2. A stopped instance produces a recoverable connection error instead.
+def ensure_running(c,stage,heartbeat=lambda:None):
+    # The isolated worker cannot start EC2. Its preparing ticket tells the API
+    # to start it; keep the lease and wait through stopping and booting.
     if c.get('transport')=='fixed-eic-broker':
         if c.get('autoStart') is not False:raise ValueError('T4 자동 시작 설정을 확인하세요.')
-        return
+        stage('GPU 작업 대기 · 서버가 켜질 때까지 기다립니다')
+        end=time.monotonic()+900
+        while time.monotonic()<end:
+            heartbeat()
+            try:
+                ssh(c,'docker info >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1',timeout=20)
+                return
+            except (RuntimeError,OSError,subprocess.TimeoutExpired):
+                time.sleep(5)
+        raise RuntimeError('GPU 서버 준비가 지연되고 있습니다. 잠시 후 이어받기를 눌러 주세요.')
     if not c.get('instanceId'):return
     import boto3
     client=boto3.client('ec2',region_name=c['region'])
@@ -220,8 +229,17 @@ def _execute(operation,payload,media,output,stage,job_id):
     if payload.get('trackingContract'):c={**c,'image':payload['trackingContract']['image']}
     job=ticket['jobId'];remote=c['workspace']+'/jobs/'+job
     try:
+        # Resuming an interrupted job is a fresh demand; verified completed
+        # results return above without waking the GPU.
+        ticket.update(state='preparing',lastSeenAt=now(),wakeRequestedAt=now());atomic(ticket_path,ticket)
+        last_wake_refresh=time.monotonic()
+        def refresh_wake():
+            nonlocal last_wake_refresh
+            if time.monotonic()-last_wake_refresh>=30:
+                ticket.update(lastSeenAt=now(),wakeRequestedAt=now());atomic(ticket_path,ticket)
+                last_wake_refresh=time.monotonic()
         clock=time.monotonic()
-        ensure_running(c,stage)
+        ensure_running(c,stage,refresh_wake)
         # Schedule before dispatch as well, so low disk does not require a
         # successful new inference before old verified duplicates are removed.
         try:
