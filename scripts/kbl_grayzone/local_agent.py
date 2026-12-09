@@ -176,8 +176,8 @@ def attempt(operation,payload,media,sha,output,ticket,ticket_path,stage,metrics)
         # A laptop-side failure (driver, memory, runtime) must not cost the
         # review deadline: the same request goes to the T4.
         ticket['localAgentError']=str(result.get('error',''))[:300]
-        for name in ('gpu-result.tar','gpu-result.json'):
-            try:(output/name).unlink()
+        for path in (output/'gpu-result.tar',output/'gpu-result.json',uploaded):
+            try:path.unlink()
             except OSError:pass
         return _fallback(ticket,ticket_path,'agent-failed',stage)
     ticket.update(state='complete',completedAt=now(),result=result,attemptTimings=metrics,
