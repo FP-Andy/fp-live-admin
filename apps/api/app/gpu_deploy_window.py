@@ -122,6 +122,7 @@ def restore(control: Callable[[str], dict] = control_request, *, session_factory
             row.warned_at = None
             row.start_pending_reason = None
             row.updated_at = now
+            gas.gpu_cost.safe(gas.gpu_cost.mark_off, db, now, "stop_request")
             _audit(db, "GPU_DEPLOY_STOP", {"reason": "deploy preflight done"}, now)
             db.commit()
     else:
