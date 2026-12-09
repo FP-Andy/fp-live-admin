@@ -8734,3 +8734,7 @@ html.fpa-embed .topbar {
 .fpa-scene-summary .fpa-panel-header { flex-wrap: wrap; row-gap: 6px; }
 .fpa-scene-summary .fpa-side-tabs button { white-space: nowrap; padding: 4px 10px; }
 .fpa-scene-summary .fpa-scene-new, .fpa-scene-summary .fpa-scene-save { white-space: nowrap; }
+/* GPU 안내 상태 줄 기본 자리 — 오른쪽 위. 좁은 화면은 상단 바(두 줄) 아래로 내려 버튼을 가리지 않게(12-09). 끌어 옮기면 그 자리. */
+.gpu-notice-corner.is-default { top: 104px; right: 24px; }
+@media (max-width: 560px) { .gpu-notice-corner.is-default { top: 158px; right: 12px; } }
+.gpu-notice-pill:active { cursor: grabbing; }

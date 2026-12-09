@@ -3,6 +3,9 @@
 import { usePathname } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { isGpuNoticePage } from '../lib/gpuNoticePaths';
+import { clampPos, loadPos, savePos, type FloatPos } from '../lib/floatingPosition';
+
+const POS_KEY = 'fpc-gpu-notice-pos';
 
 // GPU 자동 끄기 안내창 — 콘솔 전체에서 한 번만 띄운다(AdminShell). 동작은 코트사이드와 같은
 // 모듈(public/kbl-grayzone/gpu-notice.mjs)을 쓰고, 오른쪽 위 상태 한 줄로 그린다(화면을 막지 않음, 12-07).
@@ -37,6 +40,21 @@ export default function GpuNotice() {
   pathRef.current = pathname;
   const [view, setView] = useState<NoticeView | null>(null);
   const [busy, setBusy] = useState(false);
+  // 끌어서 옮긴 자리(12-09 승준 — 다른 버튼을 가리면 옮길 수 있게). null 이면 기본 자리(오른쪽 위).
+  const [pos, setPos] = useState<FloatPos | null>(null);
+  const pillRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{ dx: number; dy: number; moved: boolean } | null>(null);
+
+  useEffect(() => { setPos(loadPos(POS_KEY)); }, []);
+  useEffect(() => {
+    // 창 크기가 바뀌어도 화면 안에 남게.
+    const fit = () => setPos((p) => {
+      const el = pillRef.current;
+      return p && el ? clampPos(p, el.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }) : p;
+    });
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
 
   useEffect(() => {
     let instance: { refresh: () => void; stop: () => void } | null = null;
@@ -80,19 +98,51 @@ export default function GpuNotice() {
   const dismiss = view.dismiss;
   const close = view.close;
   const tone = view.kind === 'warning' ? 'var(--accent, #f34d0b)' : 'var(--border-ghost, #3a3a42)';
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button')) return; // 버튼은 그대로 눌린다
+    const el = pillRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    dragRef.current = { dx: e.clientX - rect.left, dy: e.clientY - rect.top, moved: false };
+    el.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  };
+  const moveDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    const el = pillRef.current;
+    if (!d || !el) return;
+    d.moved = true;
+    setPos(clampPos({ x: e.clientX - d.dx, y: e.clientY - d.dy }, el.getBoundingClientRect(),
+      { width: window.innerWidth, height: window.innerHeight }));
+  };
+  const endDrag = () => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    if (d?.moved) setPos((p) => { savePos(POS_KEY, p); return p; });
+  };
   return (
     <div
-      className="gpu-notice-corner"
-      style={{ position: 'fixed', top: 104, right: 24, zIndex: 1000, pointerEvents: 'none', maxWidth: 'min(460px, calc(100vw - 40px))' }}
+      className={`gpu-notice-corner${pos ? '' : ' is-default'}`}
+      style={{
+        position: 'fixed', zIndex: 1000, pointerEvents: 'none', maxWidth: 'min(460px, calc(100vw - 40px))',
+        ...(pos ? { left: pos.x, top: pos.y } : {}),
+      }}
     >
       <div
+        ref={pillRef}
+        onPointerDown={startDrag}
+        onPointerMove={moveDrag}
+        onPointerUp={endDrag}
+        onPointerCancel={endDrag}
+        onDoubleClick={(e) => { if ((e.target as HTMLElement).closest('button')) return; setPos(null); savePos(POS_KEY, null); }}
         className="gpu-notice-pill"
         role="status"
         aria-live="polite"
         aria-label={title}
         data-kind={view.kind}
-        title={view.text}
+        title={`${view.text}\n(끌어서 옮길 수 있어요 · 두 번 누르면 원래 자리)`}
         style={{
+          cursor: 'grab', touchAction: 'none', userSelect: 'none',
           pointerEvents: 'auto', display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap',
           padding: '8px 10px 8px 14px', borderRadius: 999, border: `1px solid ${tone}`,
           background: 'var(--surface-card, #1d2129)', color: 'var(--text, #eef0f4)',
@@ -100,6 +150,7 @@ export default function GpuNotice() {
           fontVariantNumeric: 'tabular-nums', wordBreak: 'keep-all',
         }}
       >
+        <span aria-hidden style={{ opacity: 0.45, fontSize: 12, letterSpacing: -1, marginLeft: -4 }}>⋮⋮</span>
         <span>{short}{view.progress ? ` · ${view.progress.label}` : ''}</span>
         {view.progress ? (
           <span
