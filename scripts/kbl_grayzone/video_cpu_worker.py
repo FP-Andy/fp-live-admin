@@ -6,6 +6,11 @@ No object detection, inference, network access, or source data mutation occurs.
 import hashlib,json,math,os,subprocess,sys,types
 from pathlib import Path
 import cv2,numpy as np
+# One core is the target: the review video is due the next morning while the API,
+# recording and analysts' saves share the app server. Encoders, filters and OpenCV
+# all honour this cap; the renderer is single-threaded already.
+THREADS=max(1,int(os.environ.get('KBL_VIDEO_THREADS','1')))
+cv2.setNumThreads(THREADS)
 from PIL import Image,ImageDraw,ImageFont
 from scipy.spatial.transform import Rotation,Slerp
 from video_safety import position_only
@@ -106,7 +111,49 @@ def camera_plan(scene,pose,referees=None,allow_incomplete_crew=False):
    frames.append((R,-R@c,hide,b[4],a[2]*(1-u)+b[2]*u))
  return frames,K,R0,t0
 
+def build_video(ffmpeg,source,insert,output,job,idx,count,n_insert):
+ """Step 2: original + 3D insert. Smart-cut first; any miss rebuilds with the full re-encode.
+ Returns (outputFrames, boundary frame differences, assembly record, audioPresent)."""
+ cut=idx+1;duration=n_insert/30;output=Path(output);job=Path(job)
+ probe=subprocess.run([ffmpeg,'-hide_banner','-i',str(source)],capture_output=True,text=True);audio='Audio:' in probe.stderr
+ def full_reencode():
+  vf=f'[0:v]split=2[b][a];[b]trim=end_frame={cut},setpts=N/(30*TB),setsar=1[v0];[1:v]trim=end_frame={n_insert},setpts=N/(30*TB),setsar=1[v1];[a]trim=start_frame={cut},setpts=N/(30*TB),setsar=1[v2];[v0][v1][v2]concat=n=3:v=1:a=0[v]'
+  if audio:
+   vf+=f';[0:a]asplit=2[ab][aa];[ab]atrim=end={cut/30:.9f},asetpts=PTS-STARTPTS[a0];anullsrc=r=48000:cl=stereo,atrim=duration={duration:.9f}[a1];[aa]atrim=start={cut/30:.9f},asetpts=PTS-STARTPTS[a2];[a0][a1][a2]concat=n=3:v=0:a=1[a]'
+  cmd=[ffmpeg,'-n','-hide_banner','-loglevel','error','-filter_threads',str(THREADS),'-threads',str(THREADS),'-i',str(source),'-threads',str(THREADS),'-i',str(insert),'-filter_complex',vf,'-map','[v]']+(['-map','[a]','-c:a','aac','-b:a','128k'] if audio else ['-an'])+['-r','30','-fps_mode','cfr','-c:v','libx264','-preset','fast','-crf','17','-pix_fmt','yuv420p','-threads',str(THREADS),'-movflags','+faststart',str(output)]
+  subprocess.run(cmd,check=True)
+ def verify(copied=()):
+  subprocess.run([ffmpeg,'-hide_banner','-loglevel','error','-threads',str(THREADS),'-i',str(output),'-f','null','-'],check=True);capture=cv2.VideoCapture(str(output));actual=round(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+  if actual!=count+n_insert:capture.release();raise ValueError('완성 영상의 프레임 수가 원본과 일치하지 않습니다.')
+  original=cv2.VideoCapture(str(source));diffs=[]
+  try:
+   for a,b in ((0,0),(idx,idx),(cut,cut+n_insert),(count-1,actual-1)):
+    original.set(cv2.CAP_PROP_POS_FRAMES,a);capture.set(cv2.CAP_PROP_POS_FRAMES,b);ok1,one=original.read();ok2,two=capture.read()
+    if not ok1 or not ok2:raise ValueError('원본 전후 프레임을 검증하지 못했습니다.')
+    difference=float(np.abs(one.astype(np.float32)-two.astype(np.float32)).mean());diffs.append(difference)
+    if difference>=8:raise ValueError('원본 재개 프레임 검증에 실패했습니다.')
+   # Stream-copied source GOPs must decode exactly like the original.
+   for a,b in copied:
+    original.set(cv2.CAP_PROP_POS_FRAMES,a);capture.set(cv2.CAP_PROP_POS_FRAMES,b);ok1,one=original.read();ok2,two=capture.read()
+    if not ok1 or not ok2 or not np.array_equal(one,two):raise ValueError('복사한 원본 구간이 원본과 다릅니다.')
+  finally:original.release();capture.release()
+  return actual,diffs
+ import shutil,video_smartcut
+ assembly={'method':'smartcut','fallbackReason':None,'splice':None,'threads':THREADS};work=job/'smartcut.tmp'
+ try:
+  splice=video_smartcut.assemble(ffmpeg,source,insert,idx,count,n_insert,audio,output,work,THREADS)
+  actual,diffs=verify(video_smartcut.copied_frame_pairs(splice,count,n_insert));assembly['splice']=splice
+ except (video_smartcut.Fallback,ValueError,subprocess.CalledProcessError,OSError) as exc:
+  # Fallback rule: any precondition, join or verification miss -> rebuild with the full re-encode.
+  assembly.update(method='full-reencode',fallbackReason=str(exc)[:300]);output.unlink(missing_ok=True)
+  emit('원본 영상과 연결 · 기존 방식으로 다시 만듦',0,1)
+  full_reencode();actual,diffs=verify()
+ finally:shutil.rmtree(work,ignore_errors=True)
+ return actual,diffs,assembly,audio
+
 def main(job_dir):
+ try:os.nice(10)   # yield to interactive saves and recording on the shared server
+ except OSError:pass
  job=Path(job_dir);data=read(job/'inputs.json');scene=read(job/'scene.json');pose=read(job/('render-pose.json' if data.get('experimentalPose') else 'pose.json'));assets=read(job/('render-meshes.json' if data.get('experimentalPose') else 'meshes.json'))['assets'];library=read(job/'human-library.json')['assets'];source=Path(data['sourcePath']);ffmpeg=data['ffmpegPath']
  for name,expected in data['inputHashes'].items():
   path=source if name=='source' else job/name
@@ -118,7 +165,7 @@ def main(job_dir):
  orientation=data.get('playerOrientation','map');mesh,fallback=mesh_data(scene,pose,assets,library,orientation);frames,K,R,t=camera_plan(scene,pose,data.get('referees'),data.get('allowIncompleteCrew',False));context=types.ModuleType('video_scene_context');context.pose=pose;context.scene=scene;context.R=R;context.t=t;sys.modules['video_scene_context']=context
  import video_renderer_cpu as render
  render.prepare(mesh,{});font=ImageFont.truetype(data['fontPath'],34);insert=job/'insert.tmp.mp4';output=job/'output.tmp.mp4'
- command=[ffmpeg,'-n','-hide_banner','-loglevel','error','-f','rawvideo','-pix_fmt','bgr24','-s','1920x1080','-r','30','-i','-','-an','-c:v','libx264','-preset','veryfast','-crf','17','-pix_fmt','yuv420p',str(insert)]
+ command=[ffmpeg,'-n','-hide_banner','-loglevel','error','-f','rawvideo','-pix_fmt','bgr24','-s','1920x1080','-r','30','-i','-','-an','-c:v','libx264','-preset','veryfast','-crf','17','-pix_fmt','yuv420p','-threads',str(THREADS),str(insert)]
  proc=subprocess.Popen(command,stdin=subprocess.PIPE);emit('3D 장면 생성',0,len(frames))
  try:
   for i,(R,t,hide,label,focal) in enumerate(frames):
@@ -138,23 +185,9 @@ def main(job_dir):
    if i%30==0:emit('3D 장면 생성',i,len(frames))
  finally:proc.stdin.close()
  if proc.wait()!=0:raise RuntimeError('3D 화면 인코딩에 실패했습니다.')
- emit('원본 영상과 연결',0,1);cut=idx+1;duration=len(frames)/30
- probe=subprocess.run([ffmpeg,'-hide_banner','-i',str(source)],capture_output=True,text=True);audio='Audio:' in probe.stderr
- vf=f'[0:v]split=2[b][a];[b]trim=end_frame={cut},setpts=N/(30*TB),setsar=1[v0];[1:v]trim=end_frame={len(frames)},setpts=N/(30*TB),setsar=1[v1];[a]trim=start_frame={cut},setpts=N/(30*TB),setsar=1[v2];[v0][v1][v2]concat=n=3:v=1:a=0[v]'
- if audio:
-  vf+=f';[0:a]asplit=2[ab][aa];[ab]atrim=end={cut/30:.9f},asetpts=PTS-STARTPTS[a0];anullsrc=r=48000:cl=stereo,atrim=duration={duration:.9f}[a1];[aa]atrim=start={cut/30:.9f},asetpts=PTS-STARTPTS[a2];[a0][a1][a2]concat=n=3:v=0:a=1[a]'
- cmd=[ffmpeg,'-n','-hide_banner','-loglevel','error','-i',str(source),'-i',str(insert),'-filter_complex',vf,'-map','[v]']+(['-map','[a]','-c:a','aac','-b:a','128k'] if audio else ['-an'])+['-r','30','-fps_mode','cfr','-c:v','libx264','-preset','fast','-crf','17','-pix_fmt','yuv420p','-movflags','+faststart',str(output)]
- subprocess.run(cmd,check=True);subprocess.run([ffmpeg,'-hide_banner','-loglevel','error','-i',str(output),'-f','null','-'],check=True);capture=cv2.VideoCapture(str(output));actual=round(capture.get(cv2.CAP_PROP_FRAME_COUNT))
- if actual!=count+len(frames):raise ValueError('완성 영상의 프레임 수가 원본과 일치하지 않습니다.')
- original=cv2.VideoCapture(str(source));diffs=[]
- try:
-  for a,b in ((0,0),(idx,idx),(cut,cut+len(frames)),(count-1,actual-1)):
-   original.set(cv2.CAP_PROP_POS_FRAMES,a);capture.set(cv2.CAP_PROP_POS_FRAMES,b);ok1,one=original.read();ok2,two=capture.read()
-   if not ok1 or not ok2:raise ValueError('원본 전후 프레임을 검증하지 못했습니다.')
-   difference=float(np.abs(one.astype(np.float32)-two.astype(np.float32)).mean());diffs.append(difference)
-   if difference>=8:raise ValueError('원본 재개 프레임 검증에 실패했습니다.')
- finally:original.release();capture.release()
+ emit('원본 영상과 연결',0,1);cut=idx+1
+ actual,diffs,assembly,audio=build_video(ffmpeg,source,insert,output,job,idx,count,len(frames))
  for name,expected in data['inputHashes'].items():
   if sha(source if name=='source' else job/name)!=expected:raise ValueError('제작 중 입력이 변경되어 결과를 보관하지 않았습니다.')
- (job/'result.json').write_text(json.dumps({'videoSha256':sha(output),'sourceFrames':count,'outputFrames':actual,'selectedFrame':idx,'resumeSourceFrame':cut,'insertFrames':len(frames),'frameDifference':diffs,'fallbackPeople':fallback,'positionOnlyPeople':sorted(e['id'] for e in scene['state']['entities'] if position_only(e)),'playerOrientation':orientation,'modelStyle':'uniform-mannequin-v1','audioPresent':audio,'caveat':('확인된 두 심판 시점만 표시하며 세 번째 심판의 위치와 시점은 확인되지 않았습니다. ' if data.get('allowIncompleteCrew') and len(scene['crewAnalysis']['rows'])==2 else '')+('영상 카메라는 저장된 2D 배치를 바탕으로 구성했고 선수는 기본 자세입니다. ' if pose.get('videoCameraProvenance',{}).get('method')=='saved-map-and-image-footpoints' else '영상 카메라는 검토된 코트 기준점으로 산출한 추정값이며 2D 관절은 3D에 반영하지 않은 기본 자세입니다. ' if pose.get('videoCameraProvenance') else '')+('자세 보정 비교본이며 기존 리포트 시야 계산과 형상이 다를 수 있습니다. ' if data.get('experimentalPose') else '')+('선수의 몸 방향은 중계 프레임 추정으로 2D 지도 몸 방향과 다를 수 있고, 이에 따라 시야 가림이 달라질 수 있습니다. ' if orientation=='source' else '')+'선택된 정지 장면의 자세·시점·카메라는 추정입니다. 심판은 서 있는 기본 자세이며 광각 위치 전용 심판의 몸과 시점도 가정입니다.'},ensure_ascii=False));emit('영상 검증 완료',1,1)
+ (job/'result.json').write_text(json.dumps({'videoSha256':sha(output),'sourceFrames':count,'outputFrames':actual,'selectedFrame':idx,'resumeSourceFrame':cut,'insertFrames':len(frames),'frameDifference':diffs,'fallbackPeople':fallback,'positionOnlyPeople':sorted(e['id'] for e in scene['state']['entities'] if position_only(e)),'playerOrientation':orientation,'modelStyle':'uniform-mannequin-v1','audioPresent':audio,'assembly':assembly,'caveat':('확인된 두 심판 시점만 표시하며 세 번째 심판의 위치와 시점은 확인되지 않았습니다. ' if data.get('allowIncompleteCrew') and len(scene['crewAnalysis']['rows'])==2 else '')+('영상 카메라는 저장된 2D 배치를 바탕으로 구성했고 선수는 기본 자세입니다. ' if pose.get('videoCameraProvenance',{}).get('method')=='saved-map-and-image-footpoints' else '영상 카메라는 검토된 코트 기준점으로 산출한 추정값이며 2D 관절은 3D에 반영하지 않은 기본 자세입니다. ' if pose.get('videoCameraProvenance') else '')+('자세 보정 비교본이며 기존 리포트 시야 계산과 형상이 다를 수 있습니다. ' if data.get('experimentalPose') else '')+('선수의 몸 방향은 중계 프레임 추정으로 2D 지도 몸 방향과 다를 수 있고, 이에 따라 시야 가림이 달라질 수 있습니다. ' if orientation=='source' else '')+'선택된 정지 장면의 자세·시점·카메라는 추정입니다. 심판은 서 있는 기본 자세이며 광각 위치 전용 심판의 몸과 시점도 가정입니다.'},ensure_ascii=False));emit('영상 검증 완료',1,1)
 if __name__=='__main__':main(sys.argv[1])
