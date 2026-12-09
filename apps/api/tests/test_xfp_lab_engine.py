@@ -22,6 +22,78 @@ def profile(actor="attacker", match="match", player="verified-player", **values)
 
 
 class XfpLabEngineTest(TestCase):
+    def test_verified_coverage_restores_own_evidence_without_changing_action_scores(self):
+        geometry = {"start_xy": [22, 29], "end_xy": [35, 29],
+                    "attack_direction": "right", "direction_source": "fpa_row"}
+        source = {"events": [
+            event("buildout", actor="defender", profile_bound=True, axis_context=["own_half", "own_buildup"],
+                  observation=geometry, candidate_coverage_path_verified=True,
+                  pass_receiver_verified=True, receiver_actor_id="teammate"),
+            event("unverified", actor="unverified", profile_bound=True, axis_context=["own_half", "own_buildup"],
+                  observation=geometry, pass_receiver_verified=True, receiver_actor_id="teammate"),
+            event("receipt", actor="teammate", profile_bound=True, candidate_coverage_path_verified=True,
+                  observation={**geometry, "end_xy": [88, 34]}, chance_tag=False,
+                  pass_receiver_verified=True, receiver_actor_id="forward"),
+            event("carry", "Dribble", actor="midfielder", profile_bound=True, epv_delta=.035,
+                  candidate_axis_context=["attacking_move", "verified_attacking_carry"]),
+            event("loose", "Cutout", actor="defender", profile_bound=True, possession_outcome="loose",
+                  pc_before=-.3, pc_after=.4, pc_state="independent_frames", pc_event_aligned=True,
+                  pc_min_tags=3, pc_same_point=True),
+        ], "profiles": [profile("defender", player="d", position="DF"),
+                        profile("unverified", player="u", position="DF"),
+                        profile("forward", player="f"), profile("midfielder", player="m", position="MF")],
+            "published": {"events": [], "profiles": [{"source": "production_request_radar"}]}}
+        settings = {"midfieldOutcomeEvidence": True}
+        before = compare(source, settings)
+        after = compare(source, settings | {"verifiedCoverageEvidence": True})
+        self.assertEqual(before["baseline"], after["baseline"])
+        self.assertEqual(before["published"], after["published"])
+        self.assertEqual(before["candidate"]["distributions"]["actions"], after["candidate"]["distributions"]["actions"])
+        self.assertEqual(before["candidate"]["scoredEventCount"], after["candidate"]["scoredEventCount"])
+
+        def counts(result):
+            return {(row["actorId"], axis["id"]): axis["evidenceCount"]
+                    for row in result["candidate"]["profiles"] for axis in row["axes"]}
+
+        previous, current = counts(before), counts(after)
+        for key in (("defender", "DF1"), ("defender", "DF5"), ("forward", "FW3"), ("midfielder", "MF4")):
+            self.assertEqual((previous[key], current[key]), (0, 1), key)
+        self.assertEqual((previous["defender", "DF2"], current["defender", "DF2"]), (1, 0))
+        self.assertEqual(current["unverified", "DF5"], 0)
+
+    def test_verified_coverage_keeps_gates_after_weight_edit(self):
+        row = event("run", "Penetration", profile_bound=True, attacking_position_geometry_verified=True,
+                    provenance={"tags": ["Off-ball Run", "Success"]},
+                    observation={"start_xy": [54, 30], "end_xy": [92, 34], "attack_direction": "right"})
+        source = {"events": [row], "profiles": [profile(position="MF")]}
+        settings = {"verifiedCoverageEvidence": True,
+                    "axisWeights": {"MF4": {"G-SHOT": 90, "OFF_BALL_RUN_POSITION": 10}}}
+        self.assertEqual(compare(source, settings)["candidate"]["distributions"]["axes"]["MF4"]["observedCount"], 1)
+        with self.assertRaisesRegex(ValueError, "unknown weight key"):
+            compare(source, {"axisWeights": settings["axisWeights"]})
+
+    def test_verified_buildout_uses_completed_forward_actions_without_a_zone_gate(self):
+        geometry = {"start_xy": [76, 30], "end_xy": [88, 32],
+                    "attack_direction": "right", "direction_source": "fpa_row"}
+        source = {"events": [
+            event("pass", actor="passer", profile_bound=True, observation=geometry,
+                  epv_delta=.03, candidate_coverage_path_verified=True,
+                  pass_receiver_verified=True, receiver_actor_id="teammate"),
+            event("carry", "Dribble", actor="carrier", profile_bound=True, observation=geometry, epv_delta=.045),
+            event("conflict", actor="conflict", profile_bound=True, observation=geometry, epv_delta=.035,
+                  candidate_coverage_geometry_conflict=True),
+            event("lost", actor="lost", profile_bound=True, observation=geometry, epv_delta=.035,
+                  possession_outcome="opponent_controlled"),
+        ], "profiles": [profile(actor, player=actor, position="DF")
+                        for actor in ("passer", "carrier", "conflict", "lost")]}
+        original = compare(source)["candidate"]
+        revised = compare(source, {"verifiedCoverageEvidence": True})["candidate"]
+        self.assertEqual(original["distributions"]["actions"], revised["distributions"]["actions"])
+        self.assertEqual(original["distributions"]["axes"]["DF5"]["observedCount"], 0)
+        buildout = [next(a for a in p["axes"] if a["id"] == "DF5") for p in revised["profiles"]]
+        self.assertEqual([axis["evidenceCount"] for axis in buildout], [1, 1, 0, 0])
+        self.assertGreater(buildout[0]["displayScore"], 58)
+
     def test_midfield_outcomes_use_the_own_event_and_scope_only_three_axes(self):
         source = {
             "events": [event("complete", "Pass", actor="passer"),

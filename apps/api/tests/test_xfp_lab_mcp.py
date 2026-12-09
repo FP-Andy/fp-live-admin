@@ -14,8 +14,9 @@ from sqlalchemy.pool import StaticPool
 from app import xfp_lab_api, xfp_lab_mcp, xfp_lab_mcp_auth
 from app.auth import COOKIE_NAME
 from app.auth_security import fingerprint
-from app.models import AdminAccount, AuditLog, AuthSession, User, XfpLabMcpPreview, XfpLabVersion
+from app.models import AdminAccount, AuditLog, AuthSession, User, XfpLabCanonicalRevision, XfpLabMcpPreview, XfpLabRelease, XfpLabVersion
 from app.xfp_lab_engine import compare
+from app.xfp_lab_engine.catalog import definitions_for_draft
 from test_xfp_lab_engine import event, profile
 
 
@@ -24,7 +25,8 @@ class XfpLabMcpTest(TestCase):
         db = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
         self.addCleanup(db.dispose)
         self.db = db
-        for model in (User, AdminAccount, AuthSession, AuditLog, XfpLabVersion, XfpLabMcpPreview):
+        for model in (User, AdminAccount, AuthSession, AuditLog, XfpLabVersion, XfpLabMcpPreview,
+                      XfpLabRelease, XfpLabCanonicalRevision):
             model.__table__.create(db)
         browser_session = "v2_test_session"
         with Session(db) as session:
@@ -136,11 +138,155 @@ class XfpLabMcpTest(TestCase):
         version = self.tool("get_xfp_lab_context", {"versionId": saved["version"]["id"]})["version"]
         self.assertEqual(version["changes"], {"axisWeights": {}, "midfieldOutcomeEvidence": True})
 
+    def test_verified_coverage_preview_and_save_preserve_the_experiment(self):
+        preview = self.tool("preview_xfp_lab_draft", {"requestIds": [496],
+                            "changes": {"verifiedCoverageEvidence": True}, "axisIds": ["FW3"]})
+        self.assertEqual(preview["settingsDiff"]["verifiedCoverageEvidence"], {"before": False, "after": True})
+        self.assertFalse(preview["publishedScoresChanged"])
+        saved = self.tool("save_xfp_lab_draft", {"previewId": preview["previewId"], "name": "경기 근거 검증"})
+        request = self.client.get(f"/api/fpa/xfp-lab/versions/{saved['version']['id']}")
+        self.assertEqual(request.json()["changes"], {"verifiedCoverageEvidence": True})
+
+    def test_axis_conditions_can_be_saved_reopened_and_reset_with_mcp(self):
+        axis = "FW2"
+        conditions = {axis: {"P-PASS": {"enabled": False}}}
+        preview = self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {
+            "axisConditions": conditions, "gkLongDistributionMinMeters": 20,
+        }})
+        self.assertEqual(preview["settingsDiff"]["axisConditions"][axis]["after"], conditions[axis])
+        self.assertEqual(preview["settingsDiff"]["gkLongDistributionMinMeters"], {"before": None, "after": 20})
+        self.assertTrue({"GK4", "GK5"} <= preview["comparison"]["axes"].keys())
+        before_after = preview["comparison"]["axes"][axis]
+        self.assertEqual((before_after["before"]["observedCount"], before_after["after"]["observedCount"]), (1, 0))
+        saved = self.tool("save_xfp_lab_draft", {"previewId": preview["previewId"], "name": "축 반영 조건 검증"})
+        version = self.tool("get_xfp_lab_context", {"versionId": saved["version"]["id"]})["version"]
+        self.assertEqual(version["changes"]["axisConditions"], conditions)
+        self.assertEqual(version["changes"]["gkLongDistributionMinMeters"], 20)
+        reset = self.tool("preview_xfp_lab_draft", {
+            "baseVersionId": version["id"], "resetOverrides": {"axisConditions": [axis]},
+            "changes": {"gkLongDistributionMinMeters": None},
+        })
+        self.assertEqual(reset["settingsDiff"]["gkLongDistributionMinMeters"], {"before": 20, "after": None})
+        before_after = reset["comparison"]["axes"][axis]
+        self.assertEqual((before_after["before"]["observedCount"], before_after["after"]["observedCount"]), (0, 1))
+        self.assertFalse(reset["publishedScoresChanged"])
+
+    def test_df2_teammate_credit_can_be_saved_partially_changed_and_reset(self):
+        setting = "df2TeammateCredit"
+        baseline = {"verifiedCoverageEvidence": True}
+        self.assertIsNone(definitions_for_draft(baseline)[1][setting])
+        base = self.client.post("/api/fpa/xfp-lab/versions", json={
+            "name": "기존 버전", "scope": "selected", "requestIds": [496], "changes": baseline,
+        }).json()
+        preview = self.tool("preview_xfp_lab_draft", {
+            "baseVersionId": base["id"], "changes": {setting: {}},
+        })
+        effective = {"radiusMeters": 10, "maxFactor": 0.9, "minFactor": 0.3, "maxTeammates": 2}
+        self.assertEqual(preview["settingsDiff"][setting], {"before": None, "after": effective})
+        self.assertIn("DF2", preview["comparison"]["axes"])
+        saved = self.tool("save_xfp_lab_draft", {"previewId": preview["previewId"], "name": "협력 수비 검증"})
+        context = self.tool("get_xfp_lab_context", {"versionId": saved["version"]["id"], "includeCatalog": True})
+        self.assertEqual(context["version"]["changes"][setting], effective)
+        self.assertEqual(definitions_for_draft(context["version"]["changes"])[1][setting], effective)
+        self.assertEqual(context["catalog"][setting]["defaults"], effective)
+        partial = self.tool("preview_xfp_lab_draft", {
+            "baseVersionId": saved["version"]["id"], "changes": {setting: {"minFactor": 0.4}},
+        })
+        self.assertEqual(partial["settingsDiff"][setting]["after"], {**effective, "minFactor": 0.4})
+        explicit_radius = self.tool("preview_xfp_lab_draft", {
+            "baseVersionId": saved["version"]["id"], "changes": {setting: {"radiusMeters": 8}},
+        })
+        self.assertEqual(explicit_radius["settingsDiff"][setting]["after"], {**effective, "radiusMeters": 8})
+        reset = self.tool("preview_xfp_lab_draft", {
+            "baseVersionId": saved["version"]["id"], "changes": {setting: None},
+        })
+        self.assertEqual(reset["settingsDiff"][setting], {"before": effective, "after": None})
+        self.assertIn("DF2", reset["comparison"]["axes"])
+        self.assertFalse(reset["publishedScoresChanged"])
+        self.assertEqual(self.tool("get_xfp_lab_context", {"versionId": base["id"]})["version"]["changes"], baseline)
+
+    def test_df2_teammate_credit_rejects_invalid_values_before_match_reads(self):
+        invalid = ({"radiusMeters": 31}, {"minFactor": 0.8, "maxFactor": 0.5}, {"maxTeammates": 1.5}, {"unknown": 1})
+        for setting in invalid:
+            with self.subTest(setting=setting):
+                self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {
+                    "verifiedCoverageEvidence": True, "df2TeammateCredit": setting,
+                }}, expect_error=True)
+        self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {"df2TeammateCredit": {}}}, expect_error=True)
+        self.load.assert_not_called()
+
+    def test_axis_calibration_can_be_saved_partially_changed_and_reset(self):
+        setting = "axisCalibration"
+        self.assertIsNone(definitions_for_draft({})[1][setting])
+        references = {"FW2": {"mean": 64, "stdev": 6, "players": 14},
+                      "MF4": {"mean": 70, "stdev": 4, "players": 5}}
+        preview = self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {setting: {"references": references}}})
+        defaults = {"targetMean": 75, "targetSigma": 8, "maxSpreadMultiplier": 1.5}
+        effective = {**defaults, "references": references}
+        self.assertEqual(preview["settingsDiff"][setting], {"before": None, "after": effective})
+        self.assertTrue(references.keys() <= preview["comparison"]["axes"].keys())
+        saved = self.tool("save_xfp_lab_draft", {"previewId": preview["previewId"], "name": "축 점수 보정 실험"})
+        version_id = saved["version"]["id"]
+        context = self.tool("get_xfp_lab_context", {"versionId": version_id, "includeCatalog": True})
+        self.assertEqual(context["version"]["changes"][setting], effective)
+        self.assertEqual(context["catalog"][setting]["defaults"], defaults)
+        self.assertEqual(context["catalog"][setting]["referenceStatus"], "provisional")
+        self.assertTrue(context["catalog"][setting]["supportsPreserveSpread"])
+        self.assertEqual(definitions_for_draft(context["version"]["changes"])[1][setting], effective)
+        unchanged = self.tool("preview_xfp_lab_draft", {"baseVersionId": version_id})
+        self.assertNotIn(setting, unchanged["settingsDiff"])
+        self.assertTrue(references.keys() <= unchanged["comparison"]["axes"].keys())
+        replacement = {"mean": 61, "stdev": 9, "players": 16, "preserveSpread": True}
+        partial = self.tool("preview_xfp_lab_draft", {"baseVersionId": version_id, "changes": {
+            setting: {"targetSigma": 9, "references": {"FW2": replacement}},
+        }})
+        self.assertEqual(partial["settingsDiff"][setting]["after"], {
+            **effective, "targetSigma": 9, "references": {**references, "FW2": replacement},
+        })
+        metadata = partial["comparison"]["axes"]["FW2"]["after"]["calibration"]
+        self.assertTrue(metadata["preserveSpread"])
+        self.assertEqual(metadata["appliedMultiplier"], 1)
+        updated = self.tool("save_xfp_lab_draft", {"previewId": partial["previewId"], "name": "평균만 보정"})
+        reopened = self.tool("get_xfp_lab_context", {"versionId": updated["version"]["id"]})
+        self.assertEqual(reopened["version"]["changes"][setting]["references"]["FW2"], replacement)
+        reset = self.tool("preview_xfp_lab_draft", {"baseVersionId": version_id, "changes": {setting: None}})
+        self.assertEqual(reset["settingsDiff"][setting], {"before": effective, "after": None})
+        self.assertTrue(references.keys() <= reset["comparison"]["axes"].keys())
+        self.assertFalse(reset["publishedScoresChanged"])
+
+    def test_axis_calibration_rejects_invalid_references_before_match_reads(self):
+        valid = {"mean": 68, "stdev": 7, "players": 2}
+        invalid = ({"targetMean": 91, "references": {"MF4": valid}}, {"references": {}},
+                   {"references": {"MF7": valid}}, {"references": {"MF4": {**valid, "stdev": 0}}},
+                   {"references": {"MF4": {**valid, "stdev": 26}}}, {"references": {"MF4": {**valid, "players": 1}}},
+                   {"references": {"MF4": {**valid, "players": True}}}, {"references": {"MF4": {**valid, "mean": 49}}},
+                   {"references": {"MF4": {"mean": 68, "players": 2}}},
+                   {"references": {"MF4": {**valid, "preserveSpread": "true"}}})
+        for setting in invalid:
+            with self.subTest(setting=setting):
+                self.tool("preview_xfp_lab_draft", {"requestIds": [496], "changes": {"axisCalibration": setting}},
+                          expect_error=True)
+                with self.assertRaises(ValueError):
+                    definitions_for_draft({"axisCalibration": setting})
+        self.load.assert_not_called()
+
+    def test_axis_calibration_summary_retains_compact_unmapped_distribution(self):
+        metadata = {"state": "PROVISIONAL_REFERENCE", "referencePlayers": 2, "targetMean": 75}
+        summary = xfp_lab_mcp._axis_summary({
+            "calibration": metadata, "observed": {"mean": 75, "density": [1]},
+            "rawObserved": {"mean": 64, "density": [1]}, "playerCoverage": {"profiledPlayers": 2, "scoredPlayers": 2},
+        })
+        self.assertEqual(summary["calibration"], metadata)
+        self.assertEqual(summary["observed"], {"mean": 75})
+        self.assertEqual(summary["rawObserved"], {"mean": 64})
+
     def test_protocol_discovery_and_reset_are_independent_of_match_io(self):
         list_tools = self.client.post("/api/mcp/xfp-lab", headers=self.token, json={
             "jsonrpc": "2.0", "id": 2, "method": "tools/list",
         })
-        self.assertEqual(len(list_tools.json()["result"]["tools"]), 4)
+        advertised = {row["name"]: row for row in list_tools.json()["result"]["tools"]}
+        self.assertEqual(len(advertised), 5)
+        self.assertTrue(advertised["get_xfp_lab_release_manifest"]["annotations"]["readOnlyHint"])
         notification = self.client.post("/api/mcp/xfp-lab", headers=self.token, json={
             "jsonrpc": "2.0", "method": "notifications/initialized",
         })

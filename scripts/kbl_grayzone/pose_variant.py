@@ -99,6 +99,18 @@ def pending_placed_people(scene,pose):
  entities={e['id']:e for e in scene['state']['entities']}
  return [p for p in pose['people'] if (e:=entities.get(p['id'])) and e['role']=='player' and not p.get('spatialEligible',True) and p.get('imageSource','broadcast')=='broadcast']
 
+def reviewed_low_confidence_joints(person,record,job_id):
+ """Use only explicit visibility labels for the exact current image pose."""
+ from fit_pose import THRESHOLD
+ if not job_id or not record or record.get('jobId')!=job_id:return {}
+ review=(record.get('reviewedPeople') or {}).get(person.get('id')) or {}
+ if person.get('role')!='player' or review.get('role')!='player' or review.get('keypoints')!=person.get('keypoints'):return {}
+ visibility=review.get('visibility');scores=person.get('scores');points=person.get('keypoints')
+ if not all(isinstance(x,list) and len(x)==17 for x in (visibility,scores,points)):return {}
+ manual=person.get('manualJoints') or {}
+ return {str(i):{'visibility':visibility[i],'source':'reviewed-2d-visibility'} for i in range(5,17)
+         if type(visibility[i]) is int and visibility[i] in (1,2) and isinstance(scores[i],(int,float)) and scores[i]<THRESHOLD and str(i) not in manual}
+
 def approved_neutral(case,event,scene,pending=None):
  """Return a reviewer-approved exception only for this exact saved scene."""
  capture=scene.get('captureId');variant=scene.get('poseVariantId')
@@ -141,25 +153,44 @@ def lift_placed_people(case,event,scene,pose,mesh,path):
  import video_pose_refit as refit
  from fit_pose import fit
  entities={e['id']:e for e in scene['state']['entities']};missing=[]
+ review=broadcast_pose.current(case,event) if pose.get('jobId') else None
  for person in pending_placed_people(scene,pose):
   entity=entities.get(person['id'])
   if any(len(person.get(k,[]))!=17 for k in ('keypoints','scores','depth')):raise ValueError('배치된 선수의 관절 자료가 부족합니다. 관절 검수를 확인하세요.')
   p=copy.deepcopy(person);p.update(role='player',x=entity['x'],y=entity['y'],spatialEligible=True,spatialReason=None)
+  reviewed=reviewed_low_confidence_joints(person,review,pose.get('jobId'))
+  if reviewed:
+   p['reviewedImageJoints']=reviewed
+   # The fitter already validates edited image joints and their bone geometry.
+   # Supply reviewed points for this calculation, without rewriting user edits.
+   p['manualJoints']=copy.deepcopy(person.get('manualJoints') or {})
+   p['manualJoints'].update({i:copy.deepcopy(person['keypoints'][int(i)]) for i in reviewed})
   missing.append(p)
  if not missing:return None
  anchors,camera,provenance=placed_people_camera(case,event,scene,pose)
  fitted=copy.deepcopy(pose);fitted.update(people=missing,anchors=anchors,cameraOverride=camera)
  fitted=fit(fitted)
+ original={p['id']:p for p in pose['people']}
+ for p in fitted['people']:
+  if p.get('reviewedImageJoints'):
+   if 'manualJoints' in original[p['id']]:p['manualJoints']=copy.deepcopy(original[p['id']]['manualJoints'])
+   else:p.pop('manualJoints',None)
  row,new_mesh=refit.build(refit.prepare(scene,fitted),path,'placed2d')
  built={p['id']:p for p in row['people'] if p.get('accepted') and p.get('meshKey') in new_mesh.get('assets',{})}
- if not built:raise RuntimeError('배치된 선수의 관절로 안전한 3D 인체를 만들지 못했습니다.')
+ if not built:
+  accepted=sum(bool(p.get('accepted')) for p in fitted['people'])
+  meshes=sum(p.get('meshKey') in new_mesh.get('assets',{}) for p in row['people'])
+  heights=','.join(str(round(p.get('spineDirection',[0,0,0])[2],2)) for p in fitted['people'])
+  raise RuntimeError(f'배치된 선수의 관절로 안전한 3D 인체를 만들지 못했습니다. (진단: 통과 {accepted}/{len(missing)}, 메시 {meshes}, 초점 {round(camera["K"][0][0])}, 척추 {heights})')
  result=copy.deepcopy(pose);result['camera']=camera
  if provenance:result['videoCameraProvenance']=provenance
  result['people']=[copy.deepcopy(built.get(p['id'],p)) for p in pose['people']]
  result['limitations']=[s for s in result.get('limitations',[]) if s not in ('Image keypoints only; court coordinates unresolved','No camera calibration, 3D geometry, or occlusion result')]
  result['limitations'].append('Reviewed 2D joints lifted using saved map positions and a provisional court camera; depth is inferred.')
+ if any(any(j['visibility']==1 for j in p.get('reviewedImageJoints',{}).values()) for p in built.values()):
+  result['limitations'].append('Occluded reviewed image joints are estimated; the resulting body shape and occlusion are uncertain.')
  merged=copy.deepcopy(mesh);merged.setdefault('assets',{}).update(new_mesh['assets'])
- audit={p['id']:{'method':'placed-reviewed-2d-joints','cameraSource':camera.get('source','saved-pose-camera'),'depth':'inferred'} for p in missing if p['id'] in built}
+ audit={p['id']:{'method':'placed-reviewed-2d-joints','cameraSource':camera.get('source','saved-pose-camera'),'depth':'inferred',**({'reviewedImageJoints':p['reviewedImageJoints']} if p.get('reviewedImageJoints') else {})} for p in missing if p['id'] in built}
  return result,merged,audit
 
 def create(case,event,capture_id):
@@ -171,7 +202,10 @@ def create(case,event,capture_id):
   if not scene or scene['captureId']!=capture_id:raise RuntimeError('저장된 공간 장면이 변경됐습니다. 다시 불러오세요.')
   base=broadcast_pose.validate_pose(case,event,scene['poseJobId'],scene['state']['entities'])
   previous=reusable(case,event,scene,base)
-  if previous:return previous
+  if previous:
+   pending=pending_placed_people(scene,previous['pose'])
+   review=broadcast_pose.current(case,event) if pending else None
+   if not any(reviewed_low_confidence_joints(p,review,base.get('jobId')) for p in pending):return previous
   import pose_jobs
   base_mesh=json.loads((pose_jobs.folder(base['jobId'])/'meshes.json').read_text())
   working,working_mesh=base,base_mesh

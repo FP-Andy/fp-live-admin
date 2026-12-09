@@ -9,9 +9,9 @@ import { LabAxisOverviewCharts } from './LabAxisOverviewCharts';
 import { LabCalibration } from './LabCalibration';
 import { LabCalibrationIndex } from './LabCalibrationIndex';
 import {
-  axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, LAB_ULTIMATE_COVERAGE_TARGET, labAxisPosition, labHref, mean,
+  AXIS_CONDITION_OUTCOMES, AXIS_CONDITION_RANGES, axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, LAB_ULTIMATE_COVERAGE_TARGET, labAxisPosition, labHref, mean,
   profileKey, publishedAxisFor, publishedProfileFor, roleDefinitionError, targetRange,
-  type EventDraft, type LabEventDefinition, type LabAction, type LabAxis, type LabCatalog, type LabChanges, type LabDefinition, type LabProfile, type LabRole,
+  type AxisCondition, type AxisConditionOutcome, type AxisConditionRange, type EventDraft, type LabEventDefinition, type LabAction, type LabAxis, type LabCatalog, type LabChanges, type LabDefinition, type LabProfile, type LabRole,
   type LabAxisPosition, type LabReplay, type LabReplayEvent, type LabVariant, type PublishedProfile, type RoleDraft,
 } from './lab-model';
 import styles from './lab.module.css';
@@ -40,12 +40,12 @@ const location = (name?: string | null) => name ? locations[name] ?? name.replac
 const profileLabel = (profile: LabProfile) => `${profile.label ?? profile.actorId} · ${profile.requestId != null ? `#${profile.requestId}` : profile.matchId}`;
 const positionEvidenceNames: Record<string, string> = { RECEPTION_POSITION: '수신 위치', SHOT_POSITION: '슛 준비 위치' };
 
-function Select({ label, value, onChange, children }: {
-  label: string; value: string; onChange: (value: string) => void; children: ReactNode;
+function Select({ label, ariaLabel, value, onChange, children }: {
+  label: string; ariaLabel?: string; value: string; onChange: (value: string) => void; children: ReactNode;
 }) {
   return <label className="field-stack">
     <span className="field-label">{label}</span>
-    <select value={value} onChange={event => onChange(event.target.value)}>{children}</select>
+    <select aria-label={ariaLabel} value={value} onChange={event => onChange(event.target.value)}>{children}</select>
   </label>;
 }
 
@@ -443,13 +443,17 @@ function AxisComparison({ baseline, candidate, published, readiness, minPlayers 
       {candidate.axes.map(axis => {
         const left = baselineById.get(axis.id)?.displayScore;
         const right = axis.displayScore;
+        const calibrated = axis.preCalibrationDisplayScore != null;
         return <div className={styles.barRow} key={axis.id}>
           <strong>{axis.name}</strong>
           <div className={styles.tracks} aria-hidden="true">
             <div><i style={{ width: `${left ?? 0}%` }} /></div>
             <div><i style={{ width: `${right ?? 0}%` }} /></div>
           </div>
-          <span><PairValue before={left} after={right} />{axis.scoreBasis === 'RELATED' && <small className="field-help"> · 보조</small>}</span>
+          <span><PairValue before={left} after={right} />
+            {axis.scoreBasis === 'RELATED' ? <small className="field-help"> · 보조</small>
+              : calibrated ? <small className="field-help"> · 잠정 보정</small> : null}
+          </span>
         </div>;
       })}
     </div>
@@ -471,7 +475,7 @@ function AxisComparison({ baseline, candidate, published, readiness, minPlayers 
         </tr>;
       })}
     </Table>
-    <p className="field-help">기준표 표본은 관측 조건을 충족한 고유 선수 수입니다. Lab 비교에 기준표 보정을 적용하지 않습니다.</p>
+    <p className="field-help">기준표 표본은 관측 조건을 충족한 고유 선수 수입니다. 잠정 보정을 적용한 축은 막대에 표시점수를, 표에 원점수를 보여줍니다.</p>
     {!published?.radar.length && <p className="field-help">선택한 선수와 연결된 FinePlay 신청 레이더가 없습니다.</p>}
     {!!unmatched.length && <Table caption="별도로 표시한 FinePlay 신청 레이더" headers={['연결되지 않은 FinePlay 축', '점수', '관측', '상태']}>
       {unmatched.map((axis, index) => <tr key={`${axis.axisId ?? axis.axis}-${index}`}>
@@ -597,8 +601,10 @@ function AxisOverview({ catalog, replay, comparisonControls, position, readOnly 
       groups={LAB_AXIS_POSITIONS.map(id => ({ id, title: `${id} ${axisPositionLabels[id]}` }))}
       items={catalog.axes.map(axis => {
         const stats = displayed?.distributions?.axes[axis.id];
+        const calibration = stats?.calibration;
         return { id: axis.id, title: `${axis.id} ${axis.name}`, group: axis.position, href: labHref('axis', axis.id),
-          targets: [{ mean: stats?.targetMean ?? catalog.benchmark.mean, observedMean: stats?.observed.mean }] };
+          targets: [{ mean: calibration?.targetMean ?? stats?.targetMean ?? catalog.benchmark.mean,
+            sigma: calibration?.targetSigma, observedMean: stats?.observed.mean }] };
       })} />
   </Panel>;
 }
@@ -612,6 +618,86 @@ export function AxisPanel(props: EditableProps & { position: LabAxisPosition }) 
   return <AxisDetail key={axis.id} {...props} axis={axis} baselineAxis={baselineAxis} />;
 }
 
+const conditionOutcomeLabels: Record<AxisConditionOutcome, string> = {
+  success: '성공', failure: '실패', goal: '득점', on_target: '유효 슛', off_target: '빗나간 슛', blocked: '차단된 슛',
+};
+const receiverEvidence = new Set(['RECEPTION_POSITION', 'MF_COMPLETE_PASS', 'MF4_ATTACK_ENTRY',
+  'DF5_BUILDOUT_LINK', 'GK4_SHORT_LINK', 'GK5_LONG_LINK']);
+
+function AxisConditionEditor({ action, actionId, title, ranges, rule, allowGateOverride, allowConcededFilter, onChange }: {
+  action?: LabAction; actionId: string; title: string; ranges: NonNullable<LabCatalog['axisConditionRanges']>;
+  rule: AxisCondition; allowGateOverride?: boolean; allowConcededFilter?: boolean;
+  onChange: (rule?: AxisCondition) => void;
+}) {
+  const shot = action?.eventType === 'Shot' || actionId === 'SHOT_POSITION';
+  const outcomes = AXIS_CONDITION_OUTCOMES.filter(outcome => rule.outcome === outcome ||
+    (shot ? outcome !== 'success' && outcome !== 'failure' : outcome === 'success' || outcome === 'failure'));
+  const receiver = action?.eventType === 'Pass' || action?.eventType === 'Cross' ||
+    receiverEvidence.has(actionId) || rule.requireReceiver;
+  const count = Object.keys(rule).filter(key => key !== 'enabled').length;
+  const edit = <K extends keyof AxisCondition>(key: K, value: AxisCondition[K]) => {
+    const next = { ...rule };
+    if (value === undefined) delete next[key];
+    else next[key] = value;
+    onChange(Object.keys(next).length ? next : undefined);
+  };
+  const editBound = (field: AxisConditionRange, index: 0 | 1, value: string) => {
+    const bounds: [number | null, number | null] = [...(rule[field] ?? [null, null])];
+    bounds[index] = value === '' ? null : Number(value);
+    edit(field, bounds.some(bound => bound !== null) ? bounds : undefined);
+  };
+  return <details className={styles.axisCondition}>
+    <summary aria-label={`${title} 장면 조건`}>{rule.enabled === false ? '직접 반영 제외' : count ? `추가 조건 ${count}개` : '장면 조건 편집'}</summary>
+    <label className={styles.axisConditionToggle}>
+      <input type="checkbox" checked={rule.enabled !== false} aria-label={`${title} 직접 반영`}
+        onChange={event => edit('enabled', event.target.checked ? undefined : false)} />
+      직접 반영
+    </label>
+    <fieldset disabled={rule.enabled === false} className={styles.axisConditionFields}>
+      {allowGateOverride && <label className={styles.axisConditionToggle}>
+        <input type="checkbox" checked={rule.useDefaultGate !== false} aria-label={`${title} 기본 조건 적용`}
+          onChange={event => edit('useDefaultGate', event.target.checked ? undefined : false)} />
+        기본 조건 적용
+      </label>}
+      {allowConcededFilter && <label className={styles.axisConditionToggle}>
+        <input type="checkbox" checked={rule.excludeGoalsConceded === true} aria-label={`${title} 실점 제외`}
+          onChange={event => edit('excludeGoalsConceded', event.target.checked || undefined)} />
+        실점 제외
+      </label>}
+      <Select label="이벤트 결과" ariaLabel={`${title} 결과`} value={rule.outcome ?? ''}
+        onChange={value => edit('outcome', outcomes.find(outcome => outcome === value))}>
+        <option value="">결과 제한 없음</option>
+        {outcomes.map(outcome => <option key={outcome} value={outcome}>{conditionOutcomeLabels[outcome]}</option>)}
+      </Select>
+      {receiver && <label className={styles.axisConditionToggle}>
+        <input type="checkbox" checked={rule.requireReceiver === true} aria-label={`${title} 확인된 수신자 필요`}
+          onChange={event => edit('requireReceiver', event.target.checked || undefined)} />
+        확인된 수신자 필요
+      </label>}
+      {(!shot || rule.requireRetention) && <label className={styles.axisConditionToggle}>
+        <input type="checkbox" checked={rule.requireRetention === true} aria-label={`${title} 소유 유지 필요`}
+          onChange={event => edit('requireRetention', event.target.checked || undefined)} />
+        소유 유지 필요
+      </label>}
+      {AXIS_CONDITION_RANGES.map(key => {
+        const field = ranges[key];
+        if (!field) return null;
+        return <div className={styles.axisConditionRange} key={key}>
+          <span>{field.name}</span>
+          {(['최소', '최대'] as const).map((label, index) => <label className="field-stack" key={label}>
+            <span className="field-label">{label}</span>
+            <input type="number" aria-label={`${title} ${field.name} ${label}`} min={field.min} max={field.max} step="any"
+              value={rule[key]?.[index] ?? ''} placeholder={String(index === 0 ? field.min : field.max)}
+              onChange={event => editBound(key, index === 0 ? 0 : 1, event.target.value)} />
+          </label>)}
+        </div>;
+      })}
+    </fieldset>
+    {(count > 0 || rule.enabled === false) && <button type="button" aria-label={`${title} 장면 조건 되돌리기`}
+      onClick={() => onChange()}>장면 조건 되돌리기</button>}
+  </details>;
+}
+
 function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, readOnly, axis, baselineAxis }:
   EditableProps & { axis: LabAxis; baselineAxis: LabAxis }) {
   const router = useRouter();
@@ -623,6 +709,12 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
     catalog.midfieldOutcomeAxes?.some(item => item.id === axis.id);
   const cohort = cohortSelection === 'withRelated' && !pilot ? 'observed' : cohortSelection ?? (pilot ? 'withRelated' : 'observed');
   const weights = readOnly ? axis.weights : changes.axisWeights?.[axis.id] ?? axis.weights;
+  const rules = changes.axisConditions?.[axis.id];
+  const conditionRanges = !readOnly ? catalog.axisConditionRanges : undefined;
+  const conditionOptions = catalog.axisConditionOptions;
+  const gkDistance = axis.id === 'GK4' || axis.id === 'GK5' ? catalog.gkLongDistribution : undefined;
+  const activeGkDistance = readOnly ? gkDistance?.defaultMeters
+    : changes.gkLongDistributionMinMeters ?? gkDistance?.defaultMeters;
   const weightIds = [...new Set([...Object.keys(baselineAxis.weights), ...Object.keys(axis.weights), ...Object.keys(weights)])];
   const options = catalog.actions.filter(action => !(action.id in weights));
   const evidenceOptions = [...new Set([...Object.keys(axis.weights), ...Object.keys(axis.positionEvidence ?? {})])]
@@ -638,21 +730,58 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
   const after = replay ? axisDistribution(replay.candidate, axis.id, catalog.benchmark.mean) : null;
   const shown = readOnly ? before : after;
   const shownHistogram = shown?.[cohort];
+  const calibration = shown?.calibration?.state === 'PROVISIONAL_REFERENCE' ? shown.calibration : null;
+  const plannedReference = !readOnly && !replay ? changes.axisCalibration?.references[axis.id] : undefined;
   const edges = replay?.candidate.distributions?.binEdges ?? replay?.baseline.distributions?.binEdges;
   const coverageRules = catalog.axisCoverageRules?.[axis.id];
+  const hasTeammateCredit = axis.id === 'DF2' && changes.df2TeammateCredit != null;
 
   const edit = (values?: Record<string, number>) => setChanges(old => {
     const axisWeights = { ...old.axisWeights };
+    const axisConditions = { ...old.axisConditions };
     if (values) axisWeights[axis.id] = values;
     else delete axisWeights[axis.id];
-    return { ...old, axisWeights };
+    const retained = Object.fromEntries(Object.entries(axisConditions[axis.id] ?? {}).filter(([id]) => (values?.[id] ?? 0) > 0));
+    if (Object.keys(retained).length) axisConditions[axis.id] = retained;
+    else delete axisConditions[axis.id];
+    return { ...old, axisWeights, axisConditions, ...(!values && axis.id === 'DF2' ? { df2TeammateCredit: undefined } : {}) };
   });
+  const editCondition = (action: string, rule?: AxisCondition) => setChanges(old => {
+    const axisConditions = { ...old.axisConditions };
+    const updated = { ...axisConditions[axis.id] };
+    if (rule) updated[action] = rule;
+    else delete updated[action];
+    if (Object.keys(updated).length) axisConditions[axis.id] = updated;
+    else delete axisConditions[axis.id];
+    return { ...old, axisConditions };
+  });
+  const actionDescription = !readOnly && axis.id === 'GK3'
+    && catalog.actions.every(action => weights[action.id] > 0 && rules?.[action.id]?.excludeGoalsConceded)
+    ? '실점 기록을 제외한 골키퍼 액션으로 개입할 수 있는 위치를 잡은 기여를 평가합니다.'
+    : !readOnly && axis.id === 'GK4' && rules?.['P-PASS']?.useDefaultGate === false
+      && rules?.['S-PASS']?.useDefaultGate === false
+      ? '출발 위치와 거리에 관계없이 패스로 동료를 연결하고, 후방에서 공을 운반해 전개하는 능력.'
+      : axis.description;
 
   return <Panel title={`${axis.id} · ${axis.name}`} tools={<Link className="btn-secondary" href={axisOverviewHref(position)}>{axisPositionLabels[position]} 6축 요약</Link>}>
-    <Explanation item={axis} />
+    <Explanation item={{ ...axis, description: actionDescription }} />
     {!readOnly && axis.id === 'DF4' && <p className="field-help">
       개선본은 같은 이벤트에서 수신자가 확인된 자기 진영 성공 패스도 소유 유지 근거로 반영합니다. 측정된 PC가 낮아 소유 유지와 충돌하는 경우는 제외합니다.
     </p>}
+    {gkDistance && (readOnly
+      ? <p className="field-help">정본의 긴 배급 기준은 {gkDistance.defaultMeters}m입니다.</p>
+      : <div className={styles.controls}>
+        <label className="field-stack">
+          <span className="field-label">긴 배급 기준 거리 (m)</span>
+          <input className={styles.weight} type="number" step="any" min={gkDistance.minMeters} max={gkDistance.maxMeters}
+            value={changes.gkLongDistributionMinMeters ?? ''} placeholder={String(gkDistance.defaultMeters)}
+            onChange={event => {
+              const value = event.target.value;
+              setChanges(old => ({ ...old, gkLongDistributionMinMeters: value === '' ? undefined : Number(value) }));
+            }} />
+        </label>
+        <p className="field-help">짧은 배급과 긴 배급의 기본 기준입니다. 비워두면 {gkDistance.defaultMeters}m를 적용합니다.</p>
+      </div>)}
     {!readOnly && !!coverageRules?.length && <details className={styles.diagnostics}>
       <summary>실험에 쓰는 보조 근거</summary>
       <p className={styles.description}>직접 점수가 없는 선수–경기에만 사용합니다. 각 보조 근거의 50점 초과분에 반영률을 곱하고, 같은 클립에서는 가장 강한 근거를 사용합니다. 잠정 점수는 최대 70점입니다.</p>
@@ -668,6 +797,12 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
       </div>
       <p className={styles.description}>{readOnly ? '정본의 설정 가중치입니다.' :
         '정본과 현재 개선본의 설정 가중치입니다. 실제 개선본 점수는 해당 선수–경기에서 직접 관측한 항목의 가중치 합을 기준으로 계산합니다.'}</p>
+      {conditionRanges && <p className={styles.description}>
+        {conditionOptions?.useDefaultGate
+          ? '기본 조건을 해제하면 편집한 장면 조건을 적용합니다.'
+          : '장면 조건은 기존 반영 근거에 더해 적용됩니다.'}
+        {' 지정한 값이 확인되지 않으면 반영에서 제외합니다. X 좌표는 아군 골라인 0m에서 상대 골라인 105m 방향으로 읽습니다.'}
+      </p>}
       <Table caption="축 가중치" headers={readOnly
         ? ['액션 또는 위치 근거', '정본 (%)', '반영 근거와 조건']
         : ['액션 또는 위치 근거', '정본 (%)', '개선본 (%)', '반영 근거와 조건', '제거']}>
@@ -675,6 +810,11 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
           const action = catalog.actions.find(item => item.id === id);
           const actionName = action?.name ?? evidenceName(id);
           const rationale = axis.directWeightReasons?.[id] ?? baselineAxis.directWeightReasons?.[id];
+          const gate = axis.gates?.[id];
+          const gateOverridden = !readOnly && rules?.[id]?.useDefaultGate === false;
+          const condition = gkDistance && (gate === 'gk_long_distribution' || gate === 'gk_short_buildup')
+            ? rationale?.condition?.replace(`${gkDistance.defaultMeters}m`, `${activeGkDistance}m`)
+            : rationale?.condition;
           const value = weights[id];
           const included = id in weights;
           return <tr key={id}>
@@ -682,8 +822,16 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
             {!readOnly && <td>{included ? <input className={styles.weight} type="number"
               aria-label={`${actionName} 개선본 가중치`} value={value} min="0" max="100" step="0.1"
               onChange={event => edit({ ...weights, [id]: Number(event.target.value) })} /> : '0% · 제외'}</td>}
-            <td>{rationale?.reason ?? (id in axis.weights ? '—' : '개선본에서 새로 연결한 항목입니다.')}
-              {rationale?.condition && <div className={styles.description}>{rationale.condition}</div>}
+            <td>{(gateOverridden ? action?.description : rationale?.reason)
+              ?? (id in axis.weights ? '—' : '개선본에서 새로 연결한 항목입니다.')}
+              {gateOverridden
+                ? <div className={styles.description}>기본 조건 해제</div>
+                : condition && <div className={styles.description}>{condition}</div>}
+              {conditionRanges && (value ?? 0) > 0 && <AxisConditionEditor
+                action={action} actionId={id} title={`${actionName} · ${id}`} ranges={conditionRanges} rule={rules?.[id] ?? {}}
+                allowGateOverride={conditionOptions?.useDefaultGate && (!!axis.gates?.[id] || rules?.[id]?.useDefaultGate === false)}
+                allowConcededFilter={conditionOptions?.excludeGoalsConceded && (axis.position === 'GK' || rules?.[id]?.excludeGoalsConceded)}
+                onChange={rule => editCondition(id, rule)} />}
             </td>
             {!readOnly && <td>{included && <button type="button" aria-label={`${actionName} 제거`} onClick={() => {
               const next = { ...weights };
@@ -703,7 +851,7 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
           edit({ ...weights, [actionToAdd]: 0 });
           setActionToAdd('');
         }}>추가</button>
-        {changes.axisWeights?.[axis.id] && <button type="button" onClick={() => edit()}>이 축 되돌리기</button>}
+        {(changes.axisWeights?.[axis.id] || rules || hasTeammateCredit) && <button type="button" onClick={() => edit()}>이 축 되돌리기</button>}
       </div>
       <p className="field-help">가중치 합계가 100%일 때 재계산할 수 있습니다.</p></>}
     </div>
@@ -719,10 +867,21 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
         {shown && <AxisCohortControl cohort={cohort} setCohort={setCohort} pilot={pilot} />}
       </div>
       <LabCalibration title={`${axis.name} 목표 분포와 실측`} histogram={shownHistogram}
-        targetMean={shown?.targetMean ?? catalog.benchmark.mean} sigma={catalog.benchmark.sigma ?? 8}
+        targetMean={calibration?.targetMean ?? shown?.targetMean ?? catalog.benchmark.mean}
+        sigma={calibration?.targetSigma ?? catalog.benchmark.sigma ?? 8}
         edges={edges} unit="선수–경기"
         observedLabel={cohort === 'withRelated' ? 'FPC 직접·보조 관측'
           : cohort === 'withUnobservedAs50' ? 'FPC 미관측 50점 포함' : 'FPC 직접 관측'} />
+      {calibration && <p className="field-help">
+        <strong>잠정 보정</strong> · 기준 표본 {format(calibration.referencePlayers, 0)}명
+        {calibration.preserveSpread && <> · 평균만 보정</>}
+        {' · 분포 폭 배율 '}{format(calibration.appliedMultiplier, 2)}배
+        {shown?.rawObserved.mean != null && <> · 원점수 평균 → 표시점수 평균 <PairValue before={shown.rawObserved.mean}
+          after={shown.observed.mean} />점</>}
+      </p>}
+      {plannedReference && <p className="field-help">잠정 보정 실험 설정 · 기준 표본 {format(plannedReference.players, 0)}명
+        {plannedReference.preserveSpread && <> · 평균만 보정</>}
+      </p>}
       {replay && before && after && <details className={styles.diagnostics}>
         <summary>{cohort === 'withRelated' ? '직접·보조 관측 밀도 비교' : '정본·개선본 밀도 비교'}</summary>
         <LabDistribution id={null} title={`${axis.name} 점수 분포`} unit="선수–경기"
@@ -730,7 +889,7 @@ function AxisDetail({ catalog, replay, changes, setChanges, comparisonControls, 
           after={cohort === 'withRelated' ? after.withRelated ?? after.observed : after[cohort]}
           beforeLabel={cohort === 'withRelated' ? '직접 관측' : '정본'}
           edges={edges} densityScores={replay.candidate.distributions?.densityScores ?? replay.baseline.distributions?.densityScores}
-          candidateTarget={after.targetMean} referenceLabel="축 기준점" />
+          candidateTarget={after.calibration?.targetMean ?? after.targetMean} referenceLabel="축 기준점" />
       </details>}
     </section>
     {replay && before && after && <>

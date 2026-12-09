@@ -1,8 +1,9 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { Suspense, useCallback, useEffect, useState } from 'react';
-import { apiJson, fetchSessionUser } from '../../../lib/api';
+import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { apiJson, fetchSessionUser, FpcError } from '../../../lib/api';
 import { errorMessage } from '../../../lib/error-messages';
 import { ConsoleEmpty } from '../../ConsoleTools';
 import ErrorNotice from '../../ErrorNotice';
@@ -12,8 +13,8 @@ import { LabEvidenceDiagnostics } from './LabEvidenceDiagnostics';
 import { ActionPanel, AxisPanel, EventPanel, RolePanel, ValueModelPanel } from './LabPanels';
 import { LabVersions } from './LabVersions';
 import {
-  axisOverviewHref, labAxisPosition, labHref, MAX_LAB_REQUESTS, normalizeChanges, parseRequestIds, readDraft, validateChanges,
-  type EventDraft, type Fixture, type FixturePage, type LabCatalog, type LabChanges, type LabPublished, type LabReplay,
+  axisOverviewHref, labAxisPosition, labHref, labVersionHref, MAX_LAB_REQUESTS, normalizeChanges, parseRequestIds, readDraft, validateChanges,
+  type EventDraft, type Fixture, type FixturePage, type LabCanonical, type LabCatalog, type LabChanges, type LabPublished, type LabReplay,
   type LabSavedVersion, type LabScope, type LabSource,
 } from './lab-model';
 import styles from './lab.module.css';
@@ -37,6 +38,15 @@ function fixtureUrl(cursor?: string | null) {
   return `${API}/fixtures?${params}`;
 }
 
+async function fetchCanonical(signal?: AbortSignal) {
+  try {
+    return await apiJson<LabCanonical>(`${API}/canonical`, { cache: 'no-store', signal });
+  } catch (err) {
+    if (err instanceof FpcError && err.status === 404) return null;
+    throw err;
+  }
+}
+
 function XfpLabWorkspace() {
   const router = useRouter();
   const search = useSearchParams();
@@ -47,6 +57,10 @@ function XfpLabWorkspace() {
   const axisPosition = labAxisPosition(search.get('position'));
   const [boot, setBoot] = useState(0);
   const [catalog, setCatalog] = useState<LabCatalog | null>(null);
+  const [canonical, setCanonical] = useState<LabCanonical | null>(null);
+  const [canonicalError, setCanonicalError] = useState('');
+  const canonicalRef = useRef<LabCanonical | null>(null);
+  const comparisonRequest = useRef<AbortController | null>(null);
   const [denied, setDenied] = useState(false);
   const [bootError, setBootError] = useState('');
   const [draftKey, setDraftKey] = useState('');
@@ -70,12 +84,40 @@ function XfpLabWorkspace() {
   const [publishedError, setPublishedError] = useState('');
   const [publishedRefresh, refreshPublished] = useState(0);
 
+  const applyCanonical = useCallback((next: LabCanonical) => {
+    const previous = canonicalRef.current;
+    if (previous && next.revision < previous.revision) return;
+    canonicalRef.current = next;
+    setCanonical(next);
+    if (previous?.revision === next.revision) return;
+    comparisonRequest.current?.abort();
+    comparisonRequest.current = null;
+    setBusy(null);
+    setComparison(null);
+    if (previous) setFeedback('Lab 정본이 바뀌었습니다. 다음 계산부터 새 정본을 사용합니다.');
+  }, []);
+
+  const refreshCanonical = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const next = await fetchCanonical(signal);
+      if (!signal?.aborted && next) {
+        setCanonicalError('');
+        applyCanonical(next);
+        return canonicalRef.current;
+      }
+    } catch (err) {
+      if (!signal?.aborted) setCanonicalError(errorMessage(err, '현재 정본을 새로 확인하지 못했습니다.'));
+    }
+    return null;
+  }, [applyCanonical]);
+
   useEffect(() => {
     const controller = new AbortController();
     let active = true;
     setBootError('');
 
     const start = async () => {
+      let restoredDraft = false;
       try {
         const user = await fetchSessionUser();
         if (!active) return;
@@ -88,6 +130,7 @@ function XfpLabWorkspace() {
         try {
           const draft = readDraft(window.localStorage.getItem(key));
           if (draft) {
+            restoredDraft = true;
             setRequestInput(draft.requestIds.join(', '));
             if (draft.scope) setScopeMode(draft.scope);
             setChanges(draft.changes);
@@ -100,35 +143,67 @@ function XfpLabWorkspace() {
       }
 
       try {
-        const result = await apiJson<LabCatalog>(`${API}/catalog`, { signal: controller.signal });
-        if (active) setCatalog(result);
+        const [result, current] = await Promise.all([
+          apiJson<LabCatalog>(`${API}/catalog`, { signal: controller.signal }), fetchCanonical(controller.signal),
+        ]);
+        if (!active) return;
+        if (current) {
+          applyCanonical(current);
+          if (!restoredDraft) setChanges(current.version?.changes ?? {});
+        }
+        setCatalog(result);
       } catch (err) {
-        if (active) setBootError(errorMessage(err, 'xFP 정의를 불러오지 못했습니다.'));
+        if (active) setBootError(errorMessage(err, 'xFP 정의와 정본을 불러오지 못했습니다.'));
       }
     };
     void start();
     return () => { active = false; controller.abort(); };
-  }, [boot]);
+  }, [applyCanonical, boot]);
+
+  useEffect(() => {
+    if (!catalog) return;
+    const controller = new AbortController();
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refreshCanonical(controller.signal);
+    };
+    const timer = window.setInterval(onVisible, PUBLISHED_REFRESH_MS);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [catalog, refreshCanonical]);
+
+  useEffect(() => () => comparisonRequest.current?.abort(), []);
 
   const requestIds = parseRequestIds(requestInput);
   const selected = new Set(requestIds ?? []);
   const draft = catalog ? normalizeChanges(changes, catalog) : changes;
   const validation = catalog ? validateChanges(draft, catalog) : null;
   const changedRoles = new Set([...Object.keys(draft.roleWeights ?? {}), ...Object.keys(draft.roleDefinitions ?? {})]).size;
-  const changedExperiments = Number(draft.axisCoveragePilot === true) + Number(draft.midfieldOutcomeEvidence === true);
-  const changeCount = [draft.eventDefinitions, draft.actionMeans, draft.axisWeights]
-    .reduce((count, group) => count + Object.keys(group ?? {}).length, changedRoles + changedExperiments);
+  const changedAxes = new Set([...Object.keys(draft.axisWeights ?? {}), ...Object.keys(draft.axisConditions ?? {}),
+    ...Object.keys(draft.axisCalibration?.references ?? {})]);
+  if (draft.df2TeammateCredit) changedAxes.add('DF2');
+  const changedExperiments = [draft.axisCoveragePilot, draft.midfieldOutcomeEvidence, draft.verifiedCoverageEvidence]
+    .filter(enabled => enabled === true).length;
+  const changedDistance = draft.gkLongDistributionMinMeters === undefined ? 0 : 1;
+  const changeCount = [draft.eventDefinitions, draft.actionMeans]
+    .reduce((count, group) => count + Object.keys(group ?? {}).length, changedRoles + changedAxes.size + changedExperiments + changedDistance);
   const changesKey = JSON.stringify(draft);
+  const canonicalChanges = canonical?.version?.changes ?? {};
+  const draftMatchesCanonical = !!catalog && changesKey === JSON.stringify(normalizeChanges(canonicalChanges, catalog));
+  const paneCatalog = readOnly ? canonical?.catalog ?? catalog : catalog;
   const comparisonStale = comparison != null && comparison.changesKey !== changesKey;
   const scopeChanged = pinned != null && (pinned.scope !== scopeMode ||
     scopeMode === 'selected' && requestIds?.join(',') !== pinned.requestIds.join(','));
   const replay = comparison?.data ?? null;
   const diagnostics = replay?.diagnostics ?? pinned?.data.snapshot?.diagnostics;
   const loadingFixtures = fixtureStatus === 'loading';
-  const hasFixturePanel = catalog != null && (
-    tab === 'action' && catalog.actions.some(item => item.id === detailId) ||
-    tab === 'axis' && (detailId == null || catalog.axes.some(item => item.id === detailId)) ||
-    tab === 'role' && catalog.roles.some(item => item.id === detailId)
+  const hasFixturePanel = paneCatalog != null && (
+    tab === 'action' && paneCatalog.actions.some(item => item.id === detailId) ||
+    tab === 'axis' && (detailId == null || paneCatalog.axes.some(item => item.id === detailId)) ||
+    tab === 'role' && paneCatalog.roles.some(item => item.id === detailId)
   );
 
   const selectFixture = (requestId: number) => {
@@ -194,14 +269,15 @@ function XfpLabWorkspace() {
   }, [hasFixturePanel, publishedRefresh]);
 
   const selectTab = (next: Tab) => {
-    const detailPosition = tab === 'axis' ? catalog?.axes.find(axis => axis.id === detailId)?.position : undefined;
+    const detailPosition = tab === 'axis' ? paneCatalog?.axes.find(axis => axis.id === detailId)?.position : undefined;
     router.push(next === 'axis' ? axisOverviewHref(detailPosition ? labAxisPosition(detailPosition) : axisPosition) : labHref(next));
   };
 
-  const calculate = async (scope: Pinned, input: LabChanges) => {
+  const calculate = async (scope: Pinned, input: LabChanges, signal: AbortSignal) => {
     setBusy('replay');
     const result = await apiJson<LabReplay>(`${API}/replay`, {
       method: 'POST',
+      signal,
       body: JSON.stringify({
         snapshot_id: scope.data.snapshot_id,
         snapshot_signature: scope.data.snapshot_signature,
@@ -209,7 +285,17 @@ function XfpLabWorkspace() {
         changes: input,
       }),
     });
+    if (signal.aborted) return;
     if (result.snapshot_id !== scope.data.snapshot_id) throw new Error('다른 표본의 결과를 받았습니다. 표본을 다시 불러와 주세요.');
+    if (result.canonicalRevision !== undefined) {
+      const current = await refreshCanonical(signal);
+      if (signal.aborted) return;
+      if (!current || result.canonicalRevision !== current.revision || result.canonicalVersionId !== current.versionId) {
+        setComparison(null);
+        setFeedback('계산에 사용한 정본을 확인하지 못했습니다. 고정 표본을 다시 계산해 주세요.');
+        return;
+      }
+    }
     setComparison({ data: result, changesKey: JSON.stringify(input) });
     setFeedback('고정된 표본으로 전후 계산을 완료했습니다.');
   };
@@ -219,30 +305,41 @@ function XfpLabWorkspace() {
     setError('');
     setFeedback('');
     setBusy('source');
+    const controller = new AbortController();
+    comparisonRequest.current = controller;
     try {
       const query = scopeMode === 'all' ? 'scope=all' : `request_ids=${requestIds?.join(',')}`;
-      const data = await apiJson<LabSource>(`${API}/source?${query}&fresh=true`);
+      const data = await apiJson<LabSource>(`${API}/source?${query}&fresh=true`, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       const scope = { scope: scopeMode, requestIds: scopeMode === 'selected' ? requestIds ?? [] : [], data };
       setPinned(scope);
       setComparison(null);
-      await calculate(scope, validation ? {} : draft);
+      await calculate(scope, validation ? canonicalChanges : draft, controller.signal);
     } catch (err) {
-      setError(errorMessage(err, '표본을 불러오거나 계산하지 못했습니다.'));
+      if (!controller.signal.aborted) setError(errorMessage(err, '표본을 불러오거나 계산하지 못했습니다.'));
     } finally {
-      setBusy(null);
+      if (comparisonRequest.current === controller) {
+        comparisonRequest.current = null;
+        setBusy(null);
+      }
     }
   };
 
   const repeat = async () => {
-    if (!pinned || busy || validation) return;
+    if (!pinned || busy || !readOnly && validation) return;
     setError('');
     setFeedback('');
+    const controller = new AbortController();
+    comparisonRequest.current = controller;
     try {
-      await calculate(pinned, draft);
+      await calculate(pinned, validation ? canonicalChanges : draft, controller.signal);
     } catch (err) {
-      setError(errorMessage(err, '고정 표본을 다시 계산하지 못했습니다.'));
+      if (!controller.signal.aborted) setError(errorMessage(err, '고정 표본을 다시 계산하지 못했습니다.'));
     } finally {
-      setBusy(null);
+      if (comparisonRequest.current === controller) {
+        comparisonRequest.current = null;
+        setBusy(null);
+      }
     }
   };
 
@@ -261,8 +358,9 @@ function XfpLabWorkspace() {
     setDraftFeedback('');
     try {
       window.localStorage.removeItem(draftKey);
-      setChanges({});
-      setDraftFeedback('개선본의 편집 설정을 초기화했습니다.');
+      setChanges(canonicalChanges);
+      setReadOnly(false);
+      setDraftFeedback('현재 Lab 정본으로 새 실험을 시작했습니다.');
     } catch {
       setDraftFeedback('이 브라우저에서 저장한 개선본을 지울 수 없습니다.');
     }
@@ -278,7 +376,12 @@ function XfpLabWorkspace() {
       window.localStorage.setItem(draftKey, JSON.stringify({
         scope: previous?.scope ?? scopeMode,
         requestIds: previous?.requestIds ?? requestIds ?? [],
-        changes: { ...previous?.changes, eventDefinitions },
+        changes: {
+          ...(previous?.changes ?? canonicalChanges), eventDefinitions,
+          df2TeammateCredit: draft.df2TeammateCredit,
+          axisCalibration: draft.axisCalibration,
+          ...(draft.df2TeammateCredit ? { verifiedCoverageEvidence: true } : {}),
+        },
       }));
       setDraftFeedback('이벤트 정의를 이 브라우저의 초안에 저장했습니다.');
     } catch {
@@ -287,6 +390,9 @@ function XfpLabWorkspace() {
   };
 
   const loadVersion = useCallback((version: LabSavedVersion) => {
+    comparisonRequest.current?.abort();
+    comparisonRequest.current = null;
+    setBusy(null);
     setChanges(version.changes);
     setScopeMode(version.scope);
     setRequestInput(version.requestIds.join(', '));
@@ -295,6 +401,7 @@ function XfpLabWorkspace() {
     setFeedback('');
     setError('');
     setShowVersions(false);
+    setReadOnly(false);
     const differentCatalog = version.catalogVersion !== catalog?.version || version.actionVersion !== catalog?.actionVersion;
     setDraftFeedback(`‘${version.name}’을(를) 불러왔습니다.${differentCatalog ? ' 저장 당시와 현재 xFP 정의 버전이 다릅니다.' : ''}`);
   }, [catalog?.version, catalog?.actionVersion]);
@@ -319,7 +426,7 @@ function XfpLabWorkspace() {
   if (denied) return <ConsoleEmpty title="xFP Lab은 관리자 계정에서 사용할 수 있습니다." />;
 
   const availableFixtures = fixtures.filter((fixture): fixture is Fixture & { requestId: number } => Number.isSafeInteger(fixture.requestId) && Number(fixture.requestId) > 0);
-  const comparisonControls = catalog && hasFixturePanel && <>
+  const comparisonControls = catalog && paneCatalog && hasFixturePanel && <>
     <section className={`card card-panel ${styles.section}`} aria-label="게시 xFP 연결">
       <div className={styles.heading}>
         <div>
@@ -406,7 +513,7 @@ function XfpLabWorkspace() {
     <section className={`card card-panel ${styles.section}`} aria-label="고정 표본과 재계산">
       <div className={styles.heading}>
         <h3>고정 표본과 재계산</h3>
-        {catalog && <span className="field-help">{catalog.version}</span>}
+        <span className="field-help">{paneCatalog.version}</span>
       </div>
       {tab === 'axis' && !readOnly && catalog?.axisCoverageRules && <label className={styles.replayOption}>
         <input type="checkbox" checked={draft.axisCoveragePilot === true} disabled={!!busy}
@@ -424,8 +531,16 @@ function XfpLabWorkspace() {
           }} />
         <span><strong>미드필더 이벤트 결과 실험</strong><small>성공한 패스·운반과 수비 개입을 MF2·MF3·MF5의 근거로 반영합니다.</small></span>
       </label>}
+      {tab === 'axis' && !readOnly && !!catalog.verifiedCoverageAxes?.length && <label className={styles.replayOption}>
+        <input type="checkbox" checked={draft.verifiedCoverageEvidence === true} disabled={!!busy}
+          onChange={event => {
+            const checked = event.target.checked;
+            setChanges(old => ({ ...old, verifiedCoverageEvidence: checked }));
+          }} />
+        <span><strong>확인된 경기 장면 반영</strong><small>원본에서 확인한 침투·수신, 후방 연결과 실제 수비 가담을 축에 반영합니다.</small></span>
+      </label>}
       <div className={styles.workspaceActions}>
-        <button className="primary" type="button" onClick={() => void repeat()} disabled={!pinned || busy != null || validation != null}>
+        <button className="primary" type="button" onClick={() => void repeat()} disabled={!pinned || busy != null || !readOnly && validation != null}>
           {busy === 'replay' ? '계산 중…' : '고정 표본 재계산'}
         </button>
         {replay && (tab === 'action' || tab === 'axis') &&
@@ -452,7 +567,7 @@ function XfpLabWorkspace() {
           {' · '}선수 근거가 있는 신청 {displayCount(pinned.data.summary.requestsWithProfileEvents)}건
           {' · '}액션 분포에만 포함된 이벤트 {displayCount(pinned.data.summary.eventOnlyCount)}건
         </p>}
-        {tab === 'axis' && <p className="field-help">축 기준점 {catalog.benchmark.mean}점 · 직접 관측 {catalog.benchmark.minEvents}건 · 가중치 관측 범위 {Math.round(catalog.benchmark.minCoverage * 100)}%</p>}
+        {tab === 'axis' && <p className="field-help">축 기준점 {paneCatalog.benchmark.mean}점 · 직접 관측 {paneCatalog.benchmark.minEvents}건 · 가중치 관측 범위 {Math.round(paneCatalog.benchmark.minCoverage * 100)}%</p>}
         {tab === 'axis' && replay?.baseline.axisAggregation === 'fixed-total-weight' &&
           replay.candidate.axisAggregation === 'observed-weight' && <p className="field-help">
             정본은 전체 가중치를 기준으로 합산합니다. 개선본은 직접 관측된 가중치로 나눠 점수를 계산합니다.
@@ -470,18 +585,25 @@ function XfpLabWorkspace() {
         <button type="button" aria-pressed={readOnly} onClick={() => setReadOnly(true)}>정본</button>
         <button type="button" aria-pressed={!readOnly} onClick={() => setReadOnly(false)}>개선본</button>
       </div>
-      <span className={styles.description}>{readOnly ? '기준 설정 열람' : `변경 ${changeCount}건`}</span>
+      <span className={styles.description}>
+        현재 Lab 정본 {canonical?.version ? <Link href={labVersionHref(canonical.version.id)}>
+          #{canonical.version.id} · {canonical.version.name}
+        </Link> : '기본 정본'}
+        {canonical && <> · 리비전 {canonical.revision}</>}
+      </span>
+      {!readOnly && <span className={styles.description}>{draftMatchesCanonical ? '정본과 동일한 개선본' : `변경 설정 ${changeCount}건`}</span>}
       {!readOnly && <div className={styles.controls}>
         <button type="button" aria-expanded={showVersions} aria-controls="xfp-lab-saved-versions"
-          onClick={() => setShowVersions(open => !open)}>FPC에 저장·불러오기</button>
+          onClick={() => setShowVersions(open => !open)}>FPC 저장본·정본 관리</button>
         <button type="button" onClick={saveDraft} disabled={!draftKey || !!validation || !!busy}>이 브라우저에 초안 저장</button>
-        <button type="button" onClick={resetDraft} disabled={!draftKey || !changeCount || !!busy}>개선본 초기화</button>
+        <button type="button" onClick={resetDraft} disabled={!draftKey || draftMatchesCanonical || !!busy}>정본에서 새 실험</button>
       </div>}
       {draftFeedback && <p className="field-help" role="status">{draftFeedback}</p>}
-      {validation && <p className={styles.warning} role="status">{validation}</p>}
+      {!readOnly && validation && <p className={styles.warning} role="status">{validation}</p>}
     </div>
     {!readOnly && showVersions && <LabVersions scope={scopeMode} requestIds={requestIds} changes={draft}
-      canSave={validation == null} comparing={busy != null} onLoad={loadVersion} />}
+      canSave={validation == null} comparing={busy != null} onLoad={loadVersion} canonical={canonical}
+      onCanonicalChange={applyCanonical} onCanonicalRefresh={refreshCanonical} />}
     <nav className={styles.tabs} aria-label="xFP Lab 탭">
       {TABS.map(item => <button type="button" key={item.id} aria-pressed={tab === item.id} onClick={() => selectTab(item.id)}>
         {item.label}<small>{item.english}</small>
@@ -489,19 +611,23 @@ function XfpLabWorkspace() {
     </nav>
     </>}
     <ErrorNotice message={bootError} />
-    {!catalog ? bootError
+    {canonicalError && <div className={styles.controls}>
+      <ErrorNotice message={canonicalError} />
+      <button type="button" onClick={() => void refreshCanonical()}>정본 다시 확인</button>
+    </div>}
+    {!paneCatalog ? bootError
       ? <button type="button" onClick={() => setBoot(count => count + 1)}>Lab 다시 불러오기</button>
       : <ConsoleEmpty title="xFP 정의를 불러오는 중입니다." />
       : <>
-        {tab === 'event' && <EventPanel catalog={catalog} detailId={detailId} changes={draft} onEventChange={saveEvent}
+        {tab === 'event' && <EventPanel catalog={paneCatalog} detailId={detailId} changes={readOnly ? {} : draft} onEventChange={saveEvent}
           readOnly={readOnly} navigate={id => router.push(labHref('event', id))} />}
-        {tab === 'action' && <ActionPanel catalog={catalog} detailId={detailId} replay={replay} changes={draft}
+        {tab === 'action' && <ActionPanel catalog={paneCatalog} detailId={detailId} replay={replay} changes={readOnly ? {} : draft}
           setChanges={setChanges} comparisonControls={comparisonControls} readOnly={readOnly} />}
-        {tab === 'axis' && <AxisPanel catalog={catalog} detailId={detailId} position={axisPosition} replay={replay} changes={draft}
+        {tab === 'axis' && <AxisPanel catalog={paneCatalog} detailId={detailId} position={axisPosition} replay={replay} changes={readOnly ? {} : draft}
           setChanges={setChanges} comparisonControls={comparisonControls} readOnly={readOnly} />}
-        {tab === 'role' && <RolePanel catalog={catalog} detailId={detailId} replay={replay} changes={draft}
+        {tab === 'role' && <RolePanel catalog={paneCatalog} detailId={detailId} replay={replay} changes={readOnly ? {} : draft}
           setChanges={setChanges} comparisonControls={comparisonControls} readOnly={readOnly} />}
-        {tab === 'model' && <ValueModelPanel catalog={catalog} />}
+        {tab === 'model' && <ValueModelPanel catalog={paneCatalog} />}
       </>}
   </main>;
 }

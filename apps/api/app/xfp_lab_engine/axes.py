@@ -6,6 +6,7 @@ from math import floor, isfinite
 from pathlib import Path
 from statistics import mean
 
+from .axis_conditions import matches_axis_condition
 from .fw5 import LINK_EFFECTS, with_link_outcomes
 from .fw6 import (ACQUISITION_EPV_EFFECT, ATTACK_TRANSITION_BASIS, INTERVENTION_MODELS, OPPONENT_EPV_BASES,
                            PRESS_REGION_EFFECT, with_front_interventions)
@@ -99,7 +100,7 @@ def _passes_related_gate(effect, gate, long_distance):
     return gate == "unconfirmed_own_buildup" and "own_buildup" not in context
 
 
-def _axis_result(axis, events, catalog, aggregation):
+def _axis_result(axis, events, catalog, aggregation, condition_facts):
     weights = axis["core"] | axis["major"] | axis.get("position_evidence", {})
     general_codes = set(axis["general"])
     related_weights = axis.get("related", {})
@@ -112,7 +113,8 @@ def _axis_result(axis, events, catalog, aggregation):
     related_by_clip = defaultdict(float)
     support_by_result = defaultdict(float)
     direct_count = support_count = related_count = 0
-    for (match, _), (clip, effects) in events.items():
+    conditions = axis.get("conditions", {})
+    for (match, event_id), (clip, effects) in events.items():
         if axis["id"] in {"FW5", "DF4"}:
             effects = with_link_outcomes(effects, pass_only=axis["id"] == "DF4")
         if press_axis:
@@ -127,8 +129,14 @@ def _axis_result(axis, events, catalog, aggregation):
             code = effect["code"]
             if code not in weights and code not in general_codes:
                 continue
+            rule = conditions.get(code)
+            if rule:
+                source_id = effect.get("source_event_id") or event_id
+                if not matches_axis_condition(rule, condition_facts.get((match, source_id), {})):
+                    continue
             gain = effect["effect_score"] - FLOOR
-            direct_match = code in weights and _passes_gate(effect, axis["gates"].get(code), long_distance)
+            gate = None if rule and rule.get("useDefaultGate") is False else axis["gates"].get(code)
+            direct_match = code in weights and _passes_gate(effect, gate, long_distance)
             if press_axis and code in INTERVENTION_MODELS:
                 direct_match = direct_match and effect.get("outcome") == "success" and (
                     effect.get("basis") in {"pc", ATTACK_TRANSITION_BASIS, "xg"} or effect.get("basis") in OPPONENT_EPV_BASES)
@@ -221,7 +229,7 @@ def observed_display_score(base):
 
 
 def calculate_radar(position, effects, catalog, *, calibration=None, display_confidence=False,
-                    aggregation=FIXED_TOTAL_WEIGHT):
+                    aggregation=FIXED_TOTAL_WEIGHT, condition_facts=None):
     """Return six axis values for one position and one mapped player."""
     if position not in POSITIONS:
         raise ValueError(f"Unknown position group {position!r}")
@@ -235,7 +243,7 @@ def calculate_radar(position, effects, catalog, *, calibration=None, display_con
     }
     events = _group_observations(effects, known_codes)
     axes = sorted((axis for axis in catalog["axes"] if axis["position"] == position), key=lambda axis: axis["id"])
-    results = [_axis_result(axis, events, catalog, aggregation) for axis in axes]
+    results = [_axis_result(axis, events, catalog, aggregation, condition_facts or {}) for axis in axes]
     if calibration is not None:
         for row in results:
             score, status = calibration.evaluate(row["axis_id"], row["score"], row["direct_evidence"], row["direct_coverage"])

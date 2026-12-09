@@ -9,14 +9,19 @@ from .actions import (DENIED_PROGRESSION, MODEL, PC_MAINTENANCE_TOLERANCE, PC_UN
                       derive_actions, event_key, event_links, measured_pc, positive, score_action,
                       score_front_supplement)
 from .axes import FIXED_TOTAL_WEIGHT, FLOOR, OBSERVED_WEIGHT, POSITIONS, calculate_radar, observed_display_score
+from .attacking_observations import attacking_position_effects
+from .axis_calibration import apply_axis_display_reference, provisional_axis_references
+from .axis_conditions import event_facts
 from .axis_coverage import related_axis_evidence
 from .catalog import catalog, definitions_for_draft, event_type_key, events_for_draft
+from .coverage_observations import coverage_observations, verified_buildout_action
 from .distributions import ReplayDistributions
 from .evidence import EvidenceCoverage
 from .fw1 import replay_fw1
 from .fw3 import position_effects
 from .fw5 import link_effect
 from .midfield_outcomes import midfield_outcome_effects
+from .verified_coverage import BUILDOUT_MODEL_CODES, DIRECT_CONTROL_CODES, cooperating_defenders, individual_pressure
 
 
 def _role_scores(axes, roles, position, lineup_position):
@@ -144,11 +149,18 @@ def _published_events(source):
     return {key: row for key, row in links.items() if key not in repeated}
 
 
-def _profile_effect(effect, event, extended_evidence, *, support_credit=None):
+def _profile_effect(effect, event, extended_evidence, *, support_credit=None, verified_coverage=False):
     result = {**effect, "actor_id": event["actor_id"], "clip_id": event["clip_id"],
               "pass_distance_m": event.get("pass_distance_m"), "support_credit": support_credit}
     if extended_evidence and (context := event.get("candidate_axis_context")):
         result["axis_context"] = sorted(set(result["axis_context"]).union(context))
+    if (verified_coverage and effect["code"] in DIRECT_CONTROL_CODES and effect.get("basis") == "pc"
+            and event.get("profile_bound") is True and event.get("outcome") == "success"
+            and event.get("pc_state") == "independent_frames" and event.get("pc_event_aligned") is True
+            and event.get("pc_same_point") is True):
+        result["axis_context"] = sorted(set(result["axis_context"]) | {"verified_direct_control"})
+    if verified_coverage and effect["code"] in BUILDOUT_MODEL_CODES and verified_buildout_action(event):
+        result["axis_context"] = sorted(set(result["axis_context"]) | {"verified_buildout"})
     return result
 
 
@@ -184,7 +196,7 @@ def _midfield_profile_evidence(event, underlying, midfield_codes):
 
 
 def _append_attributed_press(source, excluded, profiles, lookup, config, detail_keys, supplemental,
-                             midfield_codes):
+                             midfield_codes, verified_codes):
     """Attach verified player-specific press evidence solely to the candidate axis observations."""
     if event_type_key("Press") in excluded:
         return 0
@@ -199,6 +211,9 @@ def _append_attributed_press(source, excluded, profiles, lookup, config, detail_
             effects.append(front)
         if profile[0]["position"] == "MF" and midfield_codes:
             effects.extend(_midfield_profile_evidence(event, effects, midfield_codes))
+        if "VERIFIED_PRESS_APPROACH" in verified_codes.get(profile[0]["position"], ()):
+            if (pressure := individual_pressure(event)) is not None:
+                effects.append(pressure)
         if effects:
             profile[1].extend(effects)
             if event_key(event) in detail_keys:
@@ -232,14 +247,16 @@ def _coverage_events(events, profiles, event_effects):
     return by_actor
 
 
-def _add_coverage_pilot_scores(radar, events, effects):
+def _add_coverage_pilot_scores(radar, events, effects, long_distribution_min):
     """Fill only axes without a directly observed action; use one contribution per clip."""
     origins = {event["event_id"]: event.get("clip_id") for event in events}
     for row in radar:
         if row["direct_evidence"]:
             continue
         by_clip = {}
-        for event_id, clip_id, code, score, coefficient in related_axis_evidence(row["axis_id"], events, effects):
+        axis_id = row["axis_id"]
+        settings = {"long_distribution_min": long_distribution_min} if axis_id in {"GK4", "GK5"} else {}
+        for event_id, clip_id, code, score, coefficient in related_axis_evidence(axis_id, events, effects, **settings):
             if not clip_id or origins.get(event_id) != clip_id or not FLOOR < score <= 100 or not 0 < coefficient <= 1:
                 continue
             impact = (score - FLOOR) * coefficient
@@ -255,7 +272,8 @@ def _add_coverage_pilot_scores(radar, events, effects):
 
 
 def _play(source, lookup, published_events, definitions, public, event_definitions, excluded, detail_limit,
-          *, aggregation, extended_evidence, coverage_pilot=False, summarize_roles=False, midfield_outcomes=False):
+          *, aggregation, extended_evidence, coverage_pilot=False, summarize_roles=False, midfield_outcomes=False,
+          verified_coverage=False):
     config, axes, roles = definitions
     raw_events = source["events"]
     active_events = ([event for event in raw_events if event_type_key(event["event_type"]) not in excluded]
@@ -267,6 +285,11 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     distributions = ReplayDistributions(include_related=coverage_pilot)
     midfield_codes = {code for axis in axes["axes"] if axis["position"] == "MF"
                       for code in axis.get("position_evidence", {})} if midfield_outcomes else set()
+    verified_codes = defaultdict(set)
+    if verified_coverage:
+        for axis in axes["axes"]:
+            verified_codes[axis["position"]].update(axis.get("position_evidence", {}))
+    include_gk_completed_pass = "GK4_COMPLETED_PASS" in verified_codes.get("GK", ())
     nonpositive = defaultdict(set)
     effects = [score_action(effect, config, {}) for event in active_events
                for effect in derive_actions(event, active_lookup,
@@ -292,18 +315,37 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
         profile = profiles.get((event["match_id"], event.get("actor_id")))
         if profile is not None:
             row = _profile_effect(effect, event, extended_evidence,
-                                  support_credit=summaries[key]["linked_support_credit"].get(effect["code"]))
+                                  support_credit=summaries[key]["linked_support_credit"].get(effect["code"]),
+                                  verified_coverage=verified_coverage)
             profile[1].append(row)
             if midfield_outcomes and profile[0]["position"] == "MF":
                 midfield_profile_effects[key].append(row)
 
     supplemental = defaultdict(list)
+
+    def append_verified(effect, source_key):
+        profile = profiles.get((effect["match_id"], effect["actor_id"]))
+        if profile is not None and effect["code"] in verified_codes.get(profile[0]["position"], ()):
+            profile[1].append(effect)
+            if source_key in event_detail_keys:
+                supplemental[source_key].append(effect)
+
     for event in active_events:
         key = event["match_id"], event.get("actor_id")
         profile = profiles.get(key)
         if profile is None:
             continue
         position = profile[0]["position"]
+        if verified_coverage:
+            source_key = event_key(event)
+            measured = event_effects[source_key]
+            for effect in coverage_observations(
+                event, position, measured, long_distribution_min=axes["gkLongDistributionMinMeters"],
+                include_gk_completed_pass=include_gk_completed_pass,
+            ):
+                append_verified(effect, source_key)
+            for effect in cooperating_defenders(event, measured, axes.get("df2TeammateCredit")):
+                append_verified(effect, source_key)
         if position == "FW":
             supplemental_effects = (link_effect(event), score_front_supplement(event, config))
         elif position == "DF" and extended_evidence:
@@ -319,16 +361,19 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
                 profile[1].append(effect)
                 if event_key(event) in event_detail_keys:
                     supplemental[event_key(event)].append(effect)
-    for effect in position_effects(active_events):
+    for effect in (attacking_position_effects(active_events) if verified_coverage else position_effects(active_events)):
+        key = effect["match_id"], effect["source_event_id"]
+        if verified_coverage:
+            append_verified(effect, key)
+            continue
         profile = profiles.get((effect["match_id"], effect["actor_id"]))
         if profile is not None and profile[0]["position"] == "FW":
             profile[1].append(effect)
-            key = effect["match_id"], effect["source_event_id"]
             if key in event_detail_keys:
                 supplemental[key].append(effect)
 
     attributed_press = (_append_attributed_press(source, excluded, profiles, active_lookup, config,
-                                                 event_detail_keys, supplemental, midfield_codes)
+                                                 event_detail_keys, supplemental, midfield_codes, verified_codes)
                         if extended_evidence else 0)
     displayed_profiles = []
     qualified_players = defaultdict(set)
@@ -337,23 +382,35 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
     events_by_match = defaultdict(list)
     for event in active_events:
         events_by_match[event["match_id"]].append(event)
+    condition_facts = {}
+    if any(axis.get("conditions") for axis in axes["axes"]):
+        condition_facts = {event_key(event): event_facts(event) for event in active_events}
+        for event in source.get("candidate_axis_only_events", ()):
+            if event_type_key(event["event_type"]) not in excluded:
+                condition_facts.setdefault(event_key(event), event_facts(event))
     coverage_events = _coverage_events(active_events, profiles, event_effects) if coverage_pilot else {}
+    calibration_references = provisional_axis_references(axes.get("axisCalibration"))
+    calibrated_axes = set()
     for (match, actor), (profile, observed) in profiles.items():
         position = profile["position"]
         lineup = profile.get("lineup_position")
-        radar = calculate_radar(position, observed, axes, display_confidence=True, aggregation=aggregation)
+        radar = calculate_radar(position, observed, axes, display_confidence=True, aggregation=aggregation,
+                                condition_facts=condition_facts)
         if position == "FW":
             radar[0] = replay_fw1(observed, events_by_match[match], actor, axes, config,
-                                  use_ordered_shots=True, aggregation=aggregation)["after"]
+                                  use_ordered_shots=True, aggregation=aggregation, condition_facts=condition_facts)["after"]
         if coverage_pilot:
-            _add_coverage_pilot_scores(radar, coverage_events.get((match, actor), ()), observed)
+            _add_coverage_pilot_scores(radar, coverage_events.get((match, actor), ()), observed,
+                                       axes["gkLongDistributionMinMeters"])
         include_details = detail_limit is None or len(displayed_profiles) < detail_limit
         display_axes = []
         player = _player_key(profile)
         sample_match = _sample_match_key(profile, scope_matches)
         for axis in radar:
-            distributions.add_axis(axis, player=player, match=sample_match)
             axis_id = axis["axis_id"]
+            if apply_axis_display_reference(axis, calibration_references.get(axis_id)):
+                calibrated_axes.add(axis_id)
+            distributions.add_axis(axis, player=player, match=sample_match)
             eligible = axis["status"] == "OBSERVED"
             count = axis["direct_evidence"]
             if eligible and player is not None:
@@ -367,6 +424,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
                                      "status": axis["status"], "provisional": bool(count or related) and not eligible,
                                      "benchmarkEligible": eligible, "relatedLift": axis["related_lift"],
                                      "generalLift": axis["general_lift"], "supportLift": axis["support_lift"],
+                                     **({"preCalibrationDisplayScore": axis["pre_calibration_display_score"]}
+                                        if "pre_calibration_display_score" in axis else {}),
                                      **({"scoreBasis": axis["score_basis"], "relatedScore": axis["related_score"],
                                          "relatedEvidenceCount": len(related), "relatedEvidence": related} if related else {})})
         representative, ovr, role_options = _role_scores(radar, roles, position, lineup)
@@ -389,7 +448,7 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
         players, distinct_scores = len(qualified_players[axis_id]), len(qualified_scores[axis_id])
         benchmark[axis_id] = {"qualifiedPlayers": players, "distinctQualifiedScores": distinct_scores,
                               "readyToFit": players >= public["benchmark"]["minPlayers"] and distinct_scores > 1,
-                              "referenceApplied": False}
+                              "referenceApplied": axis_id in calibrated_axes}
     for profile in displayed_profiles:
         for row in profile["axes"]:
             row["benchmarkReady"] = benchmark[row["id"]]["readyToFit"]
@@ -427,6 +486,8 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
                                  "video": deepcopy(event.get("video")),
                                  "published": deepcopy(published.get("published"))})
     score_distributions = distributions.result(config, axes["axes"], public["benchmark"]["mean"])
+    for axis_id, reference in calibration_references.items():
+        score_distributions["axes"][axis_id].update(targetMean=reference["targetMean"], calibration=reference)
     profile_counts = Counter(profile["position"] for profile, _ in profiles.values())
     evidence_coverage = evidence.result(POSITIONS, profile_counts, score_distributions["axes"],
                                         excluded_count=len(raw_events) - len(active_events))
@@ -440,6 +501,7 @@ def _play(source, lookup, published_events, definitions, public, event_definitio
             **({"roleSummary": role_summary} if role_summary is not None else {}),
             **({"axisCoveragePilot": True} if coverage_pilot else {}),
             **({"midfieldOutcomeEvidence": True} if midfield_outcomes else {}),
+            **({"verifiedCoverageEvidence": True} if verified_coverage else {}),
             "axisAggregation": aggregation, "axisEvidenceVersion": "event-local-v1" if extended_evidence else "legacy",
             "axisOnlyPressObservationCount": attributed_press,
             "eventCount": len(raw_events), "scoredEventCount": len(summaries), "profileCount": len(profiles),
@@ -461,8 +523,10 @@ def _published_details(source, variant, detail_limit):
                                   if (row.get("match_id"), row.get("actor_id")) in detailed_profiles]})
 
 
-def compare_drafts(source, before, after):
+def compare_drafts(source, before, after, *, detail_limit=0):
     """Run two Lab improvements with identical input and candidate aggregation rules."""
+    if detail_limit is not None and (type(detail_limit) is not int or detail_limit < 0):
+        raise ValueError("detail_limit must be a nonnegative integer")
     public = catalog()
     lookup = event_links(source["events"])
     published_events = _published_events(source)
@@ -470,18 +534,19 @@ def compare_drafts(source, before, after):
     def play(draft):
         definitions = definitions_for_draft(draft)
         events, excluded = events_for_draft(public, draft)
-        return _play(source, lookup, published_events, definitions, public, events, excluded, 0,
+        return _play(source, lookup, published_events, definitions, public, events, excluded, detail_limit,
                      aggregation=OBSERVED_WEIGHT, extended_evidence=True,
                      coverage_pilot=draft.get("axisCoveragePilot", False), summarize_roles=True,
-                     midfield_outcomes=draft.get("midfieldOutcomeEvidence", False))
+                     midfield_outcomes=draft.get("midfieldOutcomeEvidence", False),
+                     verified_coverage=draft.get("verifiedCoverageEvidence", False))
 
     original = play(before)
     return original, original if before == after else play(after)
 
 
 def compare(source, changes=None, *, detail_limit=None, candidate_axis_aggregation=OBSERVED_WEIGHT,
-            candidate_axis_context=True):
-    """Return baseline and draft scored against the same snapshot, without any writes."""
+            candidate_axis_context=True, baseline_policy=None):
+    """Replay the selected baseline and draft against the same snapshot."""
     if detail_limit is not None and (type(detail_limit) is not int or detail_limit < 0):
         raise ValueError("detail_limit must be a nonnegative integer")
     public = catalog()
@@ -491,13 +556,26 @@ def compare(source, changes=None, *, detail_limit=None, candidate_axis_aggregati
     defaults = definitions_for_draft({})
     candidate_definitions = definitions_for_draft(draft)
     coverage_pilot = draft.get("axisCoveragePilot", False)
+    verified_coverage = draft.get("verifiedCoverageEvidence", False)
     events, excluded = events_for_draft(public, draft)
-    baseline = _play(source, lookup, published_events, defaults, public,
-                     public["events"], set(), detail_limit, aggregation=FIXED_TOTAL_WEIGHT, extended_evidence=False)
-    if candidate_definitions != defaults or excluded or candidate_axis_aggregation != FIXED_TOTAL_WEIGHT or candidate_axis_context or coverage_pilot:
+    if baseline_policy is None:
+        baseline = _play(source, lookup, published_events, defaults, public,
+                         public["events"], set(), detail_limit, aggregation=FIXED_TOTAL_WEIGHT, extended_evidence=False)
+    else:
+        frozen = baseline_policy["definitions"]
+        runtime = baseline_policy["runtime"]
+        baseline = _play(source, lookup, published_events, (frozen["action"], frozen["axes"], frozen["roles"]),
+                         baseline_policy["catalog"], baseline_policy["events"], set(baseline_policy["excludedEventTypes"]),
+                         detail_limit, aggregation=runtime["axisAggregation"], extended_evidence=runtime["extendedEvidence"],
+                         coverage_pilot=runtime["axisCoveragePilot"], midfield_outcomes=runtime["midfieldOutcomeEvidence"],
+                         verified_coverage=runtime["verifiedCoverageEvidence"])
+    if (baseline_policy is not None or candidate_definitions != defaults or excluded
+            or candidate_axis_aggregation != FIXED_TOTAL_WEIGHT
+            or candidate_axis_context or coverage_pilot or verified_coverage):
         candidate = _play(source, lookup, published_events, candidate_definitions, public, events, excluded, detail_limit,
                           aggregation=candidate_axis_aggregation, extended_evidence=candidate_axis_context,
-                          coverage_pilot=coverage_pilot, midfield_outcomes=draft.get("midfieldOutcomeEvidence", False))
+                          coverage_pilot=coverage_pilot, midfield_outcomes=draft.get("midfieldOutcomeEvidence", False),
+                          verified_coverage=verified_coverage)
     else:
         candidate = deepcopy(baseline)
         candidate["eventDefinitions"] = deepcopy(events)

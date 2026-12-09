@@ -15,6 +15,24 @@ export type LabAxis = LabDefinition & {
   directWeightReasons?: Record<string, { reason: string; condition?: string }>;
 };
 export type LabRole = LabDefinition & { position: string; weights: Record<string, number>; lineupPositions: string[] };
+export const AXIS_CONDITION_RANGES = ['startX', 'endX', 'interventionX', 'distanceM', 'pcDelta', 'epvDelta', 'xg'] as const;
+export const AXIS_CONDITION_OUTCOMES = ['success', 'failure', 'goal', 'on_target', 'off_target', 'blocked'] as const;
+export type AxisConditionRange = typeof AXIS_CONDITION_RANGES[number];
+export type AxisConditionOutcome = typeof AXIS_CONDITION_OUTCOMES[number];
+export type AxisCondition = Partial<Record<AxisConditionRange, [number | null, number | null]>> & {
+  enabled?: boolean; outcome?: AxisConditionOutcome; requireReceiver?: boolean; requireRetention?: boolean;
+  useDefaultGate?: boolean; excludeGoalsConceded?: boolean;
+};
+const DF2_TEAMMATE_CREDIT_FIELDS = ['radiusMeters', 'maxFactor', 'minFactor', 'maxTeammates'] as const;
+type Df2TeammateCreditField = typeof DF2_TEAMMATE_CREDIT_FIELDS[number];
+type Df2TeammateCredit = Record<Df2TeammateCreditField, number>;
+const AXIS_CALIBRATION_FIELDS = ['targetMean', 'targetSigma', 'maxSpreadMultiplier'] as const;
+const AXIS_CALIBRATION_REFERENCE_FIELDS = ['mean', 'stdev', 'players'] as const;
+type AxisCalibrationSettings = Record<typeof AXIS_CALIBRATION_FIELDS[number], number>;
+type AxisCalibrationReferenceField = typeof AXIS_CALIBRATION_REFERENCE_FIELDS[number];
+type AxisCalibrationReference = Record<AxisCalibrationReferenceField, number> & { preserveSpread?: boolean };
+type AxisCalibrationDraft = Partial<AxisCalibrationSettings> & { references: Record<string, AxisCalibrationReference> };
+type NumberRange = { min: number; max?: number; exclusiveMin?: boolean };
 export type LabCatalog = {
   version: string;
   actionVersion?: string;
@@ -28,6 +46,18 @@ export type LabCatalog = {
   actionDistribution?: { sigma: number; halfWidth: number };
   axisCoverageRules?: Record<string, { code?: string; label: string; weight: number; reason?: string }[]>;
   midfieldOutcomeAxes?: LabAxis[];
+  verifiedCoverageAxes?: LabAxis[];
+  axisConditionRanges?: Partial<Record<AxisConditionRange, { name: string; min: number; max: number }>>;
+  axisConditionOptions?: { useDefaultGate?: boolean; excludeGoalsConceded?: boolean };
+  gkLongDistribution?: { defaultMeters: number; minMeters: number; maxMeters: number };
+  df2TeammateCredit?: { defaults: Df2TeammateCredit; ranges: Record<Df2TeammateCreditField, { min: number; max: number }> };
+  axisCalibration?: {
+    defaults: AxisCalibrationSettings;
+    ranges: Record<keyof AxisCalibrationSettings, NumberRange>;
+    referenceRanges: Record<AxisCalibrationReferenceField, NumberRange>;
+    referenceStatus: 'provisional';
+    supportsPreserveSpread?: boolean;
+  };
 };
 
 export type EventDraft = {
@@ -38,9 +68,14 @@ export type RoleDraft = Pick<LabRole, 'name' | 'description'>;
 export type LabChanges = {
   axisCoveragePilot?: boolean;
   midfieldOutcomeEvidence?: boolean;
+  verifiedCoverageEvidence?: boolean;
   eventDefinitions?: Record<string, EventDraft | null>;
   actionMeans?: Record<string, number>;
   axisWeights?: Record<string, Record<string, number>>;
+  axisConditions?: Record<string, Record<string, AxisCondition>>;
+  gkLongDistributionMinMeters?: number;
+  df2TeammateCredit?: Partial<Df2TeammateCredit> | null;
+  axisCalibration?: AxisCalibrationDraft | null;
   roleWeights?: Record<string, Record<string, number>>;
   roleDefinitions?: Record<string, RoleDraft>;
 };
@@ -51,6 +86,17 @@ export type LabVersionInfo = {
   scope: LabScope; requestIds: number[];
 };
 export type LabSavedVersion = LabVersionInfo & { changes: LabChanges };
+export type LabCanonical = {
+  versionId: number | null; revision: number; version: LabSavedVersion | null;
+  catalog: LabCatalog | null; previousVersionId: number | null;
+};
+export type LabReleaseManifest = {
+  versionId: number; policyHash: string;
+  verification: {
+    snapshotId: string; scope: LabScope; requestIds: number[]; summary: Record<string, unknown>;
+    baselineRevision: number; baselineVersionId: number | null;
+  };
+};
 
 export type Fixture = {
   requestId?: number | null;
@@ -134,6 +180,7 @@ export type LabReplayAxis = {
   name: string;
   rawScore: number | null;
   displayScore: number | null;
+  preCalibrationDisplayScore?: number;
   directScore?: number | null;
   evidenceCount: number;
   coverage: number;
@@ -184,6 +231,7 @@ export type LabVariant = {
   axisEvidenceVersion?: 'legacy' | 'event-local-v1';
   axisCoveragePilot?: boolean;
   midfieldOutcomeEvidence?: boolean;
+  verifiedCoverageEvidence?: boolean;
   evidenceCoverage?: {
     byPosition: Record<string, LabEvidenceGroup>;
     byEventType: Record<string, LabEvidenceGroup>;
@@ -191,6 +239,8 @@ export type LabVariant = {
 };
 export type LabReplay = {
   snapshot_id: string;
+  canonicalVersionId?: number | null;
+  canonicalRevision?: number;
   version: string;
   requests: unknown[];
   diagnostics: Record<string, unknown>;
@@ -223,6 +273,75 @@ function weightMaps(value: unknown): Record<string, Record<string, number>> {
   return isRecord(value) ? Object.fromEntries(
     Object.entries(value).filter(([, weights]) => isRecord(weights)).map(([id, weights]) => [id, numbers(weights)]),
   ) : {};
+}
+
+function axisCondition(value: unknown): AxisCondition {
+  if (!isRecord(value)) return {};
+  const rule: AxisCondition = {};
+  if (value.enabled === false) rule.enabled = false;
+  if (value.requireReceiver === true) rule.requireReceiver = true;
+  if (value.requireRetention === true) rule.requireRetention = true;
+  if (value.useDefaultGate === false) rule.useDefaultGate = false;
+  if (value.excludeGoalsConceded === true) rule.excludeGoalsConceded = true;
+  const outcome = AXIS_CONDITION_OUTCOMES.find(name => name === value.outcome);
+  if (outcome) rule.outcome = outcome;
+  for (const key of AXIS_CONDITION_RANGES) {
+    const bounds = value[key];
+    if (!Array.isArray(bounds) || bounds.length !== 2) continue;
+    const [min, max] = bounds;
+    if ((min === null || typeof min === 'number' && Number.isFinite(min)) &&
+        (max === null || typeof max === 'number' && Number.isFinite(max)) && (min !== null || max !== null)) {
+      rule[key] = [min, max];
+    }
+  }
+  return rule;
+}
+
+function axisConditionMaps(value: unknown): NonNullable<LabChanges['axisConditions']> {
+  const result: NonNullable<LabChanges['axisConditions']> = {};
+  if (!isRecord(value)) return result;
+  for (const [axis, map] of Object.entries(value)) {
+    if (!/^(?:FW|MF|DF|GK)[1-6]$/.test(axis) || !isRecord(map)) continue;
+    const rules = Object.fromEntries(Object.entries(map).flatMap(([action, values]) => {
+      if (!/^[A-Z0-9][A-Z0-9_-]*$/.test(action)) return [];
+      const rule = axisCondition(values);
+      return Object.keys(rule).length ? [[action, rule]] : [];
+    }));
+    if (Object.keys(rules).length) result[axis] = rules;
+  }
+  return result;
+}
+
+function df2TeammateCreditDraft(value: unknown): Partial<Df2TeammateCredit> | undefined {
+  if (!isRecord(value)) return undefined;
+  const fields = Object.keys(value);
+  const values = numbers(value);
+  if (fields.length !== Object.keys(values).length || fields.some(key => !DF2_TEAMMATE_CREDIT_FIELDS.some(field => field === key))) {
+    return undefined;
+  }
+  return values;
+}
+
+function axisCalibrationDraft(value: unknown): AxisCalibrationDraft | undefined {
+  if (!isRecord(value) || !isRecord(value.references)) return undefined;
+  const { references, ...params } = value;
+  const values = numbers(params);
+  if (Object.keys(params).some(key => !(key in values) || !AXIS_CALIBRATION_FIELDS.some(field => field === key))) {
+    return undefined;
+  }
+  const parsed: Record<string, AxisCalibrationReference> = {};
+  for (const [axis, entry] of Object.entries(references)) {
+    if (!/^(?:FW|MF|DF|GK)[1-6]$/.test(axis) || !isRecord(entry) ||
+      Object.keys(entry).some(key => key !== 'preserveSpread' && !AXIS_CALIBRATION_REFERENCE_FIELDS.some(field => field === key))) {
+      return undefined;
+    }
+    const { mean, stdev, players, preserveSpread } = entry;
+    if (typeof mean !== 'number' || !Number.isFinite(mean) || typeof stdev !== 'number' || !Number.isFinite(stdev) ||
+      typeof players !== 'number' || !Number.isFinite(players) ||
+      preserveSpread !== undefined && typeof preserveSpread !== 'boolean') return undefined;
+    parsed[axis] = { mean, stdev, players, ...(preserveSpread === undefined ? {} : { preserveSpread }) };
+  }
+  return Object.keys(parsed).length ? { ...values, references: parsed } : undefined;
 }
 
 function eventDrafts(input: unknown): NonNullable<LabChanges['eventDefinitions']> {
@@ -267,12 +386,21 @@ export function readDraft(raw: string | null): LabDraft | null {
     const roleWeights = weightMaps(value.changes.roleWeights);
     const roleDefinitions = roleDrafts(value.changes.roleDefinitions);
     const eventDefinitions = eventDrafts(value.changes.eventDefinitions);
+    const axisConditions = axisConditionMaps(value.changes.axisConditions);
+    const gkDistance = value.changes.gkLongDistributionMinMeters;
+    const df2TeammateCredit = df2TeammateCreditDraft(value.changes.df2TeammateCredit);
+    const axisCalibration = axisCalibrationDraft(value.changes.axisCalibration);
     const scope = value.scope === 'all' || value.scope === 'selected' ? value.scope : undefined;
     return { requestIds, ...(scope ? { scope } : {}), changes: {
       ...(value.changes.axisCoveragePilot === true ? { axisCoveragePilot: true } : {}),
       ...(value.changes.midfieldOutcomeEvidence === true ? { midfieldOutcomeEvidence: true } : {}),
+      ...(value.changes.verifiedCoverageEvidence === true ? { verifiedCoverageEvidence: true } : {}),
       actionMeans: numbers(value.changes.actionMeans),
       axisWeights: weightMaps(value.changes.axisWeights),
+      ...(Object.keys(axisConditions).length ? { axisConditions } : {}),
+      ...(typeof gkDistance === 'number' && Number.isFinite(gkDistance) ? { gkLongDistributionMinMeters: gkDistance } : {}),
+      ...(df2TeammateCredit ? { df2TeammateCredit } : {}),
+      ...(axisCalibration ? { axisCalibration } : {}),
       ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
       ...(Object.keys(roleDefinitions).length ? { roleDefinitions } : {}),
       ...(Object.keys(eventDefinitions).length ? { eventDefinitions } : {}),
@@ -283,16 +411,26 @@ export function readDraft(raw: string | null): LabDraft | null {
 }
 
 export function effectiveLabAxes(catalog: LabCatalog, changes: LabChanges): LabAxis[] {
-  if (!changes.midfieldOutcomeEvidence || !catalog.midfieldOutcomeAxes?.length) return catalog.axes;
-  const experimental = new Map(catalog.midfieldOutcomeAxes.map(axis => [axis.id, axis]));
+  const enabled = [
+    ...(changes.midfieldOutcomeEvidence ? catalog.midfieldOutcomeAxes ?? [] : []),
+    ...(changes.verifiedCoverageEvidence ? catalog.verifiedCoverageAxes ?? [] : []),
+  ];
+  if (!enabled.length) return catalog.axes;
+  const experimental = new Map(enabled.map(axis => [axis.id, axis]));
   return catalog.axes.map(axis => experimental.get(axis.id) ?? axis);
 }
 
 export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabChanges {
   const actions = new Set(catalog.actions.map(({ id }) => id));
   const axes = new Map(effectiveLabAxes(catalog, changes).map(axis => [axis.id, axis]));
-  const inactiveOutcomeAxes = new Map((changes.midfieldOutcomeEvidence ? [] : catalog.midfieldOutcomeAxes ?? [])
-    .map(axis => [axis.id, axis.positionEvidence ?? {}]));
+  const inactiveExperimentalAxes = [
+    ...(changes.midfieldOutcomeEvidence ? [] : catalog.midfieldOutcomeAxes ?? []),
+    ...(changes.verifiedCoverageEvidence ? [] : catalog.verifiedCoverageAxes ?? []),
+  ];
+  const inactivePositionCodes = new Map(inactiveExperimentalAxes.map(axis => [axis.id,
+    new Set(Object.keys(axis.positionEvidence ?? {}).filter(code =>
+      !Object.prototype.hasOwnProperty.call(axes.get(axis.id)?.positionEvidence ?? {}, code))),
+  ]));
   const roles = new Map(catalog.roles.map(role => [role.id, role]));
   const knownEvents = new Set(catalog.events.map(event => event.id));
   const eventDefinitions = Object.fromEntries(Object.entries(eventDrafts(changes.eventDefinitions)).filter(
@@ -300,25 +438,47 @@ export function normalizeChanges(changes: LabChanges, catalog: LabCatalog): LabC
   ));
   const actionMeans = Object.fromEntries(Object.entries(changes.actionMeans ?? {}).filter(([id]) => actions.has(id)));
   const axisWeights = Object.fromEntries(Object.entries(changes.axisWeights ?? {}).filter(([id, weights]) =>
-    axes.has(id) && !Object.keys(weights).some(code =>
-      Object.prototype.hasOwnProperty.call(inactiveOutcomeAxes.get(id) ?? {}, code)),
+    axes.has(id) && !Object.keys(weights).some(code => inactivePositionCodes.get(id)?.has(code)),
   ).map(
     ([id, weights]) => [id, Object.fromEntries(Object.entries(weights).filter(
       ([action]) => actions.has(action) || Object.prototype.hasOwnProperty.call(axes.get(id)!.weights, action) ||
         Object.prototype.hasOwnProperty.call(axes.get(id)!.positionEvidence ?? {}, action),
     ))],
   ));
+  const axisConditions: NonNullable<LabChanges['axisConditions']> = {};
+  if (catalog.axisConditionRanges) {
+    for (const [id, rules] of Object.entries(axisConditionMaps(changes.axisConditions))) {
+      const weights = axisWeights[id] ?? axes.get(id)?.weights;
+      if (!weights) continue;
+      const active = Object.fromEntries(Object.entries(rules).flatMap(([action, rule]) => {
+        if (!(weights[action] > 0)) return [];
+        for (const key of AXIS_CONDITION_RANGES) if (!catalog.axisConditionRanges?.[key]) delete rule[key];
+        if (!catalog.axisConditionOptions?.useDefaultGate) delete rule.useDefaultGate;
+        if (!catalog.axisConditionOptions?.excludeGoalsConceded) delete rule.excludeGoalsConceded;
+        return Object.keys(rule).length ? [[action, rule]] : [];
+      }));
+      if (Object.keys(active).length) axisConditions[id] = active;
+    }
+  }
   const roleWeights = Object.fromEntries(Object.entries(changes.roleWeights ?? {}).filter(([id]) => roles.has(id)).map(
     ([id, weights]) => [id, Object.fromEntries(Object.entries(weights).filter(
       ([axis]) => Object.prototype.hasOwnProperty.call(roles.get(id)!.weights, axis),
     ))],
   ));
   const roleDefinitions = Object.fromEntries(Object.entries(roleDrafts(changes.roleDefinitions)).filter(([id]) => roles.has(id)));
+  const verifiedCoverage = changes.verifiedCoverageEvidence && !!catalog.verifiedCoverageAxes?.length;
   return {
     ...(changes.axisCoveragePilot && catalog.axisCoverageRules ? { axisCoveragePilot: true } : {}),
     ...(changes.midfieldOutcomeEvidence && catalog.midfieldOutcomeAxes?.length ? { midfieldOutcomeEvidence: true } : {}),
+    ...(verifiedCoverage ? { verifiedCoverageEvidence: true } : {}),
     ...(Object.keys(actionMeans).length ? { actionMeans } : {}),
     ...(Object.keys(axisWeights).length ? { axisWeights } : {}),
+    ...(Object.keys(axisConditions).length ? { axisConditions } : {}),
+    ...(catalog.gkLongDistribution && changes.gkLongDistributionMinMeters !== undefined
+      ? { gkLongDistributionMinMeters: changes.gkLongDistributionMinMeters } : {}),
+    ...(verifiedCoverage && catalog.df2TeammateCredit && changes.df2TeammateCredit != null
+      ? { df2TeammateCredit: changes.df2TeammateCredit } : {}),
+    ...(catalog.axisCalibration && changes.axisCalibration != null ? { axisCalibration: changes.axisCalibration } : {}),
     ...(Object.keys(roleWeights).length ? { roleWeights } : {}),
     ...(Object.keys(roleDefinitions).length ? { roleDefinitions } : {}),
     ...(Object.keys(eventDefinitions).length ? { eventDefinitions } : {}),
@@ -331,7 +491,54 @@ function hasValidWeightTotal(weights: Record<string, number>) {
   return values.every(value => Number.isFinite(value) && value >= 0 && value <= 100) && Math.abs(sum - 100) <= 1e-8;
 }
 
+function withinRange(value: number, { min, max, exclusiveMin }: NumberRange) {
+  return Number.isFinite(value) && (exclusiveMin ? value > min : value >= min) && (max === undefined || value <= max);
+}
+
 export function validateChanges(changes: LabChanges, catalog: LabCatalog): string | null {
+  const gkDistance = changes.gkLongDistributionMinMeters;
+  if (gkDistance !== undefined) {
+    const range = catalog.gkLongDistribution;
+    if (!range) return '이 카탈로그에서는 긴 배급 기준을 편집할 수 없습니다.';
+    if (!Number.isFinite(gkDistance) || gkDistance < range.minMeters || gkDistance > range.maxMeters) {
+      return `긴 배급 기준을 ${range.minMeters}~${range.maxMeters}m로 입력하세요.`;
+    }
+  }
+  const teammateCredit = changes.df2TeammateCredit;
+  if (teammateCredit != null) {
+    const config = catalog.df2TeammateCredit;
+    if (!config || !changes.verifiedCoverageEvidence) return '동료 거리 반영에는 확인된 경기 장면 반영이 필요합니다.';
+    if (!df2TeammateCreditDraft(teammateCredit)) return '동료 거리 반영 설정에 유효한 숫자를 입력하세요.';
+    const effective = { ...config.defaults, ...teammateCredit };
+    for (const field of DF2_TEAMMATE_CREDIT_FIELDS) {
+      const { min, max } = config.ranges[field];
+      const value = effective[field];
+      if (!Number.isFinite(value) || value < min || value > max) {
+        return `동료 거리 반영의 ${field} 값은 ${min}~${max} 범위여야 합니다.`;
+      }
+    }
+    if (!Number.isInteger(effective.maxTeammates)) return '동료 수는 정수여야 합니다.';
+    if (effective.minFactor > effective.maxFactor) return '동료 반영 최소 비율은 최대 비율보다 클 수 없습니다.';
+  }
+  if (changes.axisCalibration != null) {
+    const config = catalog.axisCalibration;
+    if (!config) return '이 카탈로그에서는 축 보정 실험을 지원하지 않습니다.';
+    const calibration = axisCalibrationDraft(changes.axisCalibration);
+    if (!calibration) return '축 보정에 유효한 기준 표본을 하나 이상 입력하세요.';
+    const settings = { ...config.defaults, ...calibration };
+    if (AXIS_CALIBRATION_FIELDS.some(field => !withinRange(settings[field], config.ranges[field]))) {
+      return '축 보정의 목표 평균, 표준편차 또는 최대 분포 폭 배율의 범위를 확인하세요.';
+    }
+    for (const [id, reference] of Object.entries(calibration.references)) {
+      if (reference.preserveSpread !== undefined && !config.supportsPreserveSpread) {
+        return `${id}의 평균만 보정 설정은 현재 카탈로그에서 지원하지 않습니다.`;
+      }
+      if (!catalog.axes.some(axis => axis.id === id) || !Number.isSafeInteger(reference.players) ||
+        AXIS_CALIBRATION_REFERENCE_FIELDS.some(field => !withinRange(reference[field], config.referenceRanges[field]))) {
+        return `${id}의 기준 평균, 표준편차 및 표본 수를 확인하세요.`;
+      }
+    }
+  }
   for (const [id, value] of Object.entries(changes.actionMeans ?? {})) {
     const action = catalog.actions.find(action => action.id === id);
     const { min, max } = targetRange(action);
@@ -347,6 +554,29 @@ export function validateChanges(changes: LabChanges, catalog: LabCatalog): strin
     }
     if (!catalog.actions.some(action => (weights[action.id] ?? 0) > 0)) {
       return `${axisName}에 양의 가중치를 가진 액션이 하나 이상 필요합니다.`;
+    }
+  }
+  for (const [id, rules] of Object.entries(changes.axisConditions ?? {})) {
+    const axis = axes.get(id);
+    if (!axis || !catalog.axisConditionRanges) return '편집할 축의 장면 조건을 찾을 수 없습니다.';
+    const weights = changes.axisWeights?.[id] ?? axis.weights;
+    for (const [action, rule] of Object.entries(rules)) {
+      if (!(weights[action] > 0)) return `${axis.name}에서 양의 가중치가 있는 액션에만 장면 조건을 설정하세요.`;
+      if ((rule.useDefaultGate !== undefined && !catalog.axisConditionOptions?.useDefaultGate) ||
+          (rule.excludeGoalsConceded !== undefined && !catalog.axisConditionOptions?.excludeGoalsConceded)) {
+        return `${axis.name}에서 지원하지 않는 장면 조건이 있습니다.`;
+      }
+      for (const key of AXIS_CONDITION_RANGES) {
+        const bounds = rule[key];
+        if (!bounds) continue;
+        const field = catalog.axisConditionRanges[key];
+        const [low, high] = bounds;
+        if (!field || low === null && high === null ||
+            bounds.some(value => value !== null && (!Number.isFinite(value) || value < field.min || value > field.max)) ||
+            low !== null && high !== null && low > high) {
+          return `${axis.name} ${action}의 ${field?.name ?? key} 범위를 확인하세요.`;
+        }
+      }
     }
   }
   for (const [id, weights] of Object.entries(changes.roleWeights ?? {})) {
@@ -389,6 +619,10 @@ export function labHref(tab: 'event' | 'action' | 'axis' | 'role' | 'model', id?
 
 export function axisOverviewHref(position: LabAxisPosition) {
   return `${labHref('axis')}&position=${position}`;
+}
+
+export function labVersionHref(versionId: number) {
+  return `/admin/fpa/xfp-lab?version=${versionId}`;
 }
 
 export function publishedProfileFor(replay: LabReplay | null, profile: LabProfile): PublishedProfile | undefined {

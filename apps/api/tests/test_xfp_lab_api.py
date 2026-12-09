@@ -41,6 +41,7 @@ class XfpLabApiTest(unittest.TestCase):
         self.load_source = self.enterContext(patch.object(api, "load_lab_source", return_value=self.source))
         self.enterContext(patch.object(api, "_all_snapshots", api._SnapshotCache()))
         self.enterContext(patch.object(api.xfp_validation, "audit_read"))
+        self.enterContext(patch.object(api, "current_canonical", return_value=None))
         self.replay = self.enterContext(patch.object(api, "compare", return_value={"candidate": {"events": []}}))
 
     def current_user(self):
@@ -126,7 +127,7 @@ class XfpLabApiTest(unittest.TestCase):
         self.assertEqual(reply.status_code, 200)
         self.assertEqual(reply.json()["snapshot_id"], body["snapshot_id"])
         self.assertEqual(reply.headers["Cache-Control"], "no-store")
-        self.replay.assert_called_once_with(body["snapshot"], body["changes"])
+        self.replay.assert_called_once_with(body["snapshot"], body["changes"], baseline_policy=None)
         self.load_source.assert_called_once()
 
     def test_snapshot_cannot_be_changed_or_used_by_another_admin(self):
@@ -164,7 +165,7 @@ class XfpLabApiTest(unittest.TestCase):
         response = self.client.post("/api/fpa/xfp-lab/replay", json={**reference, "changes": draft})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["snapshot_id"], reference["snapshot_id"])
-        self.replay.assert_called_once_with(self.source, draft, detail_limit=api.ALL_DETAIL_LIMIT)
+        self.replay.assert_called_once_with(self.source, draft, detail_limit=api.ALL_DETAIL_LIMIT, baseline_policy=None)
         self.load_source.assert_called_once()
 
     def test_all_snapshot_reconstructs_after_cache_loss_and_checks_original(self):

@@ -24,7 +24,8 @@ from . import xfp_validation
 from .auth import require_admin
 from .db import get_db
 from .fineplay_client import FinePlayClient
-from .models import User, XfpLabVersion
+from .models import User, XfpLabCanonicalRevision, XfpLabRelease, XfpLabVersion
+from .xfp_lab_canonical import current_canonical, promote_canonical, resolve_canonical_policy
 from .xfp_lab_engine import catalog, compare
 from .xfp_lab_engine.catalog import definitions_for_draft, events_for_draft
 from .xfp_lab_source import load_lab_published, load_lab_source
@@ -66,6 +67,13 @@ class VersionSettings(BaseModel):
 
 class VersionRequest(VersionSettings):
     name: VersionName
+
+
+class CanonicalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    versionId: Annotated[int, Field(strict=True, ge=1, le=2147483647)] | None
+    expectedRevision: int = Field(strict=True, ge=0, le=2147483647)
 
 
 def _version_info(row: XfpLabVersion) -> dict:
@@ -266,6 +274,32 @@ def get_version(
     return {**_version_info(row), "changes": row.settings["changes"]}
 
 
+def canonical_context(db: Session, revision: XfpLabCanonicalRevision | None) -> dict:
+    version_id = revision.version_id if revision is not None else None
+    version = db.get(XfpLabVersion, version_id) if version_id is not None else None
+    release = db.get(XfpLabRelease, version_id) if version_id is not None else None
+    return {
+        "versionId": version_id, "revision": revision.revision if revision is not None else 0,
+        "version": {**_version_info(version), "changes": version.settings["changes"]} if version is not None else None,
+        "catalog": release.artifact["catalog"] if release is not None else None,
+        "previousVersionId": revision.previous_version_id if revision is not None else None,
+    }
+
+
+@router.get("/canonical")
+def get_canonical(response: Response, db: Session = Depends(get_db), _: User = Depends(require_admin)) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return canonical_context(db, current_canonical(db))
+
+
+@router.put("/canonical")
+def put_canonical(body: CanonicalRequest, response: Response, db: Session = Depends(get_db),
+                  user: User = Depends(require_admin)) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    revision = promote_canonical(db, user, version_id=body.versionId, expected_revision=body.expectedRevision)
+    return canonical_context(db, revision)
+
+
 @router.post("/versions", status_code=201)
 def save_version(
     body: VersionRequest, response: Response, db: Session = Depends(get_db), user: User = Depends(require_admin),
@@ -379,6 +413,8 @@ def run_replay(
     expected = _signature(key, user.id, body.snapshot_id, all_available=all_available)
     if not hmac.compare_digest(body.snapshot_signature, expected):
         raise HTTPException(409, "이 세션에서 사용할 수 없는 스냅샷입니다. 경기를 다시 불러와 주세요.")
+    canonical = current_canonical(db)
+    baseline_policy = resolve_canonical_policy(db, canonical)
     try:
         if all_available:
             payload = _all_snapshots.get(user.id, body.snapshot_id)
@@ -389,11 +425,13 @@ def run_replay(
                 if hashlib.sha256(payload).hexdigest() != body.snapshot_id:
                     raise HTTPException(409, "전체 경기의 원본이 바뀌었습니다. 전체 경기를 다시 불러와 주세요.")
                 _all_snapshots.store(user.id, body.snapshot_id, payload)
-            result = compare(json.loads(payload), body.changes, detail_limit=ALL_DETAIL_LIMIT)
+            result = compare(json.loads(payload), body.changes, detail_limit=ALL_DETAIL_LIMIT, baseline_policy=baseline_policy)
         elif _snapshot_id(body.snapshot) != body.snapshot_id:
             raise HTTPException(409, "스냅샷의 원본이 바뀌었습니다. 경기를 다시 불러와 주세요.")
         else:
-            result = compare(body.snapshot, body.changes)
-        return {**result, "snapshot_id": body.snapshot_id}
+            result = compare(body.snapshot, body.changes, baseline_policy=baseline_policy)
+        return {**result, "snapshot_id": body.snapshot_id,
+                "canonicalVersionId": canonical.version_id if canonical is not None else None,
+                "canonicalRevision": canonical.revision if canonical is not None else 0}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None

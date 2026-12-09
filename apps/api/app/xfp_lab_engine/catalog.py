@@ -9,14 +9,29 @@ import re
 
 from ..fpa import ACTION_CODES
 from .actions import KEYS, load_config
+from .axis_conditions import CONDITION_OPTIONS, RANGES, bind_axis_conditions
 from .axes import load_catalog
 from .axis_coverage import AXIS_RELATED_RULES
 from .axis_weight_reasons import direct_weight_reasons
 from .midfield_outcomes import MIDFIELD_LABELS, MIDFIELD_WEIGHTS
 from .model_math import ACTION_HALF_WIDTH, ACTION_SIGMA
+from .verified_coverage import (AXIS_REASONS as COVERAGE_AXIS_REASONS, LABELS as COVERAGE_LABELS,
+                                REASONS as COVERAGE_REASONS, VERIFIED_GATES, VERIFIED_WEIGHTS)
 
 
 ROLE_CATALOG_VERSION = "fineplay-role-weights-lineup-v1"
+GK_DISTRIBUTION_DISTANCE = {"minMeters": 1, "maxMeters": 105}
+DF2_TEAMMATE_CREDIT_SETTING = "df2TeammateCredit"
+DF2_TEAMMATE_CREDIT_DEFAULTS = {"radiusMeters": 10.0, "maxFactor": 0.9, "minFactor": 0.3, "maxTeammates": 2}
+DF2_TEAMMATE_CREDIT_LIMITS = {
+    "radiusMeters": (1, 30), "maxFactor": (0, 1), "minFactor": (0, 1), "maxTeammates": (1, 2),
+}
+AXIS_CALIBRATION_SETTING = "axisCalibration"
+AXIS_CALIBRATION_DEFAULTS = {"targetMean": 75, "targetSigma": 8, "maxSpreadMultiplier": 1.5}
+AXIS_CALIBRATION_LIMITS = {"targetMean": (60, 90), "targetSigma": (1, 20), "maxSpreadMultiplier": (1, 3)}
+AXIS_CALIBRATION_REFERENCE_RANGES = {
+    "mean": {"min": 50, "max": 100}, "stdev": {"min": 0, "max": 25, "exclusiveMin": True}, "players": {"min": 2},
+}
 MODEL_DEFINITIONS = (
     {"id": "PC", "name": "Pitch Control", "description": "우리 팀의 볼 통제 여건을 전후 배치로 비교합니다."},
     {"id": "EPV", "name": "EPV", "description": "전진과 공격 전환이 더한 가치, 수비가 줄인 상대 위협을 계산합니다."},
@@ -25,7 +40,7 @@ MODEL_DEFINITIONS = (
 ACTION_EFFECTS = {"G": "득점 기여", "P": "전진 기여", "S": "소유 기여", "D": "상대 위협 차단"}
 POSITION_EVIDENCE = {
     "RECEPTION_POSITION": "검증된 수신 위치", "SHOT_POSITION": "검증된 무볼 슈팅 위치",
-    **MIDFIELD_LABELS,
+    **MIDFIELD_LABELS, **COVERAGE_LABELS,
 }
 MIDFIELD_REASONS = {
     "MF_COMPLETE_PASS": "성공한 패스·크로스가 소유를 이어간 사실을 반영합니다. 수신 지점의 통제가 확인되면 점수를 더합니다.",
@@ -81,14 +96,18 @@ def direct_weights(axis):
     return axis["core"] | axis["major"] | axis.get("position_evidence", {})
 
 
-def _public_axis(axis, long_distance):
+def _position_evidence_ids(axis):
+    return axis.get("position_evidence", {}).keys() | axis.get("available_position_evidence", set())
+
+
+def _public_axis(axis, long_distance, extra_reasons=None):
     weights = direct_weights(axis)
     return {
         "id": axis["id"], "name": axis["name"], "description": axis["definition"],
         "position": axis["position"], "weights": weights, "gates": axis["gates"].copy(),
         "generalActions": axis["general"].copy(), "coreActions": list(axis["core"]),
-        "positionEvidence": {key: POSITION_EVIDENCE[key] for key in axis.get("position_evidence", {})},
-        "directWeightReasons": direct_weight_reasons(axis, weights, long_distance, MIDFIELD_REASONS),
+        "positionEvidence": {key: POSITION_EVIDENCE[key] for key in sorted(_position_evidence_ids(axis))},
+        "directWeightReasons": direct_weight_reasons(axis, weights, long_distance, MIDFIELD_REASONS | (extra_reasons or {})),
     }
 
 
@@ -128,10 +147,27 @@ def catalog():
     public_axes = [_public_axis(axis, distance) for axis in axes["axes"]]
     midfield_axes = [_public_axis(_midfield_axis(axis, set(axes["actions"])), distance)
                      for axis in axes["axes"] if axis["id"] in MIDFIELD_WEIGHTS]
+    coverage_axes = [_public_axis(_verified_axis(axis, set(axes["actions"])), distance,
+                                  COVERAGE_REASONS | COVERAGE_AXIS_REASONS.get(axis["id"], {}))
+                     for axis in axes["axes"] if axis["id"] in VERIFIED_WEIGHTS]
     return {"version": axes["version"], "actionVersion": config["version"], "roleVersion": ROLE_CATALOG_VERSION,
             "events": list(events.values()), "runtimeEvents": runtime_events, "actions": actions,
             "axes": public_axes, "roles": deepcopy(roles),
             "midfieldOutcomeAxes": midfield_axes,
+            "verifiedCoverageAxes": coverage_axes,
+            "axisConditionRanges": deepcopy(RANGES),
+            "axisConditionOptions": CONDITION_OPTIONS.copy(),
+            "gkLongDistribution": {"defaultMeters": distance, **GK_DISTRIBUTION_DISTANCE},
+            DF2_TEAMMATE_CREDIT_SETTING: {
+                "defaults": DF2_TEAMMATE_CREDIT_DEFAULTS.copy(),
+                "ranges": {key: {"min": low, "max": high} for key, (low, high) in DF2_TEAMMATE_CREDIT_LIMITS.items()},
+            },
+            AXIS_CALIBRATION_SETTING: {
+                "defaults": AXIS_CALIBRATION_DEFAULTS.copy(),
+                "ranges": {key: {"min": low, "max": high} for key, (low, high) in AXIS_CALIBRATION_LIMITS.items()},
+                "referenceRanges": deepcopy(AXIS_CALIBRATION_REFERENCE_RANGES), "referenceStatus": "provisional",
+                "supportsPreserveSpread": True,
+            },
             "axisCoverageRules": deepcopy(AXIS_RELATED_RULES),
             "valueModels": deepcopy(list(MODEL_DEFINITIONS)),
             "actionDistribution": {"sigma": ACTION_SIGMA, "halfWidth": ACTION_HALF_WIDTH},
@@ -151,6 +187,62 @@ def _mapping(value, label):
     if not isinstance(value, dict):
         raise ValueError(f"{label}: expected an object")
     return value
+
+
+def normalize_df2_teammate_credit(value):
+    if value is None:
+        return None
+    settings = _mapping(value, DF2_TEAMMATE_CREDIT_SETTING)
+    if set(settings) - DF2_TEAMMATE_CREDIT_DEFAULTS.keys():
+        raise ValueError("협력 수비 동료 반영에 알 수 없는 설정이 있습니다.")
+    effective = DF2_TEAMMATE_CREDIT_DEFAULTS | settings
+    for key, (lower, upper) in DF2_TEAMMATE_CREDIT_LIMITS.items():
+        setting = effective[key]
+        if not _number(setting) or not lower <= setting <= upper:
+            raise ValueError(f"{key}: {lower}~{upper} 범위의 수를 입력해 주세요.")
+    if type(effective["maxTeammates"]) is not int:
+        raise ValueError("maxTeammates: 정수를 입력해 주세요.")
+    if effective["minFactor"] > effective["maxFactor"]:
+        raise ValueError("minFactor는 maxFactor보다 클 수 없습니다.")
+    return effective
+
+
+def normalize_axis_calibration(value):
+    """Validate explicitly supplied provisional references without deriving any from replay data."""
+    if value is None:
+        return None
+    settings = _mapping(value, AXIS_CALIBRATION_SETTING)
+    if set(settings) - (AXIS_CALIBRATION_DEFAULTS.keys() | {"references"}):
+        raise ValueError("축 보정에 알 수 없는 설정이 있습니다.")
+    effective = AXIS_CALIBRATION_DEFAULTS | settings
+    for key, (lower, upper) in AXIS_CALIBRATION_LIMITS.items():
+        setting = effective[key]
+        if not _number(setting) or not lower <= setting <= upper:
+            raise ValueError(f"축 보정 {key}: {lower}~{upper} 범위의 수를 입력해 주세요.")
+
+    references = _mapping(effective.get("references", {}), "axisCalibration.references")
+    _, axes, _ = _definitions()
+    if not references or set(references) - {axis["id"] for axis in axes["axes"]}:
+        raise ValueError("축 보정 기준표에 정의된 축을 하나 이상 지정해 주세요.")
+    mean_range = AXIS_CALIBRATION_REFERENCE_RANGES["mean"]
+    stdev_range = AXIS_CALIBRATION_REFERENCE_RANGES["stdev"]
+    required_fields = AXIS_CALIBRATION_REFERENCE_RANGES.keys()
+    for axis, value in references.items():
+        reference = _mapping(value, axis)
+        if not required_fields <= reference.keys():
+            raise ValueError(f"{axis}: 기준표 평균, 표준편차, 선수 수를 입력해 주세요.")
+        if reference.keys() - (required_fields | {"preserveSpread"}):
+            raise ValueError(f"{axis}: 기준표에 알 수 없는 설정이 있습니다.")
+        if type(reference.get("preserveSpread", False)) is not bool:
+            raise ValueError(f"{axis}: preserveSpread는 true 또는 false여야 합니다.")
+        mean, stdev, players = reference["mean"], reference["stdev"], reference["players"]
+        if not _number(mean) or not mean_range["min"] <= mean <= mean_range["max"]:
+            raise ValueError(f"{axis}: 기준표 평균은 50~100점이어야 합니다.")
+        if not _number(stdev) or not stdev_range["min"] < stdev <= stdev_range["max"]:
+            raise ValueError(f"{axis}: 기준표 표준편차는 0보다 크고 25 이하여야 합니다.")
+        if type(players) is not int or players < AXIS_CALIBRATION_REFERENCE_RANGES["players"]["min"]:
+            raise ValueError(f"{axis}: 기준표 선수 수는 2 이상의 정수여야 합니다.")
+    return effective
 
 
 def event_type_key(value):
@@ -228,7 +320,7 @@ def _weights(incoming, allowed, label):
 
 
 def _edit_axis(axis, weights, known_actions):
-    position_evidence = axis.get("position_evidence", {})
+    position_evidence = _position_evidence_ids(axis)
     ordinary = {key: value for key, value in weights.items() if key in known_actions}
     core = {key: value for key, value in ordinary.items() if key in axis["core"]}
     if not ordinary:
@@ -238,7 +330,7 @@ def _edit_axis(axis, weights, known_actions):
         core[key] = ordinary[key]
     updated = {**axis, "core": core, "major": {key: value for key, value in ordinary.items() if key not in core},
                "general": sorted(known_actions - ordinary.keys()),
-               "gates": {key: gate for key, gate in axis["gates"].items() if key in ordinary}}
+               "gates": {key: gate for key, gate in axis["gates"].items() if key in weights}}
     if position_evidence:
         updated["position_evidence"] = {key: value for key, value in weights.items() if key in position_evidence}
     return updated
@@ -249,6 +341,17 @@ def _midfield_axis(axis, known_actions):
     weights = MIDFIELD_WEIGHTS[key]
     position_evidence = {code: weight for code, weight in weights.items() if code in MIDFIELD_LABELS}
     return _midfield_direct_gates(_edit_axis({**axis, "position_evidence": position_evidence}, weights, known_actions))
+
+
+def _verified_axis(axis, known_actions):
+    weights = VERIFIED_WEIGHTS[axis["id"]]
+    position_evidence = {key: value for key, value in weights.items() if key not in known_actions}
+    gates = axis["gates"] | VERIFIED_GATES.get(axis["id"], {})
+    if axis["id"] == "DF5":
+        axis = {**axis, "definition": "공을 연결하거나 운반해 팀의 소유를 이어가고 공격 전개를 진전시키는 능력."}
+    if axis["id"] == "GK4":
+        axis = {**axis, "available_position_evidence": {"GK4_COMPLETED_PASS"}}
+    return _edit_axis({**axis, "position_evidence": position_evidence, "gates": gates}, weights, known_actions)
 
 
 def _midfield_direct_gates(axis):
@@ -264,12 +367,21 @@ def definitions_for_draft(changes):
     """Build local definitions. A failed draft never changes the cached defaults."""
     config, axes, roles = _definitions()
     draft = _mapping(changes, "draft")
-    if set(draft) - {"actionMeans", "axisWeights", "roleWeights", "roleDefinitions", "eventDefinitions",
-                     "axisCoveragePilot", "midfieldOutcomeEvidence"}:
+    toggles = ("axisCoveragePilot", "midfieldOutcomeEvidence", "verifiedCoverageEvidence")
+    if set(draft) - {"actionMeans", "axisWeights", "axisConditions", "roleWeights", "roleDefinitions", "eventDefinitions",
+                     "gkLongDistributionMinMeters", DF2_TEAMMATE_CREDIT_SETTING, AXIS_CALIBRATION_SETTING, *toggles}:
         raise ValueError("Unknown draft setting")
-    for toggle in ("axisCoveragePilot", "midfieldOutcomeEvidence"):
+    for toggle in toggles:
         if type(draft.get(toggle, False)) is not bool:
             raise ValueError(f"{toggle}: expected a boolean")
+    long_distance = draft.get("gkLongDistributionMinMeters", axes["gkLongDistributionMinMeters"])
+    if (not _number(long_distance)
+            or not GK_DISTRIBUTION_DISTANCE["minMeters"] <= long_distance <= GK_DISTRIBUTION_DISTANCE["maxMeters"]):
+        raise ValueError("골키퍼 롱패스 기준 거리는 1~105m여야 합니다.")
+    teammate_credit = normalize_df2_teammate_credit(draft.get(DF2_TEAMMATE_CREDIT_SETTING))
+    if teammate_credit is not None and not draft.get("verifiedCoverageEvidence"):
+        raise ValueError("협력 수비 동료 반영에는 verifiedCoverageEvidence 설정이 필요합니다.")
+    axis_calibration = normalize_axis_calibration(draft.get(AXIS_CALIBRATION_SETTING))
 
     means = _mapping(draft.get("actionMeans", {}), "actionMeans")
     for code, value in means.items():
@@ -290,14 +402,18 @@ def definitions_for_draft(changes):
     if draft.get("midfieldOutcomeEvidence"):
         for key in MIDFIELD_WEIGHTS:
             by_axis[key] = _midfield_axis(by_axis[key], known_actions)
+    if draft.get("verifiedCoverageEvidence"):
+        for key in VERIFIED_WEIGHTS:
+            by_axis[key] = _verified_axis(by_axis[key], known_actions)
     for key, incoming in axis_changes.items():
         axis = by_axis[key]
-        allowed = known_actions | axis.get("position_evidence", {}).keys()
+        allowed = known_actions | _position_evidence_ids(axis)
         new_weights = _weights(incoming, allowed, key)
         if new_weights != direct_weights(axis):
             updated = _edit_axis(axis, new_weights, known_actions)
             by_axis[key] = (_midfield_direct_gates(updated)
                             if draft.get("midfieldOutcomeEvidence") and key in MIDFIELD_WEIGHTS else updated)
+    bind_axis_conditions(by_axis, draft.get("axisConditions", {}))
 
     role_changes = _mapping(draft.get("roleWeights", {}), "roleWeights")
     role_definitions = _mapping(draft.get("roleDefinitions", {}), "roleDefinitions")
@@ -319,4 +435,6 @@ def definitions_for_draft(changes):
             edited["name"] = _draft_text(fields, "name", key, 120, required=True)
             edited["description"] = _draft_text(fields, "description", key, 1200)
         edited_roles.append(edited)
-    return action_config, {**axes, "axes": list(by_axis.values())}, edited_roles
+    return action_config, {**axes, "axes": list(by_axis.values()), "gkLongDistributionMinMeters": long_distance,
+                           DF2_TEAMMATE_CREDIT_SETTING: teammate_credit,
+                           AXIS_CALIBRATION_SETTING: axis_calibration}, edited_roles

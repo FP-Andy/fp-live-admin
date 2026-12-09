@@ -10,7 +10,7 @@ const context = { exports: {}, URLSearchParams };
 vm.runInNewContext(ts.transpileModule(model, { compilerOptions: {
   module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020,
 } }).outputText, context);
-const { axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, LAB_ULTIMATE_COVERAGE_TARGET, labAxisPosition, labHref,
+const { axisOverviewHref, effectiveLabAxes, LAB_AXIS_POSITIONS, LAB_ULTIMATE_COVERAGE_TARGET, labAxisPosition, labHref, labVersionHref,
   normalizeChanges, parseRequestIds,
   publishedAxisFor, publishedProfileFor, readDraft, validateChanges } = context.exports;
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -44,6 +44,120 @@ test('local draft restores only IDs and supported edit fields', () => {
     requestIds: [474], changes: { actionMeans: {}, axisWeights: {} },
   });
   assert.equal(readDraft('{'), null);
+});
+
+test('axis condition drafts preserve explicit exclusions and valid open bounds', () => {
+  const conditions = { FW3: { 'G-SHOT': { enabled: false, outcome: 'goal', startX: [50, null],
+    pcDelta: [null, .4], requireRetention: true, invalidCode: 'ignored' },
+    SHOT_POSITION: { distanceM: [null, null], outcome: 'forged', requireReceiver: 'true' } } };
+  const saved = readDraft(JSON.stringify({ requestIds: [], changes: { axisConditions: conditions } }));
+  assert.deepEqual(plain(saved.changes.axisConditions), { FW3: { 'G-SHOT': {
+    enabled: false, requireRetention: true, outcome: 'goal', startX: [50, null], pcDelta: [null, .4],
+  } } });
+  assert.equal(readDraft('{"requestIds":[],"changes":{}}').changes.axisConditions, undefined);
+});
+
+test('axis conditions normalize against supported fields and current positive action weights', () => {
+  const supported = { ...catalog, axisConditionRanges: { startX: { name: '출발 X', min: 0, max: 105 } } };
+  const changes = { axisWeights: { FW3: { 'P-PASS': 100, 'G-SHOT': 0 } }, axisConditions: { FW3: {
+    'P-PASS': { outcome: 'success', startX: [null, 60], epvDelta: [.2, null] },
+    'G-SHOT': { enabled: false }, 'S-UNKNOWN': { requireReceiver: true },
+  } } };
+  const draft = normalizeChanges(changes, supported);
+  assert.deepEqual(plain(draft.axisConditions), { FW3: { 'P-PASS': { outcome: 'success', startX: [null, 60] } } });
+  assert.equal(validateChanges(draft, supported), null);
+  assert.equal(normalizeChanges(changes, catalog).axisConditions, undefined);
+  assert.match(validateChanges({ axisConditions: { FW3: { 'G-SHOT': { startX: [70, 50] } } } }, supported), /출발 X 범위/);
+  assert.match(validateChanges({ axisConditions: { FW3: { 'G-SHOT': { startX: [null, 106] } } } }, supported), /출발 X 범위/);
+  assert.match(validateChanges({ axisConditions: { FW3: { 'P-PASS': { enabled: false } } } }, supported), /양의 가중치/);
+});
+
+test('goalkeeper distance and gate overrides round trip through supported Lab drafts', () => {
+  const supported = {
+    ...catalog,
+    axes: [...catalog.axes, { id: 'GK4', name: '빌드업', weights: { 'P-PASS': 100 } }],
+    axisConditionRanges: {},
+    axisConditionOptions: { useDefaultGate: true, excludeGoalsConceded: true },
+    gkLongDistribution: { defaultMeters: 30, minMeters: 1, maxMeters: 105 },
+  };
+  const changes = {
+    gkLongDistributionMinMeters: 20,
+    axisConditions: { GK4: { 'P-PASS': { useDefaultGate: false, excludeGoalsConceded: true } } },
+  };
+  const saved = readDraft(JSON.stringify({ requestIds: [], changes }));
+  const draft = normalizeChanges(saved.changes, supported);
+  assert.deepEqual(plain(draft), changes);
+  assert.equal(validateChanges(draft, supported), null);
+
+  const legacy = { ...supported, gkLongDistribution: undefined, axisConditionOptions: undefined };
+  assert.deepEqual(plain(normalizeChanges(saved.changes, legacy)), {});
+  assert.equal(readDraft('{"requestIds":[],"changes":{"gkLongDistributionMinMeters":"20"}}').changes.gkLongDistributionMinMeters, undefined);
+  assert.match(validateChanges({ gkLongDistributionMinMeters: 106 }, supported), /1~105m/);
+  assert.match(validateChanges({ axisConditions: changes.axisConditions }, legacy), /지원하지 않는 장면 조건/);
+});
+
+test('DF2 teammate credit survives opening and saving a version and can be cleared', () => {
+  const supported = {
+    ...catalog,
+    verifiedCoverageAxes: [{ id: 'DF2' }],
+    df2TeammateCredit: {
+      defaults: { radiusMeters: 10, maxFactor: 0.9, minFactor: 0.3, maxTeammates: 2 },
+      ranges: { radiusMeters: { min: 1, max: 30 }, maxFactor: { min: 0, max: 1 },
+        minFactor: { min: 0, max: 1 }, maxTeammates: { min: 1, max: 2 } },
+    },
+  };
+  const changes = { verifiedCoverageEvidence: true, df2TeammateCredit: { radiusMeters: 8, maxFactor: 0.75, maxTeammates: 1 } };
+  const draft = normalizeChanges(changes, supported);
+  assert.deepEqual(plain(draft), changes);
+  assert.equal(validateChanges(draft, supported), null);
+  const restored = readDraft(JSON.stringify({ requestIds: [], changes: draft })).changes;
+  assert.deepEqual(plain(normalizeChanges(restored, supported)), changes);
+  assert.equal(normalizeChanges(restored, catalog).df2TeammateCredit, undefined);
+  assert.equal(normalizeChanges({ ...restored, verifiedCoverageEvidence: false }, supported).df2TeammateCredit, undefined);
+  assert.equal(normalizeChanges({ ...restored, df2TeammateCredit: null }, supported).df2TeammateCredit, undefined);
+  assert.deepEqual(plain(normalizeChanges({ ...restored, df2TeammateCredit: {} }, supported).df2TeammateCredit), {});
+
+  assert.equal(readDraft(JSON.stringify({ requestIds: [], changes: { df2TeammateCredit: { radiusMeters: '8' } } }))
+    .changes.df2TeammateCredit, undefined);
+  assert.match(validateChanges({ ...changes, df2TeammateCredit: { radiusMeters: 31 } }, supported), /1~30/);
+  assert.match(validateChanges({ ...changes, df2TeammateCredit: { maxTeammates: 1.5 } }, supported), /정수/);
+  assert.match(validateChanges({ ...changes, df2TeammateCredit: { maxFactor: 0.2 } }, supported), /최소 비율/);
+});
+
+test('axis calibration references survive a Lab version and browser draft round trip', () => {
+  const supported = {
+    ...catalog,
+    axes: [...catalog.axes, { id: 'MF4' }],
+    axisCalibration: {
+      defaults: { targetMean: 75, targetSigma: 8, maxSpreadMultiplier: 1.5 },
+      ranges: { targetMean: { min: 60, max: 90 }, targetSigma: { min: 1, max: 20 }, maxSpreadMultiplier: { min: 1, max: 3 } },
+      referenceRanges: { mean: { min: 50, max: 100 }, stdev: { min: 0, max: 25, exclusiveMin: true }, players: { min: 2 } },
+      referenceStatus: 'provisional', supportsPreserveSpread: true,
+    },
+  };
+  const axisCalibration = { targetMean: 75, targetSigma: 8, maxSpreadMultiplier: 1.5,
+    references: { MF4: { mean: 72.6, stdev: 5.2, players: 12, preserveSpread: true },
+      FW3: { mean: 68.2, stdev: 3.1, players: 7, preserveSpread: false } } };
+  const changes = { axisCalibration };
+  const persisted = normalizeChanges(changes, supported);
+  assert.deepEqual(plain(persisted), changes);
+  const restored = readDraft(JSON.stringify({ requestIds: [], changes: persisted })).changes;
+  assert.deepEqual(plain(normalizeChanges(restored, supported)), changes);
+  assert.equal(validateChanges(restored, supported), null);
+  assert.equal(validateChanges({ axisCalibration: { references: axisCalibration.references } }, supported), null);
+  assert.match(validateChanges(restored, { ...supported, axisCalibration: { ...supported.axisCalibration,
+    supportsPreserveSpread: undefined } }), /평균만 보정 설정/);
+  const malformed = { axisCalibration: { references: { MF4: { ...axisCalibration.references.MF4, preserveSpread: 'true' } } } };
+  assert.equal(readDraft(JSON.stringify({ requestIds: [], changes: malformed })).changes.axisCalibration, undefined);
+  assert.match(validateChanges(malformed, supported), /유효한 기준 표본/);
+
+  assert.equal(normalizeChanges(restored, catalog).axisCalibration, undefined);
+  assert.equal(normalizeChanges({ axisCalibration: null }, supported).axisCalibration, undefined);
+  assert.equal(readDraft(JSON.stringify({ requestIds: [], changes: { axisCalibration: { references: {} } } }))
+    .changes.axisCalibration, undefined);
+  assert.match(validateChanges({ axisCalibration: { ...axisCalibration, maxSpreadMultiplier: 3.1 } }, supported), /범위/);
+  assert.match(validateChanges({ axisCalibration: { references: { MF4: { mean: 70, stdev: 0, players: 2 } } } }, supported), /MF4/);
+  assert.match(validateChanges({ axisCalibration: { references: { MF4: { mean: 70, stdev: 8, players: 1 } } } }, supported), /MF4/);
 });
 
 test('browser drafts retain candidate-only event changes and discard unknown official IDs', () => {
@@ -86,6 +200,22 @@ test('the midfield outcome draft selects only supported alternative axes and pos
   assert.equal(normalizeChanges(saved.changes, catalog).midfieldOutcomeEvidence, undefined);
   assert.equal(readDraft('{"requestIds":[],"changes":{"midfieldOutcomeEvidence":"true"}}').changes.midfieldOutcomeEvidence, undefined);
   assert.equal(LAB_ULTIMATE_COVERAGE_TARGET, 50);
+});
+
+test('verified match evidence preserves existing position weights when the option is off', () => {
+  const standard = { ...catalog.axes[0], positionEvidence: { SHOT_POSITION: '슈팅 위치' } };
+  const alternative = { ...standard, weights: { 'G-SHOT': 50, SHOT_POSITION: 35, OFF_BALL_RUN_POSITION: 15 },
+    positionEvidence: { ...standard.positionEvidence, OFF_BALL_RUN_POSITION: '침투 위치' } };
+  const supported = { ...catalog, axes: [standard], verifiedCoverageAxes: [alternative] };
+  const { changes } = readDraft(JSON.stringify({ requestIds: [], changes: { verifiedCoverageEvidence: true,
+    axisWeights: { FW3: { 'G-SHOT': 60, OFF_BALL_RUN_POSITION: 40 } },
+  } }));
+  assert.equal(normalizeChanges(changes, supported).verifiedCoverageEvidence, true);
+  assert.equal(effectiveLabAxes(supported, changes)[0], alternative);
+  assert.equal(validateChanges(normalizeChanges(changes, supported), supported), null);
+  assert.equal(normalizeChanges({ ...changes, verifiedCoverageEvidence: false }, supported).axisWeights, undefined);
+  const existing = { FW3: { 'G-SHOT': 60, SHOT_POSITION: 40 } };
+  assert.deepEqual(plain(normalizeChanges({ axisWeights: existing }, supported).axisWeights), existing);
 });
 
 test('axis edits retain only catalog actions and that axis’s position evidence, with a valid total', () => {
@@ -146,6 +276,7 @@ test('list and detail links stay in Lab and keep stable identifiers', () => {
   assert.equal(labHref('event', '1'), '/admin/fpa/xfp-lab?tab=event&id=1');
   assert.equal(labHref('action', 'P-INTERCEPT'), '/admin/fpa/xfp-lab?tab=action&id=P-INTERCEPT');
   assert.equal(labHref('axis', 'FW1'), '/admin/fpa/xfp-lab?tab=axis&id=FW1');
+  assert.equal(labVersionHref(9), '/admin/fpa/xfp-lab?version=9');
 });
 
 test('position overview routes cover all four cohorts without changing axis detail identifiers', () => {
