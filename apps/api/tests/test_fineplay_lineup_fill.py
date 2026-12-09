@@ -77,6 +77,48 @@ class PlanMemberFillTest(unittest.TestCase):
         self.assertEqual(new[0]["name"], "회원")
         self.assertEqual(len(added), 10)
 
+    def test_name_only_players_keep_their_names(self):
+        """D7(12-09): 신청 #570 처럼 이름만 적고 번호를 비운 선수 — 이름은 그대로, 번호만 임시(101~)."""
+        slots = ["gk"] + [f"player_{i}" for i in range(1, 11)]
+        lineup = [{"playerId": None, "name": f"선수{i}", "jerseyNumber": None, "positionSlot": s, "gridX": i}
+                  for i, s in enumerate(slots)]
+        new, added = fill.apply_member_fill(lineup, "4-3-3")
+        self.assertEqual(len(new), 11)
+        self.assertEqual([e["name"] for e in new], [f"선수{i}" for i in range(11)])
+        self.assertEqual([e["jerseyNumber"] for e in new], [str(101 + i) for i in range(11)])
+        self.assertTrue(all(e["memberFill"] for e in new))
+        self.assertFalse(any(e.get("manualAdded") for e in new))  # 신청에 원래 있던 선수
+        self.assertEqual(new[3]["positionSlot"], "player_3")
+        self.assertEqual(new[3]["gridX"], 3)
+        self.assertEqual(len(added), 11)
+        self.assertEqual(fill.apply_member_fill(new, "4-3-3"), (new, []))  # 두 번째는 그대로
+        # 전송: 임시 번호라 번호 모르는 행위자로 나간다
+        self.assertTrue(all(fpa.is_temp_jersey(e["jerseyNumber"], fpa.temp_jerseys_of(new)) for e in new))
+
+    def test_mixed_named_and_unknown_slots(self):
+        """이름 있는 자리는 이름 유지, '정보 없는 선수'만 '팀원 N' — 팀원 1 ↔ 101 이 어긋나지 않는다."""
+        lineup = [_starter(10, "본인", "77", "gk"),
+                  {"playerId": None, "name": "김이름", "jerseyNumber": None, "positionSlot": "player_1"},
+                  {"playerId": None, "name": "정보 없는 선수", "jerseyNumber": None, "positionSlot": "player_2", "isUnknown": True},
+                  {"playerId": None, "name": "", "jerseyNumber": None, "positionSlot": "player_3"}]
+        new, added = fill.apply_member_fill(lineup, "1-2-1")  # 정원 5
+        names = [(e["name"], e["jerseyNumber"]) for e in new]
+        self.assertEqual(names[:4], [("본인", 10), ("김이름", "104"), ("팀원 1", "101"), ("팀원 2", "102")])
+        self.assertEqual(names[4], ("팀원 3", "103"))  # 정원 모자란 1자리
+        self.assertNotIn("isUnknown", new[2])
+        self.assertEqual(len(added), 4)
+
+    def test_name_only_player_not_duplicated_on_manifest_refresh(self):
+        """매니페스트를 다시 받으면 이름만 적은 선수는 새 라인업의 그 선수로 바뀐다 — 두 번 남지 않는다."""
+        original = [{"playerId": None, "name": "김이름", "jerseyNumber": None, "positionSlot": "gk"}]
+        filled, _ = fill.apply_member_fill(original, "1-2-1")
+        merged, kept = fineplay_import.keep_manual_players(filled, original)
+        self.assertEqual([e["name"] for e in merged].count("김이름"), 1)
+        again, _ = fill.apply_member_fill(merged, "1-2-1")
+        self.assertEqual([e["name"] for e in again].count("김이름"), 1)
+        self.assertEqual(next(e for e in again if e["name"] == "김이름")["jerseyNumber"],
+                         next(e for e in filled if e["name"] == "김이름")["jerseyNumber"])
+
     def test_skips_real_numbers_at_or_above_100(self):
         lineup = [_starter(101, "백일번", "9")]
         added = fill.plan_member_fill(lineup, "4-3-3")

@@ -23,6 +23,14 @@ FinePlay 로 보낼 때 — 이 선수들은 playerId 가 없다. 100번대·'�
 manualAdded=True 를 같이 단다 — 매니페스트를 다시 받아도(fineplay_import.keep_manual_players)
 새 라인업에 없는 등번호면 남는다. memberFill=True 는 이 함수가 넣은 것이라는 표시다.
 회원(playerId 있음)인데 번호만 없는 선수는 바꾸지 않는다 — 누군지 아는 사람이다.
+
+이름만 적고 번호를 비운 선수(12-09 승준 결정 D7) — 신청자가 적은 이름은 누군지 아는 단서라 **이름을 남긴다**.
+그 자리에 임시 번호(100+N)·memberFill 만 붙이고 나머지(이름·자리)는 신청 원본 그대로 둔다.
+'팀원 N' 이름은 이름도 번호도 없는 빈자리('정보 없는 선수' isUnknown·빈 칸)에만 쓴다.
+번호는 '팀원 N' 을 먼저 매기고(팀원 1 ↔ 101 이 어긋나지 않게) 이름 있는 선수는 그 뒤 빈 번호를 받는다.
+manualAdded 는 달지 않는다 — 신청에 원래 있던 선수라, 매니페스트를 다시 받으면 새 라인업의 그 선수로 바뀌고
+열 때 다시 번호가 붙는다(달면 번호 없는 원본과 번호 붙은 사본이 둘 다 남는다).
+전송 때 100번대 번호를 빼는 것은 같다(번호 모르는 행위자로 보냄).
 """
 
 from __future__ import annotations
@@ -62,8 +70,18 @@ def _jersey(entry: dict[str, Any]) -> str:
 
 
 def _is_numberless_slot(entry: dict[str, Any]) -> bool:
-    """번호도 회원도 없는 선발 자리 — 앱의 '정보 없는 선수'(isUnknown) 또는 빈 칸."""
+    """번호도 회원도 없는 선발 자리 — 앱의 '정보 없는 선수'(isUnknown), 빈 칸, 이름만 적은 선수."""
     return is_starter(entry) and not _jersey(entry) and not str(entry.get("playerId") or "").strip()
+
+
+def _given_name(entry: dict[str, Any]) -> str:
+    """신청자가 적은 이름. '정보 없는 선수'(isUnknown)·빈 이름·'팀원 N' 꼴이면 빈 문자열(D7)."""
+    if entry.get("isUnknown"):
+        return ""
+    name = str(entry.get("name") or "").strip()
+    if not name or _MEMBER_NAME.match(name):
+        return ""
+    return name
 
 
 def member_number(n: int) -> int:
@@ -105,9 +123,23 @@ def apply_member_fill(lineup: list[Any] | None, formation: str | None = None) ->
         added.append(member)
         return member
 
+    def next_free_number() -> int | None:
+        number = MEMBER_NUMBER_BASE + 1
+        while str(number) in used and number < 1000:
+            number += 1
+        if number >= 1000:
+            return None
+        used.add(str(number))
+        return number
+
     out: list[dict[str, Any]] = []
+    named_slots: list[int] = []
     for e in entries:
         if _is_numberless_slot(e):
+            if _given_name(e):
+                named_slots.append(len(out))  # D7: 번호는 '팀원 N' 다 매긴 뒤에
+                out.append(e)
+                continue
             member = make(e)
             out.append(member if member else e)
         else:
@@ -119,6 +151,14 @@ def apply_member_fill(lineup: list[Any] | None, formation: str | None = None) ->
             break
         out.append(member)
         need -= 1
+    for index in named_slots:
+        number = next_free_number()
+        if number is None:
+            break
+        named = {k: v for k, v in out[index].items() if k != "isUnknown"}
+        named.update({"jerseyNumber": str(number), "isSubstitute": False, "memberFill": True})
+        out[index] = named
+        added.append(named)
     return out, added
 
 
