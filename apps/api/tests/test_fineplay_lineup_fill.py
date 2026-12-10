@@ -71,11 +71,12 @@ class PlanMemberFillTest(unittest.TestCase):
         self.assertEqual(again, new)
 
     def test_member_without_number_kept(self):
-        """회원인데 번호만 없는 선수는 누군지 아는 사람 — 팀원으로 바꾸지 않고 201~ 만 붙인다(12-10)."""
+        """회원인데 번호만 없는 선수는 누군지 아는 사람 — 팀원으로 바꾸지 않고 다음 빈 100번대만 붙인다(12-10)."""
         lineup = [{"playerId": "55", "name": "회원", "jerseyNumber": None, "positionSlot": "gk"}]
         new, added = fill.apply_member_fill(lineup, "4-3-3")
         self.assertEqual(new[0]["name"], "회원")
-        self.assertEqual(new[0]["jerseyNumber"], "201")
+        self.assertEqual(new[0]["jerseyNumber"], "111")  # 팀원 1~10(101~110) 다음
+        self.assertTrue(new[0]["numberFill"])
         self.assertEqual(len([a for a in added if a.get("memberFill")]), 10)
         self.assertEqual(len(added), 11)
 

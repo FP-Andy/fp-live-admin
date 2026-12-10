@@ -265,7 +265,8 @@ type LineupSidePlayers = {
     bib?: boolean; rosterNumber?: string; bibAmbiguous?: boolean; positionInferred?: boolean;
     // '팀원 N' — 신청 라인업에서 번호를 몰라 FPC 가 붙인 임시 번호(101~). 볼트 연결성/32 D5.
     memberFill?: boolean;
-    // 회원인데 라커룸 번호가 없어 FPC 가 붙인 번호(201~, 12-10). 누군지 아는 사람 — 이 번호로 찍으면 그 회원 기록.
+    // 회원인데 라커룸 번호가 없어 FPC 가 붙인 번호(12-10). 분석가에겐 같은 100번대지만 누군지 아는 사람 —
+    // 이 번호로 찍으면 그 회원 기록(서버가 구분). '임시'·번호 지정 대신 '번호 없음'·이름으로 보인다.
     numberFill?: boolean;
   }[];
 };
@@ -3933,13 +3934,14 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
     (['home', 'away'] as const).flatMap((side) => (lineupSides[side]?.players ?? [])
       .filter((p) => p.memberFill).map((p) => `${side}:${p.jersey}`)),
   ), [lineupSides]);
-  const isTempDot = (dot: { teamSide?: string; number?: string }) => isTempJersey(dot.teamSide, dot.number, tempJerseys);
+  const isTempDot = (dot: { teamSide?: string; number?: string }) =>
+    !knownNoNumber.has(`${dot.teamSide}:${dot.number}`) && isTempJersey(dot.teamSide, dot.number, tempJerseys);
   // 임시 팀원 이름('팀원 3') — 점 아래 표식에 '임시 · 팀원 3' 으로 쓴다. 이어 적용 명단처럼 표시가 없으면 이름 없이 '임시 팀원'.
   const tempNames = useMemo(() => new Map<string, string>(
     (['home', 'away'] as const).flatMap((side) => (lineupSides[side]?.players ?? [])
       .filter((p) => p.memberFill).map((p): [string, string] => [`${side}:${p.jersey}`, (p.name || '').replace(/\s+/g, '')])),
   ), [lineupSides]);
-  // 번호 없는 회원(201~) — 'side:jersey' → 이름. 점 아래에 이름을 붙여 누군지 보이게 한다.
+  // 번호 없는 회원 — 'side:jersey' → 이름. 점 아래에 이름을 붙여 누군지 보이게 한다.
   const knownNoNumber = useMemo(() => new Map<string, string>(
     (['home', 'away'] as const).flatMap((side) => (lineupSides[side]?.players ?? [])
       .filter((p) => p.numberFill).map((p): [string, string] => [`${side}:${p.jersey}`, p.name || '번호 없는 회원'])),
@@ -6177,11 +6179,11 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
         ].filter(Boolean).join('\n')}
       >
         <span className="no">{player.jersey}</span>
-        {isTempJersey(side, player.jersey, tempJerseys) ? (
+        {isTempJersey(side, player.jersey, tempJerseys) && !knownNoNumber.has(`${side}:${player.jersey}`) ? (
           <span className="alt temp" title="신청 라인업에서 번호를 몰라 붙인 임시 번호입니다. 진짜 번호를 알게 되면 '번호 지정'을 누르세요.">임시</span>
         ) : null}
         {knownNoNumber.has(`${side}:${player.jersey}`) ? (
-          <span className="alt temp" title="앱 회원인데 라커룸 등번호가 없어 붙인 번호입니다. 이 번호로 찍으면 이 회원 기록으로 갑니다(앱에는 번호 없이 이름으로).">번호 없음</span>
+          <span className="alt temp" title="앱 회원인데 라커룸 등번호가 없어 붙인 임시 번호입니다. 이 번호로 찍으면 이 회원 기록으로 갑니다.">번호 없음</span>
         ) : null}
         {player.tempFrom ? (
           <span className="alt assigned" title={`임시 ${player.tempFrom}번이던 선수 — 이 클립부터 ${player.jersey}번으로 찍으세요.`}>
@@ -6213,7 +6215,7 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
           );
         })()}
         {/* 번호 지정은 임시 팀원(또는 지정했던 줄)에만 연다 — 신청 라인업 번호는 앱 계정과 이어져 있어 바꾸지 않는다(D6). */}
-        {isTempJersey(side, player.jersey, tempJerseys) || player.tempFrom ? (
+        {(isTempJersey(side, player.jersey, tempJerseys) && !knownNoNumber.has(`${side}:${player.jersey}`)) || player.tempFrom ? (
           renumber && renumber.side === side && renumber.jersey === player.jersey ? (
             <span className="fpa-renumber" onClick={(e) => e.stopPropagation()} onMouseDown={(e) => e.stopPropagation()}>
               <input

@@ -29,6 +29,7 @@ from .fineplay_fpa import (
     enrich_result_payload,
     hide_unknown_scene_players,
     is_temp_jersey,
+    is_known_member_number,
     scrimmage_opponent_lineup,
     unknown_ref_lookup,
     temp_jerseys_of,
@@ -2892,6 +2893,7 @@ def run_fineplay_produce(job_id: str) -> None:
                         render_mp4=bool(metadata.get("include_scene_motion_mp4")),
                         # mp4 에도 번호 모르는 선수 번호를 그리지 않는다(앱과 같게).
                         is_unknown_number=lambda n, _t=temp_jerseys_of(lineup, scrimmage_opponent_lineup(manifest.raw)): is_temp_jersey(n, _t),
+                        is_known_number=lambda n, _t=temp_jerseys_of(lineup, scrimmage_opponent_lineup(manifest.raw)): is_known_member_number(n, _t),
                         unknown_ref_for=unknown_ref_lookup(
                             record["actions"], clip_key=record["clip_key"],
                             temp_jerseys=temp_jerseys_of(lineup, scrimmage_opponent_lineup(manifest.raw))),

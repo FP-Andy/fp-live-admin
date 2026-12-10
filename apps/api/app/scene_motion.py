@@ -15,7 +15,6 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from .fineplay_lineup_fill import is_known_member_number
 from .scene_motion_renderer import SCENE_RENDER_VERSION, render_scene_data
 
 _SCENE_RENDER_LOCK = threading.Lock()
@@ -508,6 +507,7 @@ def hide_unknown_players(
     *,
     is_unknown_number: Any,
     ref_for: Any = None,
+    is_known_number: Any = None,
 ) -> Any:
     """FinePlay 전송용 sceneData 사본 — 번호 모르는 점의 번호를 빼고 `unknown: true` 를 단다.
 
@@ -520,6 +520,7 @@ def hide_unknown_players(
     콘솔 검수 화면·mp4 는 원본 sceneData 를 그대로 쓴다(분석가는 103 을 봐야 한다).
     원본은 건드리지 않고 바뀐 게 있을 때만 새 dict 를 돌려준다.
     is_unknown_number: 등번호 문자열 → 임시 번호인가.
+    is_known_number: 등번호 문자열 → 번호 없는 회원에게 FPC 가 붙인 번호인가(12-10). 번호만 뺀다(unknown 아님).
     """
     if not isinstance(data, dict):
         return data
@@ -550,8 +551,8 @@ def hide_unknown_players(
             or (player.get("x"), player.get("y")) in points
             or (player.get("toX"), player.get("toY")) in points
         )
-        if not hit and number and is_known_member_number(number):
-            # 번호 없는 회원(201~, FPC 안 번호) — 누군지 아는 사람이라 '번호 모르는 선수'가 아니다.
+        if not hit and number and is_known_number is not None and is_known_number(number):
+            # 번호 없는 회원(FPC 가 붙인 100번대) — 누군지 아는 사람이라 '번호 모르는 선수'가 아니다.
             # 번호만 빼고 점은 그대로(가짜 번호를 앱에 보이지 않는다, D3).
             player = {k: v for k, v in player.items() if k != "number"}
             changed = True
@@ -570,7 +571,7 @@ def hide_unknown_players(
     if isinstance(caption, str):
         m = _CAPTION_NUMBER.search(caption)
         if m and (is_unknown_number(m.group(1)) or m.group(1) in flagged_numbers
-                  or is_known_member_number(m.group(1))):
+                  or (is_known_number is not None and is_known_number(m.group(1)))):
             # "골! #103" → "골!"
             new_caption = caption[: m.start()]
     if not changed and new_caption == caption:
@@ -648,6 +649,7 @@ def attach_scene_motions(
     render_mp4: bool = False,
     is_unknown_number: Any = None,
     unknown_ref_for: Any = None,
+    is_known_number: Any = None,
 ) -> list[str]:
     """장면(태깅 단위)당 모션 mp4 를 1개 렌더·업로드하고 대표 액션에 sceneMotionKey 를 단다.
 
@@ -749,7 +751,8 @@ def attach_scene_motions(
             is_block=is_block,
         )
         if data and is_unknown_number is not None:
-            data = hide_unknown_players(data, state, is_unknown_number=is_unknown_number, ref_for=unknown_ref_for)
+            data = hide_unknown_players(data, state, is_unknown_number=is_unknown_number, ref_for=unknown_ref_for,
+                                        is_known_number=is_known_number)
         if data:
             rep["sceneData"] = data
             if target is not None:
