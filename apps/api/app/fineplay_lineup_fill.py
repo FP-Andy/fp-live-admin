@@ -31,6 +31,13 @@ manualAdded=True 를 같이 단다 — 매니페스트를 다시 받아도(finep
 manualAdded 는 달지 않는다 — 신청에 원래 있던 선수라, 매니페스트를 다시 받으면 새 라인업의 그 선수로 바뀌고
 열 때 다시 번호가 붙는다(달면 번호 없는 원본과 번호 붙은 사본이 둘 다 남는다).
 전송 때 100번대 번호를 빼는 것은 같다(번호 모르는 행위자로 보냄).
+
+회원인데 번호만 없는 선수(12-10 승준 — 12월 묶음) — 누군지 아는 사람이라 '번호 모르는 선수'가 아니다.
+번호가 없으면 태깅 명단(_fineplay_lineup_sides)·미리 배치에서 빠져 분석가가 영상 번호로만 찍게 되고,
+그 기록이 회원에게 붙지 않았다. 그래서 **200+N**(201~) 번호를 붙여 명단에 보이게 한다(선발·교체 모두,
+이름·playerId·자리는 그대로, `numberFill: true`). 100번대와 띄운 이유: 100번대는 전송 때 '번호 모르는
+선수'로 바뀌고, 이 선수는 **그 회원**으로 보내야 한다. 전송 때 200번대 번호만 뗀다(is_known_member_number)
+— 액션·관여 선수는 playerId 로 그 회원에게 붙고, 장면 점·제목에는 번호가 나가지 않는다(D3 가짜 번호 금지).
 """
 
 from __future__ import annotations
@@ -63,6 +70,19 @@ def starter_target(formation: str | None) -> int:
 
 
 MEMBER_NUMBER_BASE = 100
+KNOWN_MEMBER_NUMBER_BASE = 200
+KNOWN_MEMBER_NUMBER_MAX = 299
+
+
+def is_known_member_number(jersey: Any) -> bool:
+    """FPC 안에서만 쓰는 '번호 없는 회원' 번호(201~)인가 — FinePlay 로 보낼 때 뗀다. 진짜 번호는 0~99."""
+    text = str(jersey or "").strip()
+    return text.isdigit() and KNOWN_MEMBER_NUMBER_BASE <= int(text) <= KNOWN_MEMBER_NUMBER_MAX
+
+
+def _is_numberless_member(entry: dict[str, Any]) -> bool:
+    """회원(playerId 있음)인데 번호가 없는 선수 — 선발·교체 모두."""
+    return not _jersey(entry) and bool(str(entry.get("playerId") or "").strip())
 
 
 def _jersey(entry: dict[str, Any]) -> str:
@@ -159,6 +179,19 @@ def apply_member_fill(lineup: list[Any] | None, formation: str | None = None) ->
         named.update({"jerseyNumber": str(number), "isSubstitute": False, "memberFill": True})
         out[index] = named
         added.append(named)
+    # 번호 없는 회원 — 201~(위 '팀원'·이름만 선수 번호와 범위가 달라 서로 밀지 않는다)
+    known = KNOWN_MEMBER_NUMBER_BASE + 1
+    for index, e in enumerate(out):
+        if not _is_numberless_member(e):
+            continue
+        while str(known) in used and known <= KNOWN_MEMBER_NUMBER_MAX:
+            known += 1
+        if known > KNOWN_MEMBER_NUMBER_MAX:
+            break
+        used.add(str(known))
+        member = {**e, "jerseyNumber": str(known), "numberFill": True}
+        out[index] = member
+        added.append(member)
     return out, added
 
 

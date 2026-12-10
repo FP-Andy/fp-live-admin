@@ -14590,6 +14590,9 @@ def _fineplay_lineup_sides(job: HighlightJob | None) -> dict[str, dict]:
             # '팀원 N'(101~) — 번호를 몰라 FPC 가 붙인 임시 번호. 화면이 점·명단에 '임시'로 표시한다(연결성/32 D5).
             if entry.get("memberFill"):
                 player["memberFill"] = True
+            # 번호 없는 회원(201~) — 누군지 아는 사람. 화면이 '번호 없음'으로 표시하고 번호 지정은 열지 않는다.
+            if entry.get("numberFill"):
+                player["numberFill"] = True
             players.append(player)
         return players
 

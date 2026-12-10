@@ -15,6 +15,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
+from .fineplay_lineup_fill import is_known_member_number
 from .scene_motion_renderer import SCENE_RENDER_VERSION, render_scene_data
 
 _SCENE_RENDER_LOCK = threading.Lock()
@@ -549,6 +550,11 @@ def hide_unknown_players(
             or (player.get("x"), player.get("y")) in points
             or (player.get("toX"), player.get("toY")) in points
         )
+        if not hit and number and is_known_member_number(number):
+            # 번호 없는 회원(201~, FPC 안 번호) — 누군지 아는 사람이라 '번호 모르는 선수'가 아니다.
+            # 번호만 빼고 점은 그대로(가짜 번호를 앱에 보이지 않는다, D3).
+            player = {k: v for k, v in player.items() if k != "number"}
+            changed = True
         if hit:
             player = {k: v for k, v in player.items() if k != "number"}
             player["unknown"] = True
@@ -563,7 +569,8 @@ def hide_unknown_players(
     new_caption = caption
     if isinstance(caption, str):
         m = _CAPTION_NUMBER.search(caption)
-        if m and (is_unknown_number(m.group(1)) or m.group(1) in flagged_numbers):
+        if m and (is_unknown_number(m.group(1)) or m.group(1) in flagged_numbers
+                  or is_known_member_number(m.group(1))):
             # "골! #103" → "골!"
             new_caption = caption[: m.start()]
     if not changed and new_caption == caption:

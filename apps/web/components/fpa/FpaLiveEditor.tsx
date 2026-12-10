@@ -265,6 +265,8 @@ type LineupSidePlayers = {
     bib?: boolean; rosterNumber?: string; bibAmbiguous?: boolean; positionInferred?: boolean;
     // '팀원 N' — 신청 라인업에서 번호를 몰라 FPC 가 붙인 임시 번호(101~). 볼트 연결성/32 D5.
     memberFill?: boolean;
+    // 회원인데 라커룸 번호가 없어 FPC 가 붙인 번호(201~, 12-10). 누군지 아는 사람 — 이 번호로 찍으면 그 회원 기록.
+    numberFill?: boolean;
   }[];
 };
 type LineupSides = Partial<Record<TeamSide, LineupSidePlayers>>;
@@ -3937,6 +3939,12 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
     (['home', 'away'] as const).flatMap((side) => (lineupSides[side]?.players ?? [])
       .filter((p) => p.memberFill).map((p): [string, string] => [`${side}:${p.jersey}`, (p.name || '').replace(/\s+/g, '')])),
   ), [lineupSides]);
+  // 번호 없는 회원(201~) — 'side:jersey' → 이름. 점 아래에 이름을 붙여 누군지 보이게 한다.
+  const knownNoNumber = useMemo(() => new Map<string, string>(
+    (['home', 'away'] as const).flatMap((side) => (lineupSides[side]?.players ?? [])
+      .filter((p) => p.numberFill).map((p): [string, string] => [`${side}:${p.jersey}`, p.name || '번호 없는 회원'])),
+  ), [lineupSides]);
+  const knownTag = (dot: { teamSide?: string; number?: string }) => knownNoNumber.get(`${dot.teamSide}:${dot.number}`);
   const tempTag = (dot: { teamSide?: string; number?: string }) => {
     const name = tempNames.get(`${dot.teamSide}:${dot.number}`);
     return name ? `임시 · ${name}` : '임시 팀원';
@@ -5171,7 +5179,8 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
                 <span className="fpa-dot-num">{dot.label}</span>
                 {dot.role === 'gk'
                   ? (isTempDot(dot) ? <span className="fpa-dot-temp">{tempTag(dot)}</span> : <span className="fpa-dot-gk">GK</span>)
-                  : isTempDot(dot) ? <span className="fpa-dot-temp">{tempTag(dot)}</span> : null}
+                  : isTempDot(dot) ? <span className="fpa-dot-temp">{tempTag(dot)}</span>
+                  : knownTag(dot) ? <span className="fpa-dot-temp">{knownTag(dot)}</span> : null}
                 {dot.needsCheck ? <span className="fpa-dot-check">?</span> : null}
               </div>
             );
@@ -5270,7 +5279,8 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
                 <span className="fpa-dot-num">{dot.label}</span>
                 {dot.role === 'gk'
                   ? (isTempDot(dot) ? <span className="fpa-dot-temp">{tempTag(dot)}</span> : <span className="fpa-dot-gk">GK</span>)
-                  : isTempDot(dot) ? <span className="fpa-dot-temp">{tempTag(dot)}</span> : null}
+                  : isTempDot(dot) ? <span className="fpa-dot-temp">{tempTag(dot)}</span>
+                  : knownTag(dot) ? <span className="fpa-dot-temp">{knownTag(dot)}</span> : null}
                 {dot.needsCheck ? <span className="fpa-dot-check">?</span> : null}
               </div>
             );
@@ -6169,6 +6179,9 @@ export default function FpaLiveEditor({ workbench }: { workbench?: FpaCvWorkbenc
         <span className="no">{player.jersey}</span>
         {isTempJersey(side, player.jersey, tempJerseys) ? (
           <span className="alt temp" title="신청 라인업에서 번호를 몰라 붙인 임시 번호입니다. 진짜 번호를 알게 되면 '번호 지정'을 누르세요.">임시</span>
+        ) : null}
+        {knownNoNumber.has(`${side}:${player.jersey}`) ? (
+          <span className="alt temp" title="앱 회원인데 라커룸 등번호가 없어 붙인 번호입니다. 이 번호로 찍으면 이 회원 기록으로 갑니다(앱에는 번호 없이 이름으로).">번호 없음</span>
         ) : null}
         {player.tempFrom ? (
           <span className="alt assigned" title={`임시 ${player.tempFrom}번이던 선수 — 이 클립부터 ${player.jersey}번으로 찍으세요.`}>

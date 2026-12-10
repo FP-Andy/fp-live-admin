@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .fpa import press_movement_shares
+from .fineplay_lineup_fill import is_known_member_number
 from .scene_motion import hide_unknown_players
 from .xfp_score import (
     BEFOULED_CODE,
@@ -922,7 +923,13 @@ def analysis_from_actions(
     if primary_code:
         team_view["mainActionCode"] = primary_code
     # 대표 행위자가 번호 모르는 선수면 번호·이름을 싣지 않는다 — 제목도 번호 없이("패스 후 슈팅").
-    jersey = "" if id(primary) in unknown_actor else str(primary.get("jersey") or "").strip()
+    raw_jersey = str(primary.get("jersey") or "").strip()
+    jersey = "" if id(primary) in unknown_actor else raw_jersey
+    if jersey and is_known_member_number(jersey):
+        # 번호 없는 회원(201~) — 번호는 FPC 안 값이라 싣지 않고, 누군지는 알므로 이름은 싣는다.
+        jersey = ""
+        if primary.get("playerName"):
+            team_view["mainPlayerName"] = primary["playerName"]
     if jersey:
         team_view["mainPlayerJersey"] = jersey
         if primary.get("playerName"):
@@ -944,7 +951,7 @@ def analysis_from_actions(
         if id(a) in unknown_actor:
             continue
         j = str(a.get("jersey") or "").strip()
-        if j and j not in involved_jerseys:
+        if j and not is_known_member_number(j) and j not in involved_jerseys:
             involved_jerseys.append(j)
     if involved_jerseys:
         team_view["involvedJerseys"] = involved_jerseys
@@ -962,7 +969,7 @@ def analysis_from_actions(
             "playerId": player_id,
             "playerName": best.get("playerName"),
             "playerView": {
-                "jerseyNumber": best.get("jersey"),
+                "jerseyNumber": None if is_known_member_number(best.get("jersey")) else best.get("jersey"),
                 "actions": [
                     {k: v for k, v in a.items()
                      # baseAction 필수 — 백엔드 득점·도움 집계가 이 배열을 센다
@@ -1019,6 +1026,16 @@ def analysis_from_actions(
                 pa["receiverUnknownRef"] = receiver_ref
         # 재전송 경로는 sceneData 가 이미 붙어 있다 — 장면 점 번호도 뺀다.
         hide_unknown_scene_players(payload_actions, actions, temp_jerseys=temp_set)
+
+    # 번호 없는 회원(201~) — 액션은 playerId 로 그 회원에게 붙고, FPC 안 번호는 내보내지 않는다(D3).
+    for pa in payload_actions:
+        if is_known_member_number(pa.get("jersey")):
+            pa.pop("jersey", None)
+        if is_known_member_number(pa.get("receiver")):
+            pa.pop("receiver", None)
+        data = pa.get("sceneData")
+        if isinstance(data, dict) and not hide_unknown:
+            pa["sceneData"] = hide_unknown_players(data, None, is_unknown_number=lambda _n: False)
 
     main_action = ACTION_LABELS_KO.get(primary_action) or (primary_action or None)
     return main_action, team_view, involved
@@ -1090,7 +1107,7 @@ def _attach_press_shares(
                 player = {
                     "playerId": player_id,
                     "playerName": entry.get("name") if entry else None,
-                    "playerView": {"jerseyNumber": jersey, "actions": []},
+                    "playerView": {"jerseyNumber": None if is_known_member_number(jersey) else jersey, "actions": []},
                     "contributionRole": ACTION_ROLE_MAP.get("Press"),
                     "clipScore": XFP_PLACEHOLDER_SCORE,
                 }
