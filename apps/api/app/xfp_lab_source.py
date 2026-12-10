@@ -94,10 +94,24 @@ def _side(value: Any) -> str | None:
     return text if text in SIDES else None
 
 
+def _custom_slot_position(label: str) -> tuple[str, str] | None:
+    """FinePlay custom formation slot c{row}_{col}: 5x5 grid, row 0 GK to row 4 forwards, columns 0 and 4 are wide."""
+    custom = re.fullmatch(r"C([0-4])_([0-4])", label)
+    if not custom:
+        return None
+    row, column = map(int, custom.groups())
+    wide = column in (0, 4)
+    role = ("GOALKEEPER", "WIDE_DEFENDER" if wide else "CENTRAL_DEFENDER", "MIDFIELDER",
+            "WIDE_FORWARD" if wide else "MIDFIELDER", "WIDE_FORWARD" if wide else "CENTRAL_FORWARD")[row]
+    return NAMED_POSITIONS[role]
+
+
 def _submitted_position(slot: Any, formation: Any) -> tuple[str, str] | None:
     label = str(slot or "").strip().upper()
     if label in NAMED_POSITIONS:
         return NAMED_POSITIONS[label]
+    if custom := _custom_slot_position(label):
+        return custom
     generated = re.fullmatch(r"PLAYER_([0-4])_([0-4])", label)
     layout = re.fullmatch(r"([1-5](?:-[1-5]){1,4})(?:\s+(.+))?", str(formation or "").strip())
     if not generated or not layout:
@@ -147,6 +161,16 @@ def _context(fetcher: ContextFetcher | None, targets: list[str]) -> dict[str, di
     return result
 
 
+def _profile_positions(official) -> dict[str, str]:
+    """FinePlay profile position group per account, read from the published request radar."""
+    radar = official.get("radar")
+    players = list(_records(radar.get("players") if isinstance(radar, dict) else None))
+    counts = Counter(_account(player) for player in players)
+    return {account: player["positionGroup"] for player in players
+            if (account := _account(player)) and counts[account] == 1
+            and player.get("positionGroup") in {"FW", "MF", "DF", "GK"}}
+
+
 def _roster(scope, official, match_id, physical_match_key, actor_key, diagnostics):
     captured, formation, side = _scope_lineup(scope)
     official_side = _side(official.get("teamSide"))
@@ -161,17 +185,28 @@ def _roster(scope, official, match_id, physical_match_key, actor_key, diagnostic
         submitted = captured
     raw_lineup = list(_records(submitted))
     accounts = Counter(_account(player) for player in raw_lineup)
+    profile_positions = _profile_positions(official)
     roster, original_jerseys = {}, {}
+
+    def add(account, group, lineup_position, lineup_slot, position_source, substitute):
+        key = actor_key(account)
+        roster[account] = {"match_id": match_id, "actor_id": key, "player_key": key, "position": group,
+                           "request_id": scope.request_id, "physical_match_key": physical_match_key,
+                           "lineup_position": lineup_position, "lineup_slot": lineup_slot,
+                           "position_source": position_source, "is_substitute": substitute}
+
     for player in raw_lineup:
         account = _account(player)
         position = _submitted_position(player.get("positionSlot"), formation)
+        # A substitute or an unreadable slot has no match position; FinePlay's profile position fills only that gap.
+        fallback = None if position or not account else profile_positions.get(account)
         if player.get("manualAdded") or player.get("isUnknown"):
             unresolved = "manual_or_unknown"
         elif not account:
             unresolved = "no_account"
         elif accounts[account] != 1:
             unresolved = "ambiguous_account"
-        elif not position:
+        elif not position and not fallback:
             unresolved = "no_position"
         else:
             unresolved = None
@@ -179,13 +214,23 @@ def _roster(scope, official, match_id, physical_match_key, actor_key, diagnostic
             diagnostics["lineup_member_unresolved"] += 1
             diagnostics["lineup_unresolved_" + unresolved] += 1
             continue
-        slot, group = position
-        key = actor_key(account)
-        roster[account] = {"match_id": match_id, "actor_id": key, "player_key": key, "position": group,
-                           "request_id": scope.request_id, "physical_match_key": physical_match_key,
-                           "lineup_position": slot, "lineup_slot": player.get("positionSlot"), "position_source": source,
-                           "is_substitute": player.get("isSubstitute") is True}
+        if position:
+            if _custom_slot_position(str(player.get("positionSlot") or "").strip().upper()):
+                diagnostics["roster_position_custom_slot"] += 1
+            add(account, position[1], position[0], player.get("positionSlot"), source, player.get("isSubstitute") is True)
+        else:
+            diagnostics["roster_position_profile_fallback"] += 1
+            add(account, fallback, None, player.get("positionSlot"), "fineplay_profile_position",
+                player.get("isSubstitute") is True)
         original_jerseys[account] = validation._norm_jersey(player.get("jerseyNumber"))
+
+    # FinePlay mappings decide who played; a confirmed member outside the submitted lineup keeps the profile position.
+    for entry in _records(official.get("mappings") if isinstance(official.get("mappings"), list) else None):
+        account = _account(entry)
+        if (account and account not in accounts and account not in roster and account in profile_positions
+                and entry.get("status") in {"AUTO", "CONFIRMED"} and not entry.get("needsReview")):
+            diagnostics["roster_added_from_mapping"] += 1
+            add(account, profile_positions[account], None, None, "fineplay_mapping_profile_position", False)
 
     raw_mappings = official.get("mappings")
     jersey_issues = {}

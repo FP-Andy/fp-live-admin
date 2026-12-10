@@ -538,6 +538,58 @@ class SourceTest(unittest.TestCase):
         self.assertEqual([row["profile_bound"] for row in result["events"]], [True])
         self.assertEqual(sum(row["actor_id"] is not None for row in result["published"]["events"]), 1)
 
+    def test_custom_formation_slots_read_the_grid_row_and_wide_columns(self):
+        slots = {"c0_2": "GOALKEEPER", "c1_0": "WIDE_DEFENDER", "c1_2": "CENTRAL_DEFENDER", "c2_4": "MIDFIELDER",
+                 "c3_2": "MIDFIELDER", "c3_0": "WIDE_FORWARD", "c4_2": "CENTRAL_FORWARD", "c4_4": "WIDE_FORWARD"}
+        lineup = [{"playerId": str(901 + index), "jerseyNumber": index + 1, "positionSlot": slot}
+                  for index, slot in enumerate(slots)]
+        context = {"status": "FOUND", "resolvedRequestId": 470, "teamSide": "home", "formation": "custom",
+                   "lineup": lineup}
+        result = self.load(material([original()]), context=context)
+        self.assertEqual({row["lineup_slot"]: row["lineup_position"] for row in result["profiles"]}, slots)
+        self.assertEqual({row["lineup_slot"]: row["position"] for row in result["profiles"]},
+                         {"c0_2": "GK", "c1_0": "DF", "c1_2": "DF", "c2_4": "MF", "c3_2": "MF", "c3_0": "FW",
+                          "c4_2": "FW", "c4_4": "FW"})
+        self.assertEqual(result["diagnostics"]["roster_position_custom_slot"], len(slots))
+        self.assertNotIn("lineup_unresolved_no_position", result["diagnostics"])
+
+    def test_substitute_takes_the_profile_position_only_when_no_match_slot(self):
+        lineup = [{"playerId": "901", "jerseyNumber": 9, "positionSlot": "ST"},
+                  {"playerId": "902", "jerseyNumber": 12, "positionSlot": "SUB", "isSubstitute": True},
+                  {"playerId": "903", "jerseyNumber": 14, "positionSlot": "SUB", "isSubstitute": True}]
+        radar = {"players": [{"userId": 901, "positionGroup": "DF", "radar": []},
+                             {"userId": 902, "positionGroup": "MF", "radar": []}]}
+        context = {"status": "FOUND", "resolvedRequestId": 470, "teamSide": "home", "lineup": lineup,
+                   "mappings": [{"userId": 902, "sourceJersey": 12, "status": "CONFIRMED"}], "radar": radar}
+        result = self.load(material([original(jersey="12")]), context=context)
+        profiles = {row["actor_id"]: row for row in result["profiles"]}
+        self.assertEqual(profiles["anonymous-1"]["position"], "FW")
+        self.assertEqual(profiles["anonymous-1"]["lineup_position"], "CENTRAL_FORWARD")
+        self.assertEqual(profiles["anonymous-2"]["position"], "MF")
+        self.assertIsNone(profiles["anonymous-2"]["lineup_position"])
+        self.assertEqual(profiles["anonymous-2"]["position_source"], "fineplay_profile_position")
+        self.assertNotIn("anonymous-3", profiles)
+        self.assertEqual(result["diagnostics"]["roster_position_profile_fallback"], 1)
+        self.assertEqual(result["diagnostics"]["lineup_unresolved_no_position"], 1)
+        self.assertEqual([(row["actor_id"], row["profile_bound"]) for row in result["events"]], [("anonymous-2", True)])
+
+    def test_confirmed_mapping_outside_lineup_joins_with_profile_position(self):
+        lineup = [{"playerId": "901", "jerseyNumber": 9, "positionSlot": "ST"}]
+        radar = {"players": [{"userId": 904, "positionGroup": "DF", "radar": []},
+                             {"userId": 905, "positionGroup": "MF", "radar": []}]}
+        context = {"status": "FOUND", "resolvedRequestId": 470, "teamSide": "home", "lineup": lineup, "radar": radar,
+                   "mappings": [{"userId": 901, "sourceJersey": 9, "status": "CONFIRMED"},
+                                {"userId": 904, "sourceJersey": 4, "status": "CONFIRMED"},
+                                {"userId": 905, "sourceJersey": 5, "status": "NEEDS_REVIEW"}]}
+        result = self.load(material([original(jersey="4"), original(jersey="5")]), context=context)
+        profiles = {row["actor_id"]: row for row in result["profiles"]}
+        self.assertEqual(profiles["anonymous-4"]["position"], "DF")
+        self.assertEqual(profiles["anonymous-4"]["position_source"], "fineplay_mapping_profile_position")
+        self.assertNotIn("anonymous-5", profiles)
+        self.assertEqual(result["diagnostics"]["roster_added_from_mapping"], 1)
+        self.assertEqual([(row["actor_id"], row["profile_bound"]) for row in result["events"]], [("anonymous-4", True)])
+        self.assertEqual([row["source"] for row in result["published"]["profiles"]], ["production_request_radar"])
+
     def test_block_uses_xg_for_shot_and_epv_for_other_deliveries(self):
         exported = material([original("Block"), original("Block", tags="Success, Incoming Shot"),
                              original("Block", tags="Success, Incoming Cross"),
