@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {stageAllowed,nextWork} from '../../apps/web/public/kbl-grayzone/flow-progress.mjs';
-import {reconcileScene,currentPoseVariant} from '../../apps/web/public/kbl-grayzone/scene-handoff.mjs';
+import {reconcileScene,currentPoseVariant,poseForEntity,poseMatchesScene} from '../../apps/web/public/kbl-grayzone/scene-handoff.mjs';
 import {restoreObjects} from '../../apps/web/public/kbl-grayzone/edit-history.mjs';
 const data={events:Array.from({length:4},(_,i)=>({id:`r${i+1}`,stages:{objects:{complete:i===0},joints:{complete:false},spatial:{complete:false}}})),stages:{objects:{available:true},joints:{available:false},spatial:{available:false}},activeStage:'objects',nextEventId:'r2',reportReady:false};
 assert.deepEqual(nextWork(data,'objects'),{stage:'objects',eventId:'r2'});
@@ -23,6 +23,13 @@ assert.equal(currentPoseVariant({...savedPose,evidenceStale:true},'job'),null);
 assert.equal(currentPoseVariant({...savedPose,uniformStale:true},'job'),null);
 assert.equal(currentPoseVariant(savedPose,'new-job'),null);
 assert.equal(currentPoseVariant(savedPose,null),null);
+const pose={people:[{id:'player',role:'player',x:2,y:3,spatialEligible:true,accepted:true,meshKey:'reviewed'},
+ {id:'ref',role:'referee',x:null,y:null,spatialEligible:false,accepted:false}]};
+const moved=[{id:'player',role:'player',x:12,y:13},{id:'ref',role:'referee',x:6,y:7,positionSource:'manual'}];
+assert.equal(poseMatchesScene(pose,moved),true);
+assert.equal(poseForEntity(pose,moved[0]).meshKey,'reviewed');
+assert.equal(poseForEntity(pose,moved[1]),undefined);
+assert.equal(poseMatchesScene(pose,[{...moved[0],role:'referee'},moved[1]]),false);
 const staleFrame={boxes:[{id:'manual-ref',roleHint:'referee'},{id:'manual-player',roleHint:'player'}],floorPositions:[]};
 const staleSaved={entities:[{id:'manual-ref',role:'referee',x:10,y:15,positionSource:'manual'},
  {id:'manual-player',role:'player',x:8,y:12,positionSource:'manual'}]};

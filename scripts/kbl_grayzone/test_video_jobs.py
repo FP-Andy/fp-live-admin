@@ -80,6 +80,12 @@ class VideoJobTests(unittest.TestCase):
   scene={'state':{'entities':[{'id':'p','role':'player','x':1,'y':2}]}}
   pose={'people':[{'id':'p','role':'player','x':3,'y':2,'accepted':True}]}
   with self.assertRaisesRegex(ValueError,'인체 형상이 다릅니다'):jobs.validate_shared_geometry(scene,pose)
+ def test_new_renderer_keeps_moved_player_pose_and_standing_referee(self):
+  scene={'rendererVersion':'crew-visibility-v6-standing-referee','state':{'entities':[{'id':'p','role':'player','x':1,'y':2},{'id':'r','role':'referee','x':4,'y':5}]}}
+  pose={'people':[{'id':'p','role':'player','x':3,'y':2,'accepted':True},{'id':'r','role':'referee','x':4,'y':5,'accepted':True}]}
+  jobs.validate_shared_geometry(scene,pose)
+  pose['people'][0]['spatialEligible']=False
+  jobs.validate_shared_geometry(scene,pose)
  def test_video_http_selects_pose_mode_and_rejects_unknown_mode(self):
   from unittest.mock import Mock
   def call(payload):
