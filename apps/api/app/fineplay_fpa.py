@@ -254,6 +254,12 @@ def is_temp_jersey(jersey: Any, temp_jerseys: set[str] | None = None) -> bool:
     return text.isdigit() and TEMP_JERSEY_MIN <= int(text) <= TEMP_JERSEY_MAX
 
 
+def _is_guess_number(number: str, temp_jerseys: set[str] | None) -> bool:
+    """확인필요 점에 분석가가 찍은 추측 번호인가 — 100 미만 숫자, 임시 번호 아님."""
+    n = str(number or "").strip()
+    return n.isdigit() and int(n) < TEMP_JERSEY_MIN and not is_temp_jersey(n, temp_jerseys)
+
+
 def _needs_check_numbers(state: dict[str, Any] | None, side: str | None) -> set[str]:
     """장면에서 확인필요가 붙은 점의 번호(그 팀 것만, 사이드 모르면 전부)."""
     out: set[str] = set()
@@ -335,7 +341,7 @@ def _unknown_marks_and_refs(actions: list[dict[str, Any]], ref_for: Any, temp_je
         flagged = bool(a.get("needsCheck") or extra.get("needsCheck"))
         temp = is_temp_jersey(jersey, temp_jerseys)
         if temp or flagged:
-            guess = jersey if (flagged and not temp and jersey.isdigit() and int(jersey) < TEMP_JERSEY_MIN) else None
+            guess = jersey if (flagged and _is_guess_number(jersey, temp_jerseys)) else None
             actor_marks[id(a)] = {
                 "ref": ref_for("temp" if temp else "check", side, jersey),
                 "needsCheck": flagged,
@@ -1044,6 +1050,10 @@ def analysis_from_actions(
             if receiver_ref is not None:
                 pa.pop("receiver", None)
                 pa["receiverUnknownRef"] = receiver_ref
+                # 확인필요 + 추측 번호(100 미만) — 앱이 '9번 · 확인 필요' 로 보인다(12-11, 계약 33 §5).
+                recv = str(a.get("receiver") or (a.get("extra") or {}).get("receiver") or "").strip()
+                if _is_guess_number(recv, temp_set):
+                    pa["receiverGuessJersey"] = recv
         # 재전송 경로는 sceneData 가 이미 붙어 있다 — 장면 점 번호도 뺀다.
         hide_unknown_scene_players(payload_actions, actions, temp_jerseys=temp_set)
 

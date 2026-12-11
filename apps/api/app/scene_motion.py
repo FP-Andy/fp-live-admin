@@ -501,6 +501,10 @@ def build_scene_data(
 _CAPTION_NUMBER = re.compile(r"\s*#(\d+)\s*$")
 
 
+# 추측 번호 상한 — fineplay_fpa.TEMP_JERSEY_MIN 과 같은 값(100번대는 FPC 임시 번호).
+_GUESS_JERSEY_LIMIT = 100
+
+
 def hide_unknown_players(
     data: Any,
     scene_state: Any,
@@ -512,7 +516,8 @@ def hide_unknown_players(
     """FinePlay 전송용 sceneData 사본 — 번호 모르는 점의 번호를 빼고 `unknown: true` 를 단다.
 
     번호 모르는 점 = FPC 안 임시 번호('팀원 N', 100번대) 또는 분석가가 '확인필요' 를 붙인 점
-    (볼트 연결성/33 §1). 확인필요 점은 추측 번호라도 앱에 보이면 안 된다(D1).
+    (볼트 연결성/33 §1). 확인필요 점의 추측 번호는 number 에서 빼고 guessJersey 로 따로 싣는다
+    (12-11 §5 — 앱이 '9번 · 확인 필요' 로 보인다. number 로 두면 확정 번호처럼 읽힌다).
     sceneData 에는 확인필요 표시가 없어 원본 sceneState 점의 좌표로 찾는다 — build_scene_data 와
     같은 규칙(_parse_dots → _to_handoff)이라 좌표가 그대로 맞는다. 번호가 없는 확인필요 점도
     좌표로 잡힌다.
@@ -563,6 +568,11 @@ def hide_unknown_players(
             ref = ref_for(player.get("team"), number) if ref_for is not None else None
             if ref:
                 player["unknownRef"] = ref
+            # 확인필요 점에 분석가가 찍은 추측 번호(100 미만) — 앱이 점 아래 '9번 · 확인 필요' 로 보인다
+            # (12-11, 계약 33 §5). 임시 번호(팀원 N)·번호 없는 점은 싣지 않는다.
+            if (number in flagged_numbers and number.isdigit() and int(number) < _GUESS_JERSEY_LIMIT
+                    and not is_unknown_number(number)):
+                player["guessJersey"] = number
             changed = True
         players.append(player)
 

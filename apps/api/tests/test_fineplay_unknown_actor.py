@@ -94,6 +94,10 @@ class TempJerseyActorTest(unittest.TestCase):
             _row(2, "103", "Shot", tags="Goal", receiver="", state=state),
         ]
 
+    def rows_for_guess(self):
+        state = _state([_dot("10", 50, 30), _dot("103", 70, 40)], [_dot("10", 55, 30), _dot("103", 90, 36)])
+        return [_row(1, "10", "Pass", receiver="103", state=state)]
+
     def test_actor_fields_dropped_and_ref_added(self):
         actions, view, involved = _analyze(self.rows)
         pass_row, shot_row = view["actions"]
@@ -198,6 +202,12 @@ class NeedsCheckActorTest(unittest.TestCase):
         self.assertNotIn("receiver", pass_row)
         self.assertEqual(pass_row["receiverUnknownRef"], "unknown:clip-1:1")
         self.assertEqual(pass_row["jersey"], "10")
+        # 추측 번호는 따로 싣는다(§5).
+        self.assertEqual(pass_row["receiverGuessJersey"], "9")
+
+    def test_temp_receiver_has_no_guess(self):
+        _a, view, _i = _analyze(TempJerseyActorTest().rows_for_guess())
+        self.assertNotIn("receiverGuessJersey", view["actions"][0])
 
 
 class SceneDotsTest(unittest.TestCase):
@@ -215,6 +225,8 @@ class SceneDotsTest(unittest.TestCase):
         unknown = [bool(p.get("unknown")) for p in out["players"]]
         self.assertEqual(numbers, ["10", None, None, None])
         self.assertEqual(unknown, [False, True, True, True])
+        # 확인필요 9번 점만 추측 번호를 싣는다 — 임시 103·번호 없는 점·아는 10번은 없다(§5).
+        self.assertEqual([p.get("guessJersey") for p in out["players"]], [None, None, "9", None])
         self.assertEqual(out["caption"], "골!")
         # 원본(콘솔·mp4 용)은 그대로다.
         self.assertEqual([p.get("number") for p in data["players"]], ["10", "103", "9", None])
