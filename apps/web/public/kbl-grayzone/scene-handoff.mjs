@@ -10,6 +10,9 @@ export function currentPoseVariant(saved,currentJobId){
 export function poseForEntity(pose,entity){
  return pose?.people.find(p=>p.id===entity.id&&p.role===entity.role&&p.spatialEligible!==false);
 }
+export function poseMeshFields(person,entity){
+ return person?.accepted&&entity.role!=='referee'?{meshKey:person.meshKey,eyeLocal:person.eyeLocal,poseBodyHeading:person.meshBodyHeading??person.bodyHeading}:{};
+}
 export function poseMatchesScene(pose,entities){
  return pose.people.every(p=>{const e=entities.find(x=>x.id===p.id);return !e||e.role===p.role;});
 }
