@@ -512,6 +512,21 @@ type BulkResponse = {
   jobs: BulkJobOption[];
 };
 
+/** 신청팀 줄의 홈/어웨이 알약 — 우리·상대 양쪽에 같은 모양으로 쓴다. */
+function SidePill({ side }: { side: 'home' | 'away' }) {
+  return (
+    <span
+      style={{
+        fontSize: 12, fontWeight: 700, padding: '2px 8px', borderRadius: 999,
+        background: side === 'home' ? 'var(--accent, #3b82f6)' : '#7c3aed',
+        color: '#fff', whiteSpace: 'nowrap',
+      }}
+    >
+      {side === 'home' ? '홈' : '어웨이'}
+    </span>
+  );
+}
+
 export default function FineplayJobsPage() {
   const [jobs, setJobs] = useState<FpJob[]>([]);
   // 산출 지시 필터 — 하이라이트만·xFP·사전 작업은 작업 내용이 서로 다르다. 룸을
@@ -2580,25 +2595,16 @@ export default function FineplayJobsPage() {
             >
               {/* 우리(신청팀) 옷·이름·홈/어웨이 → vs → 상대 옷·이름 순서. 상대 옷 색이 우리 쪽에 붙어 있어
                   헷갈린다는 지적(12-11 앱 회의)으로 상대 표시를 상대 이름 옆으로 옮겼다. */}
-              <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>신청팀</span>
               <JerseySwatch
                 key={`team-${selected.id}`}
                 argb={selected.job_metadata.manifest.team.jerseyColorArgb}
                 uniform={selected.job_metadata.manifest.team.uniform}
-                label={selected.job_metadata.manifest.matchKind === 'SCRIMMAGE' ? 'A팀 조끼' : '우리'}
+                label={selected.job_metadata.manifest.matchKind === 'SCRIMMAGE' ? 'A팀 조끼' : '신청팀(우리)'}
               />
               <strong style={{ fontSize: 14 }}>
                 {selected.job_metadata.manifest.team.teamName || '(팀명 없음)'}
               </strong>
-              <span
-                style={{
-                  fontSize: 12, fontWeight: 700, padding: '2px 8px', borderRadius: 999,
-                  background: fpaOurSide === 'home' ? 'var(--accent, #3b82f6)' : '#7c3aed',
-                  color: '#fff',
-                }}
-              >
-                {fpaOurSide === 'home' ? '홈' : '어웨이'}
-              </span>
+              <SidePill side={fpaOurSide === 'home' ? 'home' : 'away'} />
               <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>vs</span>
               <JerseySwatch
                 key={`opponent-${selected.id}`}
@@ -2607,10 +2613,10 @@ export default function FineplayJobsPage() {
                 label={selected.job_metadata.manifest.matchKind === 'SCRIMMAGE' ? 'B팀 조끼' : '상대'}
               />
               {selected.job_metadata.manifest.opponent?.name ? (
-                <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>
-                  {selected.job_metadata.manifest.opponent.name}
-                  {' · '}{fpaOurSide === 'home' ? '어웨이' : '홈'}
-                </span>
+                <>
+                  <strong style={{ fontSize: 14 }}>{selected.job_metadata.manifest.opponent.name}</strong>
+                  <SidePill side={fpaOurSide === 'home' ? 'away' : 'home'} />
+                </>
               ) : null}
               {/* 신청에 적힌 최종 스코어 — 앱에 들어가 확인하지 않아도 되게. */}
               {requestedScore ? (
