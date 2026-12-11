@@ -11,9 +11,8 @@ ROOT=Path(__file__).resolve().parents[1]
 
 class DeploymentWorkflowTests(unittest.TestCase):
  def test_fpc_only_and_enabled_worker_preflight(self):
-  # gpu_was: 배포 직전 GPU 가 켜져 있었나(12-09 — 꺼져 있으면 배포가 잠깐 켜고 끝나면 다시 끈다)
-  for enabled,fail_t4,fail_s3,gpu_was in ((False,False,False,'false'),(True,False,False,'false'),(True,False,False,'true'),(True,True,False,'false'),(True,False,True,'false')):
-   with self.subTest(enabled=enabled,fail_t4=fail_t4,fail_s3=fail_s3,gpu_was=gpu_was),tempfile.TemporaryDirectory() as temp:
+  for enabled,fail_t4,fail_s3,gpu_state in ((False,False,False,'running'),(True,False,False,'running'),(True,True,False,'running'),(True,False,True,'running'),(True,False,False,'stopped'),(True,False,False,'unknown')):
+   with self.subTest(enabled=enabled,fail_t4=fail_t4,fail_s3=fail_s3,gpu_state=gpu_state),tempfile.TemporaryDirectory() as temp:
     root=Path(temp);repo=root/'app';repo.mkdir();private=root/'private';private.mkdir();backup=root/'backup';bin_dir=root/'bin';bin_dir.mkdir()
     subprocess.run(['git','init','-q','-b','main',str(repo)],check=True)
     files={
@@ -49,12 +48,11 @@ class DeploymentWorkflowTests(unittest.TestCase):
 import json,os,sys
 with open(os.environ['DOCKER_TEST_LOG'],'a') as f:f.write(json.dumps(sys.argv[1:])+'\\n')
 if len(sys.argv)>1 and sys.argv[1]=='inspect':print('healthy')
-if 'app.gpu_deploy_window' in sys.argv:
- print(os.environ['DOCKER_GPU_WAS'] if 'ensure-on' in sys.argv else 'stopped');sys.exit(0)
+if any('_highlight_worker_control_request' in x for x in sys.argv):print(os.environ['GPU_TEST_STATE'])
 if os.environ.get('DOCKER_FAIL_T4')=='1' and any('nvidia-smi -L' in x for x in sys.argv):sys.exit(1)
 if os.environ.get('DOCKER_FAIL_S3')=='1' and 'run' in sys.argv and '--entrypoint' in sys.argv:
  calls=[json.loads(line) for line in open(os.environ['DOCKER_TEST_LOG'])]
- if sum('run' in x and '--entrypoint' in x and 'app.gpu_deploy_window' not in x for x in calls)>=2:sys.exit(1)
+ if sum('run' in x and '--entrypoint' in x for x in calls)>=2:sys.exit(1)
 ''');docker.chmod(0o755)
     for name,body in [('findmnt','echo nfs4'),('curl','echo ok'),('sleep','exit 0'),('flock','exit 0')]:
      p=bin_dir/name;p.write_text('#!/bin/sh\n'+body+'\n');p.chmod(0o755)
@@ -62,30 +60,27 @@ if os.environ.get('DOCKER_FAIL_S3')=='1' and 'run' in sys.argv and '--entrypoint
     workflow=workflow.replace('/home/ubuntu/fp-live-admin',str(repo)).replace('/home/ubuntu/deploy-backups',str(backup))
     workflow=workflow.replace('/home/ubuntu/.config/courtside',str(private)).replace('/home/ubuntu/.fpc-docker-maintenance.lock',str(root/'maintenance.lock'))
     workflow=workflow.replace('${{ github.sha }}',sha)
-    env={**os.environ,'PATH':str(bin_dir)+os.pathsep+os.environ['PATH'],'DOCKER_TEST_LOG':str(log),'DOCKER_FAIL_T4':'1' if fail_t4 else '0','DOCKER_FAIL_S3':'1' if fail_s3 else '0','DOCKER_GPU_WAS':gpu_was}
+    env={**os.environ,'PATH':str(bin_dir)+os.pathsep+os.environ['PATH'],'DOCKER_TEST_LOG':str(log),'DOCKER_FAIL_T4':'1' if fail_t4 else '0','DOCKER_FAIL_S3':'1' if fail_s3 else '0','GPU_TEST_STATE':gpu_state}
     result=subprocess.run(['bash','-s'],input=workflow,text=True,capture_output=True,env=env,timeout=60)
-    if fail_t4 or fail_s3:self.assertNotEqual(result.returncode,0)
+    if fail_t4 or fail_s3 or gpu_state=='unknown':self.assertNotEqual(result.returncode,0)
     else:self.assertEqual(result.returncode,0,result.stdout+'\n'+result.stderr)
     calls=[json.loads(line) for line in log.read_text().splitlines()]
     flat=[' '.join(call) for call in calls]
     if fail_s3:
      self.assertFalse(any('up -d potoken api web' in v or 'up -d --no-deps courtside-eic courtside-v2' in v for v in flat))
-    elif fail_t4:
+    elif fail_t4 or gpu_state=='unknown':
      self.assertFalse(any('up -d potoken api web' in v for v in flat))
      self.assertTrue(any('stop courtside-v2 courtside-eic' in v for v in flat))
-     # 실패해도 배포가 켠 GPU 는 다시 끈다(trap)
-     self.assertTrue(any('app.gpu_deploy_window restore' in v for v in flat))
     elif enabled:
      worker=next(i for i,v in enumerate(flat) if 'up -d --no-deps courtside-eic courtside-v2' in v)
      preflight=next(i for i,v in enumerate(flat) if 'cloud_preflight.py --require-full' in v)
-     t4=next(i for i,v in enumerate(flat) if 'nvidia-smi -L' in v)
      public=next(i for i,v in enumerate(flat) if 'up -d potoken api web' in v)
-     self.assertLess(worker,preflight);self.assertLess(preflight,t4);self.assertLess(t4,public)
-     ensure=next(i for i,v in enumerate(flat) if 'app.gpu_deploy_window ensure-on' in v)
-     self.assertLess(preflight,ensure);self.assertLess(ensure,t4)
-     restored=[i for i,v in enumerate(flat) if 'app.gpu_deploy_window restore' in v]
-     if gpu_was=='false':self.assertEqual(len(restored),1);self.assertLess(public,restored[0])
-     else:self.assertEqual(restored,[])
+     self.assertLess(worker,preflight)
+     if gpu_state=='running':
+      t4=next(i for i,v in enumerate(flat) if 'nvidia-smi -L' in v)
+      self.assertLess(preflight,t4);self.assertLess(t4,public)
+     else:
+      self.assertFalse(any('nvidia-smi -L' in v for v in flat));self.assertLess(preflight,public)
      self.assertTrue(any('courtside.production.enabled.yml' in v for v in flat))
      build=next(call for call in calls if call and call[0]=='build' and 'Dockerfile.courtside-worker' in ' '.join(call))
      context=Path(build[-1]);self.assertEqual(context.parent,(repo/'runtime/courtside-releases').resolve())
@@ -95,6 +90,5 @@ if os.environ.get('DOCKER_FAIL_S3')=='1' and 'run' in sys.argv and '--entrypoint
     else:
      self.assertFalse(any('courtside.production.enabled.yml' in v for v in flat))
      self.assertFalse(any('courtside-v2' in v for v in flat))
-     self.assertFalse(any('app.gpu_deploy_window' in v for v in flat))  # 코트사이드 없는 배포는 GPU 를 건드리지 않는다
 
 if __name__=='__main__':unittest.main()

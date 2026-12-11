@@ -95,7 +95,8 @@ class Base(unittest.TestCase):
         stamp = iso(self.at(minute))
         (path / "transport.json").write_text(json.dumps({
             "schema": "kbl-gpu-transport/v2", "state": state, "jobId": name,
-            "createdAt": stamp, "dispatchedAt": stamp, "lastSeenAt": stamp}))
+            "createdAt": stamp, "dispatchedAt": stamp, "lastSeenAt": stamp,
+            "wakeRequestedAt": stamp if state == "preparing" else None}))
         return path
 
     def screen(self, minute, surface="courtside", path="/kbl-grayzone/fpc-match.html", user="owner", match=None):
@@ -268,8 +269,9 @@ class WarnStopTests(Base):
     def test_min_on_after_start(self):
         self.settings = gas.Settings(**{**self.settings.__dict__, "idle_minutes": 10})
         self.fake.state = "stopped"
-        self.presence(0)
+        self.transport("pose", "preparing", 0)
         self.assertTrue(self.tick(0).started)
+        self.transport("pose", "complete", 0)
         self.fake.state = "running"
         self.every(1, 14)
         self.assertEqual(self.tick(14).decision, "min_on_hold")
@@ -307,23 +309,24 @@ class WarnStopTests(Base):
 
 
 class AutoStartTests(Base):
-    def test_presence_while_off_starts_once(self):
+    def test_screen_and_presence_while_off_do_not_start(self):
         self.fake.state = "stopped"
         self.every(0, 5)
         self.assertEqual(self.fake.count("start"), 0)
         self.presence(6)
-        self.assertTrue(self.tick(6).started)
-        self.fake.state = "stopped"  # Lambda 가 아직 stopped 로 답해도 겹쳐 보내지 않는다
-        self.every(7, 10)
-        self.assertEqual(self.fake.count("start"), 1)
-        self.assertIn("코트사이드 화면 접속", self.notices[-1])
-        self.assertEqual(self.audits("HIGHLIGHT_WORKER_EC2_AUTO_START"), 1)
+        self.screen(6)
+        self.every(6, 10)
+        self.assertEqual(self.fake.count("start"), 0)
+        self.assertEqual(self.audits("HIGHLIGHT_WORKER_EC2_AUTO_START"), 0)
 
-    def test_courtside_screen_and_queued_fhl_job_start(self):
+    def test_courtside_work_and_queued_fhl_job_start(self):
         self.fake.state = "stopped"
-        self.screen(3)
-        self.assertTrue(self.tick(3).started)
+        self.transport("pose", "preparing", 3)
+        first = self.tick(3)
+        self.assertTrue(first.started)
+        self.assertEqual(first.reason, gas.REASON_COURTSIDE_WORK)
         self.fake.state = "stopped"
+        self.transport("pose", "complete", 4)
         with fixture.SessionLocal() as db:
             db.add(HighlightJob(id=uuid4().hex, status="queued", mode="ai", created_at=self.at(20), updated_at=self.at(20)))
             db.commit()
@@ -338,14 +341,16 @@ class AutoStartTests(Base):
         self.every(0, 5)
         self.assertEqual(self.fake.count("start"), 0)
 
-    def test_presence_during_stopping_starts_after_stop(self):
+    def test_courtside_work_during_stopping_starts_after_stop(self):
         self.every(0, 35)
         self.assertEqual(self.fake.count("stop"), 1)  # 이제 stopping
-        self.presence(36)
+        self.transport("pose", "preparing", 36)
         self.assertEqual(self.tick(36).decision, "start_after_stop")
+        self.transport("pose", "preparing", 40)
         self.assertEqual(self.tick(40).decision, "start_after_stop")
         self.assertEqual(self.fake.count("start"), 0)
-        self.fake.state = "stopped"  # 약 6분 30초 뒤 완전히 꺼짐(이때 presence 는 이미 오래됨)
+        self.fake.state = "stopped"
+        self.transport("pose", "preparing", 43)  # 작업자가 대기하는 동안 요청 갱신
         result = self.tick(43)
         self.assertTrue(result.started)
         self.assertEqual(self.fake.count("start"), 1)
@@ -359,11 +364,38 @@ class AutoStartTests(Base):
             db.commit()
         self.fake.state = "stopped"
         for minute in range(1, 10):
-            self.presence(minute)
+            self.transport("pose", "preparing", minute)
             self.assertEqual(self.tick(minute).decision, "manual_hold")
         self.assertEqual(self.fake.count("start"), 0)
-        self.presence(10)
+        self.transport("pose", "preparing", 10)
         self.assertTrue(self.tick(10).started)
+
+    def test_old_presence_pending_and_interrupted_job_do_not_start(self):
+        self.fake.state = "stopped"
+        self.transport("pose", "interrupted", 0)
+        self.tick(0)
+        with fixture.SessionLocal() as db:
+            state = db.get(gas.GpuAutoStopState, gas.STATE_ID)
+            state.start_pending_reason = gas.REASON_PRESENCE
+            db.commit()
+        self.screen(1)
+        self.assertFalse(self.tick(1).started)
+        self.assertIsNone(self.state().start_pending_reason)
+
+    def test_abandoned_preparing_request_does_not_start(self):
+        self.fake.state = "stopped"
+        self.transport("abandoned", "preparing", -3)
+        self.assertFalse(self.tick(0).started)
+        self.assertEqual(self.fake.count("start"), 0)
+
+    def test_cancelled_request_during_stopping_does_not_restart(self):
+        self.fake.state = "stopping"
+        self.transport("pose", "preparing", 0)
+        self.assertEqual(self.tick(0).decision, "start_after_stop")
+        self.transport("pose", "interrupted", 1)
+        self.fake.state = "stopped"
+        self.assertFalse(self.tick(1).started)
+        self.assertIsNone(self.state().start_pending_reason)
 
 
 class ManualStopGuardTests(Base):
@@ -431,29 +463,19 @@ class HoldAndWorkOnlyTests(Base):
         self.assertEqual(self.tick(32).decision, "warning")      # 화면 조작으로는 예고가 풀리지 않음
         self.assertTrue(self.tick(35).stopped)
 
-    def test_courtside_list_and_report_pages_do_not_start_gpu(self):
-        # 12-09 승준: 코트사이드 목록·리포트 보기만 열어서는 켜지 않는다. 작업 화면을 열면 켠다.
-        self.fake.state = "stopped"
-        self.tick(0)
-        self.screen(1, path="/kbl-grayzone/fpc-library.html")
-        self.screen(1, path="/api/courtside/matches/m/cases/c/bridge/report-review.html", user="other")
-        self.every(2, 5)
-        self.assertEqual(self.fake.count("start"), 0)
-        self.screen(6, path="/kbl-grayzone/fpc-match.html")
-        self.assertTrue(self.tick(7).started)
-
     def test_courtside_page_counts(self):
+        # 12-09 승준: 코트사이드 목록·리포트 보기 화면은 켜 두기에도 세지 않는다(켜기는 #339 부터 실제 작업만).
         self.assertFalse(gas.courtside_page_counts("/kbl-grayzone/fpc-library.html"))
         self.assertFalse(gas.courtside_page_counts("/x/bridge/report-review.html?id=1"))
         for path in ("/kbl-grayzone/fpc-match.html", "/kbl-grayzone/pose-review.html", "/kbl-grayzone/fpc-intake.html",
                      "/kbl-grayzone/workflow.html", "/kbl-grayzone/reconstruction.html", "/x", None):
             self.assertTrue(gas.courtside_page_counts(path), path)
 
-    def test_screen_activity_still_starts_gpu_when_off(self):
+    def test_screen_activity_does_not_start_gpu_when_off(self):
         self.fake.state = "stopped"
         self.tick(0)
         self.screen(1)
-        self.assertTrue(self.tick(2).started)
+        self.assertFalse(self.tick(2).started)
 
     def test_hold_keeps_gpu_on_then_expires_by_itself(self):
         self.tick(0)

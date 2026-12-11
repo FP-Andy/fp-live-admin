@@ -40,7 +40,7 @@ def prepare_map_presentations(root,case,snapshots):
     sources=['scripts/kbl_grayzone/render_report_maps.mjs','scripts/kbl_grayzone/report_coverage.mjs',
              'apps/web/public/kbl-grayzone/scene-map.mjs','apps/web/public/kbl-grayzone/crew-analysis.mjs',
              'apps/web/public/kbl-grayzone/geometry.mjs','apps/web/public/kbl-grayzone/mesh-human.mjs',
-             'apps/web/public/kbl-grayzone/body-direction.mjs']
+             'apps/web/public/kbl-grayzone/body-direction.mjs','apps/web/public/kbl-grayzone/scene-handoff.mjs']
     version=hashlib.sha256(b''.join((repo/s).read_bytes() for s in sources)).hexdigest()
     folder=root/'report-map-presentations';folder.mkdir(exist_ok=True)
     jobs=[];paths={}

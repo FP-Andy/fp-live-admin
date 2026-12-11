@@ -7,8 +7,8 @@ from read_context import memoized
 
 LOCK=threading.Lock()
 KINDS=('map','overview','eye','crewMap','eye1','eye2','eye3')
-RENDERER_VERSION='crew-visibility-v5-mannequin'
-READABLE_RENDERER_VERSIONS={RENDERER_VERSION,'crew-visibility-v4'}
+RENDERER_VERSION='crew-visibility-v6-standing-referee'
+READABLE_RENDERER_VERSIONS={RENDERER_VERSION,'crew-visibility-v5-mannequin','crew-visibility-v4'}
 
 def capture_version(case_id,event_id):
     path=CASES[case_id]/'reconstructions'/event_id/'current.json'

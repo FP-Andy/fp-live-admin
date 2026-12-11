@@ -7,8 +7,8 @@ GPU 서버에 따로 설치할 것이 없고, 새 AWS 권한도 없다.
 끄기 순서: 30분 동안 "사용 중"이 아님 → 끄기 예고(슬랙 1회) → 5분 유예 동안 다시 "사용 중"이
 되거나 누가 [계속 사용]을 누르면 취소 → 그대로면 stop(슬랙 1회). 켠 직후 15분은 끄지 않는다.
 
-켜기: 꺼져 있을 때 GPU 작업이 대기 중이거나 누가 코트사이드 **작업 화면**(경기 상세·판독·검수 등)을 새로 열면 start.
-보기만 하는 화면(경기 라이브러리 목록·리포트 보기, ``COURTSIDE_VIEW_ONLY_PAGES``)은 켜지 않는다(2026-12-09 승준).
+켜기: 꺼져 있을 때 실제 GPU 작업이 대기 중이면 start. 화면 접속만으로는 켜지지 않는다.
+보기만 하는 코트사이드 화면(경기 라이브러리 목록·리포트 보기, ``COURTSIDE_VIEW_ONLY_PAGES``)은 켜 두기에도 세지 않는다.
 끄는 중(stopping, 약 6분 30초, 취소 불가)이면 꺼짐을 기다렸다가 켠다. 사람이 손으로 끈 뒤
 10분은 자동으로 켜지 않는다.
 
@@ -38,7 +38,7 @@ GPU 서버에 따로 설치할 것이 없고, 새 AWS 권한도 없다.
 5. 열린 화면의 마지막 조작 — 콘솔·코트사이드 화면(``gpu-notice``)이 1분마다 마지막 조작 시각
    (클릭·키·스크롤·포인터, 탭이 보일 때만)을 ``gpu_screen_activity`` 에 보낸다. 코트사이드 화면 전체와
    GPU 를 쓰는 콘솔 화면(``GPU_SCREEN_PATH_PREFIXES``)만 센다. 이 시각을 유휴 시계에 더한다.
-   ``courtside_presence``(판독 작업대가 보내는 작업 상태)는 자동 켜기 이유·DM 대상에만 쓴다 — 화면 신호가
+   ``courtside_presence``(판독 작업대가 보내는 작업 상태)는 DM 대상에만 쓴다 — 화면 신호가
    코트사이드 모든 화면과 "탭 숨김"을 함께 다루므로 끄기 판단은 그쪽 하나로 한다.
 6. 콘솔 "오늘 자동 종료 안 함".
 
@@ -91,13 +91,13 @@ COURTSIDE_LOCK_GLOBS = tuple(pattern.replace("transport.json", "transport.lock")
 TRANSPORT_IDLE = ("complete", "failed", "interrupted")
 TRANSPORT_PRE_POLL = ("preparing", "submitted")
 SCREEN_SURFACES = ("console", "courtside")
-# 코트사이드에서 GPU 작업을 넣지 않는 화면 — 이 화면의 신호로는 GPU 를 켜지도, 켜 두지도 않는다(2026-12-09 승준:
+# 코트사이드에서 GPU 작업을 넣지 않는 화면 — 이 화면의 신호로는 GPU 를 켜 두지 않는다(2026-12-09 승준:
 # "목록 화면에 들어가기만 해도 켜진다"). 화면 주소 마지막 파일 이름으로 가른다(직접 열기·콘솔 안·중계 경로 모두 같음).
 COURTSIDE_VIEW_ONLY_PAGES = ("fpc-library.html", "report-review.html")
 
 
 def courtside_page_counts(path: str | None) -> bool:
-    """코트사이드 화면 신호가 GPU 켜기·켜 두기에 들어가는가 — 보기만 하는 화면이면 False."""
+    """코트사이드 화면 신호가 GPU 켜 두기에 들어가는가 — 보기만 하는 화면이면 False."""
     name = (path or "").split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
     return name not in COURTSIDE_VIEW_ONLY_PAGES
 
@@ -111,7 +111,8 @@ DEFAULT_SCREEN_PATHS = (
 )
 
 # 켜기 이유(슬랙·화면 표시용)
-REASON_PRESENCE = "코트사이드 화면 접속"
+REASON_PRESENCE = "코트사이드 화면 접속"  # 이전 버전에서 저장한 대기 사유를 무효화할 때만 사용
+REASON_COURTSIDE_WORK = "코트사이드 GPU 작업 대기"
 REASON_GPU_WORK = "FHL 작업 대기"
 STOPPED_STATES = {"stopped", "terminated"}
 STOPPING_STATES = {"stopping", "shutting-down"}
@@ -271,6 +272,7 @@ class CourtsideWork:
     transports: int = 0
     locked: int = 0
     abandoned: int = 0
+    wake_requests: int = 0
     error: str | None = None
 
     @property
@@ -430,6 +432,12 @@ def collect_courtside_work(root: str, now: datetime, settings: Settings,
                 stamps = [_parse_utc(data.get(key)) for key in ("lastSeenAt", "dispatchedAt", "createdAt")]
                 stamps = [value for value in stamps if value is not None]
                 last = max(stamps) if stamps else mtime
+                wake_at = _parse_utc(data.get("wakeRequestedAt"))
+                # A short, refreshed wake request avoids starting an instance
+                # for an abandoned preparing ticket after a worker crash.
+                if (data.get("state") == "preparing" and wake_at is not None
+                        and timedelta(0) <= now - wake_at <= timedelta(minutes=2)):
+                    work.wake_requests += 1
                 limit = (settings.transport_prepare_stale_minutes if data.get("state") in TRANSPORT_PRE_POLL
                          else settings.transport_poll_stale_minutes)
                 if now - last <= timedelta(minutes=limit):
@@ -489,7 +497,7 @@ def collect_gpu_work(db: Session, now: datetime, settings: Settings,
     screen = db.query(func.max(GpuScreenActivity.last_input_at)).filter(
         GpuScreenActivity.counts.is_(True), GpuScreenActivity.last_input_at <= future).scalar()
     work.screen_at = screen
-    # 켜기 이유 — 코트사이드 작업 화면만(보기 화면은 counts=False, record_screen_activity).
+    # 코트사이드 작업 화면만(보기 화면은 counts=False, record_screen_activity). 켜기 이유로는 안 쓴다(#339).
     work.courtside_screen_at = db.query(func.max(GpuScreenActivity.last_input_at)).filter(
         GpuScreenActivity.surface == "courtside", GpuScreenActivity.counts.is_(True),
         GpuScreenActivity.last_input_at <= future).scalar()
@@ -541,17 +549,12 @@ def _safe_notify(notify: Callable[[str], None] | None, message: str) -> None:
 
 
 def _start_reason(work: GpuWork, state: GpuAutoStopState, now: datetime, settings: Settings) -> str | None:
-    """꺼져 있을 때 켜야 할 이유. 없으면 None."""
+    """실제 대기 중인 GPU 작업만 켜기 이유로 삼는다."""
     if work.highlight_jobs or work.overlay_projects:
         return REASON_GPU_WORK
-    # "새로" 연 코트사이드 화면만 — 마지막으로 끈 뒤에 생긴 조작이어야 한다. 콘솔 화면 조작으로는
-    # 켜지 않는다(콘솔은 GPU 없이 하는 일이 대부분이고, GPU 작업을 넣으면 위 이유로 켜진다).
-    stopped_at = max((value for value in (state.last_stop_requested_at, state.last_manual_stop_at)
-                      if value is not None), default=None)
-    for seen in (work.presence_at, work.courtside_screen_at):
-        if (seen is not None and now - seen <= timedelta(minutes=settings.presence_fresh_minutes)
-                and (stopped_at is None or seen > stopped_at)):
-            return REASON_PRESENCE
+    # 완료된 결과를 재사용하는 잠금만으로는 켜지 않는다. 실제 추론 요청 티켓만 센다.
+    if work.courtside.wake_requests:
+        return REASON_COURTSIDE_WORK
     return None
 
 
@@ -735,11 +738,12 @@ def _tick_not_running(db, state, now, settings, control, notify, courtside, gpu_
         state.start_pending_reason = None
         return finish(TickResult("manual_hold", state=gpu_state))
 
-    # FPA 대기열은 GPU 서버 안에 있어 꺼져 있을 땐 물을 곳이 없다. 코트사이드 작업 파일도
-    # 켜기 이유로 쓰지 않는다(꺼져 있으면 interrupted 로 남을 뿐이고, 화면 조작으로 켠다).
-    work = collect_gpu_work(db, now, settings, None, None)
-    reason = _start_reason(work, state, now, settings) or state.start_pending_reason
+    # FPA 대기열은 꺼진 GPU 안에 있어 조회할 수 없다. 코트사이드는 공유 저장소의
+    # 실제 작업 티켓을 확인한다. 이전 버전이 저장한 화면 접속 대기 사유는 폐기한다.
+    work = collect_gpu_work(db, now, settings, None, courtside)
+    reason = _start_reason(work, state, now, settings)
     if reason is None:
+        state.start_pending_reason = None
         return finish(TickResult("not_running", state=gpu_state))
 
     if gpu_state in STOPPING_STATES:

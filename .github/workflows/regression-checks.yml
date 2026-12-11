@@ -33,6 +33,8 @@ jobs:
         env:
           DATABASE_URL: sqlite:////tmp/courtside-contracts.sqlite
         run: PYTHONPATH=apps/api python -m unittest discover -s apps/api/tests -p 'test_courtside_*.py' -v
+      - name: GPU demand start and idle shutdown contracts
+        run: PYTHONPATH=apps/api:apps/api/tests python -m unittest test_gpu_auto_onoff test_gpu_auto_stop -v
       - name: Bounded tracking crop filters
         run: PYTHONPATH=scripts python -m unittest scripts/test_fpa_cv_substitution_redetect.py scripts/test_fpa_cv_recovery_jobs.py scripts/test_fpa_cv_jobs.py -v
       - name: Session policy and full application write routes (workers disabled)

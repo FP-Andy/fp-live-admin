@@ -4,6 +4,18 @@ export function currentPoseVariant(saved,currentJobId){
  if(!saved?.poseVariantId||saved.courtStale||saved.poseStale||saved.objectStale||saved.evidenceStale||saved.rendererStale||saved.uniformStale||saved.targetSamplingStale||!currentJobId||saved.poseJobId!==currentJobId)return null;
  return saved.poseVariantId;
 }
+// Pose identity is tied to the reviewed image; court coordinates translate
+// the local mesh and do not require another inference. Unplaced image-only
+// people are shown with a neutral body when later placed.
+export function poseForEntity(pose,entity){
+ return pose?.people.find(p=>p.id===entity.id&&p.role===entity.role&&p.spatialEligible!==false);
+}
+export function poseMeshFields(person,entity){
+ return person?.accepted&&entity.role!=='referee'?{meshKey:person.meshKey,eyeLocal:person.eyeLocal,poseBodyHeading:person.meshBodyHeading??person.bodyHeading}:{};
+}
+export function poseMatchesScene(pose,entities){
+ return pose.people.every(p=>{const e=entities.find(x=>x.id===p.id);return !e||e.role===p.role;});
+}
 // Carry only view settings to a new, unsaved scene. Coordinates, identities,
 // manual headings and the reviewed point always belong to their own scene.
 export function inheritedViewDefaults(previous){
