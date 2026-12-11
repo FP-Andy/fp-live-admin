@@ -21,6 +21,7 @@
 !scripts/kbl_grayzone/test_match_progress.mjs
 !scripts/kbl_grayzone/test_object_cache_compat.py
 !scripts/kbl_grayzone/test_scene_handoff_view.mjs
+!scripts/kbl_grayzone/test_scene_draft_pose_recovery.mjs
 !scripts/kbl_grayzone/test_comment_template.py
 !apps/web/public/
 !scripts/kbl_grayzone/video-assets/
