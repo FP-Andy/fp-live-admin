@@ -2578,6 +2578,8 @@ export default function FineplayJobsPage() {
                 border: '1px solid var(--border-ghost, #2c2c32)',
               }}
             >
+              {/* 우리(신청팀) 옷·이름·홈/어웨이 → vs → 상대 옷·이름 순서. 상대 옷 색이 우리 쪽에 붙어 있어
+                  헷갈린다는 지적(12-11 앱 회의)으로 상대 표시를 상대 이름 옆으로 옮겼다. */}
               <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>신청팀</span>
               <JerseySwatch
                 key={`team-${selected.id}`}
@@ -2585,12 +2587,44 @@ export default function FineplayJobsPage() {
                 uniform={selected.job_metadata.manifest.team.uniform}
                 label={selected.job_metadata.manifest.matchKind === 'SCRIMMAGE' ? 'A팀 조끼' : '우리'}
               />
+              <strong style={{ fontSize: 14 }}>
+                {selected.job_metadata.manifest.team.teamName || '(팀명 없음)'}
+              </strong>
+              <span
+                style={{
+                  fontSize: 12, fontWeight: 700, padding: '2px 8px', borderRadius: 999,
+                  background: fpaOurSide === 'home' ? 'var(--accent, #3b82f6)' : '#7c3aed',
+                  color: '#fff',
+                }}
+              >
+                {fpaOurSide === 'home' ? '홈' : '어웨이'}
+              </span>
+              <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>vs</span>
               <JerseySwatch
                 key={`opponent-${selected.id}`}
                 argb={selected.job_metadata.manifest.opponent?.jerseyColorArgb}
                 uniform={selected.job_metadata.manifest.opponent?.uniform}
                 label={selected.job_metadata.manifest.matchKind === 'SCRIMMAGE' ? 'B팀 조끼' : '상대'}
               />
+              {selected.job_metadata.manifest.opponent?.name ? (
+                <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>
+                  {selected.job_metadata.manifest.opponent.name}
+                  {' · '}{fpaOurSide === 'home' ? '어웨이' : '홈'}
+                </span>
+              ) : null}
+              {/* 신청에 적힌 최종 스코어 — 앱에 들어가 확인하지 않아도 되게. */}
+              {requestedScore ? (
+                <span
+                  title="신청서에 적힌 최종 스코어 (홈 : 어웨이)"
+                  style={{
+                    fontSize: 13, fontWeight: 700, padding: '2px 10px', borderRadius: 6,
+                    background: 'var(--surface, #101014)',
+                    border: '1px solid var(--border-ghost, #2c2c32)',
+                  }}
+                >
+                  최종 {requestedScore[0]} : {requestedScore[1]}
+                </span>
+              ) : null}
               {opponentUniformMissing(selected.job_metadata.manifest) ? (
                 <span
                   style={{ fontSize: 12, color: '#f59e0b' }}
@@ -2614,37 +2648,6 @@ export default function FineplayJobsPage() {
                       ? `번호 모르는 선수 ${list.length}명 = ${first.name}~${last.name.replace(/^\D+/, '')} (${first.jerseyNumber}~${last.jerseyNumber}) · 번호를 알아보면 그 번호로`
                       : `번호 모르는 선수 = ${first.name} (${first.jerseyNumber}) · 번호를 알아보면 그 번호로`;
                   })()}
-                </span>
-              ) : null}
-              <strong style={{ fontSize: 14 }}>
-                {selected.job_metadata.manifest.team.teamName || '(팀명 없음)'}
-              </strong>
-              <span
-                style={{
-                  fontSize: 12, fontWeight: 700, padding: '2px 8px', borderRadius: 999,
-                  background: fpaOurSide === 'home' ? 'var(--accent, #3b82f6)' : '#7c3aed',
-                  color: '#fff',
-                }}
-              >
-                {fpaOurSide === 'home' ? '홈' : '어웨이'}
-              </span>
-              {selected.job_metadata.manifest.opponent?.name ? (
-                <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>
-                  vs {selected.job_metadata.manifest.opponent.name}
-                  {' · '}{fpaOurSide === 'home' ? '어웨이' : '홈'}
-                </span>
-              ) : null}
-              {/* 신청에 적힌 최종 스코어 — 앱에 들어가 확인하지 않아도 되게. */}
-              {requestedScore ? (
-                <span
-                  title="신청서에 적힌 최종 스코어 (홈 : 어웨이)"
-                  style={{
-                    fontSize: 13, fontWeight: 700, padding: '2px 10px', borderRadius: 6,
-                    background: 'var(--surface, #101014)',
-                    border: '1px solid var(--border-ghost, #2c2c32)',
-                  }}
-                >
-                  최종 {requestedScore[0]} : {requestedScore[1]}
                 </span>
               ) : null}
               <span style={{ fontSize: 12, color: 'var(--muted, #666)', marginLeft: 'auto' }}>
