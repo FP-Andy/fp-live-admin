@@ -7,7 +7,7 @@ System 화면 GPU 카드에 "이번 달 GPU 비용"과 "지금 켜진 뒤 비용
 - 1분 판단 루프(``gpu_auto_stop.run_tick``)가 제어 URL status 를 볼 때마다 ``observe`` 로 알려 준다.
   running → 열린 구간을 이어 간다(없으면 연다). stopped/stopping → 닫는다. pending(켜는 중) → 그대로.
   상태 확인 실패는 아무것도 바꾸지 않는다.
-- 켜기·끄기 요청(System 화면 버튼·자동 켜고 끄기·배포 창)은 요청한 순간 바로 열고 닫는다.
+- 켜기·끄기 요청(System 화면 버튼·자동 켜고 끄기)은 요청한 순간 바로 열고 닫는다.
   AWS 청구도 켜기 요청 ~ 끄기 요청 사이로 거의 맞는다 — 12/1~8 CloudTrail StartInstances→StopInstances
   재구성 57.94시간 vs Cost Explorer BoxUsage:g4dn.xlarge 57.9시간(2026-12-09 실측).
 - 관측이 ``GAP_MINUTES`` 넘게 끊겼다가(앱 재시작·배포·장애) 다시 running 이면, 그 사이도 켜져 있었다고 본다

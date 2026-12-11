@@ -255,7 +255,8 @@ class AutoOnOffRecordsCostTests(Base):
         self.assertRegex(warn, r"이번에 켜진 지 \d+분 · 약 [\d,]+원\(\$\d+\.\d\d\) · \d+월 누적 ")
         self.assertRegex(stopped, r"이번에 켜져 있던 시간 \d+분 · 약 [\d,]+원\(\$\d+\.\d\d\) · \d+월 누적 ")
         self.fake.state = "stopped"
-        self.screen(50)
+        # #339(12-11 병합): 화면이 아니라 실제 추론 티켓으로만 켠다.
+        self.transport("wake-job", "preparing", 51)
         self.tick(51)
         started = next(n for n in self.notices if "GPU를 켰습니다" in n)
         self.assertIn("시간당 약 726원($0.53)", started)
@@ -269,7 +270,7 @@ class AutoOnOffRecordsCostTests(Base):
     def test_auto_start_opens_span_at_request(self):
         self.fake.state = "stopped"
         self.tick(0)
-        self.screen(1)
+        self.transport("wake-job", "preparing", 2)  # #339: 실제 추론 티켓으로만 켠다
         result = self.tick(2)
         self.assertTrue(result.started)
         spans = self.spans()
