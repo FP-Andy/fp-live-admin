@@ -7,7 +7,7 @@ import {createSceneDraft} from './scene-draft.mjs';
 import {mountReviewVideos} from './review-videos.mjs';
 import {createPoseVariant} from './pose-variant-jobs.mjs';
 import {analyzeCrew,crewObservers} from './crew-analysis.mjs';
-import {reconcileScene,currentPoseVariant,inheritedViewDefaults} from './scene-handoff.mjs';
+import {reconcileScene,currentPoseVariant,inheritedViewDefaults,poseForEntity,poseMatchesScene} from './scene-handoff.mjs';
 import {loadCourtAsset} from './court-asset.mjs';
 import {drawSceneMap,drawCrewMap,mapPoint,mapCourt,directionHandle} from './scene-map.mjs';
 import {drawBroadcastBoxes} from './broadcast-box-overlay.mjs';
@@ -39,7 +39,9 @@ const draftRestore=document.createElement('button');draftRestore.type='button';d
 const draftDiscard=document.createElement('button');draftDiscard.type='button';draftDiscard.className='secondary';draftDiscard.textContent='임시 수정 삭제';
 draftNotice.append(draftText,draftRestore,draftDiscard);$('manualCourt').before(draftNotice);
 function draftIdentity(){return [location.pathname,caseId,event.id,data.revision,frame.frameIndex,packet.datasetId,packet.inputSha256,frame.courtRevision||null,frame.sceneEvidence?.sha256||null,packet.uniforms?.revision||null,poseResult?.jobId||null,currentCapture?.captureId||null,frame.boxes.map(b=>[b.id,b.roleHint,b.spatialExcluded===true])];}
-function configureDraft(show=true){try{sceneDraft=createSceneDraft(sessionStorage,draftIdentity());draftPending=Boolean(show&&sceneDraft.read());draftNotice.hidden=!draftPending;}catch{sceneDraft=null;draftPending=false;draftNotice.hidden=true;}}
+// A previously unavailable pose may now be reconnected. Offer, never silently
+// apply, the draft from the same frame and capture that had no pose job ID.
+function configureDraft(show=true){try{const identity=draftIdentity(),previous=identity[10]?[identity.map((value,index)=>index===10?null:value)]:[];sceneDraft=createSceneDraft(sessionStorage,identity,previous);draftPending=Boolean(show&&sceneDraft.read());draftNotice.hidden=!draftPending;}catch{sceneDraft=null;draftPending=false;draftNotice.hidden=true;}}
 function preserveDraft(){if(draftTracking&&!draftPending&&dirtyScene&&sceneDraft&&state)sceneDraft.write(state);}
 function scheduleDraft(){if(!draftTracking)return;clearTimeout(draftTimer);draftTimer=setTimeout(preserveDraft,150);}
 draftRestore.onclick=()=>{const saved=sceneDraft?.read();if(!saved||busy)return;if(JSON.stringify(state)!==draftBaseline){message('현재 화면에서 수정한 내용을 먼저 저장하거나 되돌린 후 임시 수정을 복원하세요.');return;}mapHistory.clear();state=reconcileScene(frame,saved.state,state);dirtyScene=true;draftPending=false;draftNotice.hidden=true;syncTeams();options();render();flow.update();message('임시 수정을 복원했습니다. 내용을 확인한 뒤 현재 상태 저장을 눌러 주세요.');};
@@ -68,7 +70,7 @@ function options(){
  const editId=state.entities.some(e=>e.id===$('editPerson').value)?$('editPerson').value:state.entities[0]?.id;
  fill($('editPerson'),state.entities,editId);selectPlacement(editId);const viewers=state.entities.filter(e=>!e.positionOnly);state.viewpointId=viewers.some(e=>e.id===state.viewpointId)?state.viewpointId:state.observerId;fill($('viewpoint'),viewers,state.viewpointId);editFields();
 }
-function matchingPose(e){return poseResult?.people.find(p=>p.id===e.id&&p.role===e.role&&(e.positionSource==='manual'||Math.hypot(p.x-e.x,p.y-e.y)<.001));}
+function matchingPose(e){return poseForEntity(poseResult,e);}
 function directionFor(e,p){return poseVariantId&&Number.isFinite(e.bodyHeading)?{heading:e.bodyHeading,status:e.bodyDirectionSource==='manual'?'manual':'estimated',source:'saved-map'}:resolveBodyDirection(e,p);}
 function editFields(){
  const e=state?.entities.find(e=>e.id===$('editPerson').value);if(!e)return;
@@ -85,7 +87,7 @@ function model(){
  const roleCounts={};const palette=packet.uniforms;const bodies=state.entities.map(e=>{
   const p=matchingPose(e),direction=directionFor(e,p);
   roleCounts[e.role]=(roleCounts[e.role]||0)+1;const label=(e.role==='referee'?'R':e.role==='player'?'P':'S')+roleCounts[e.role],color=e.role==='player'&&['home','away'].includes(e.team)?palette[e.team]:colors[e.role];
-  return {...e,label,heading:direction.heading,viewHeading:Number.isFinite(e.viewHeading)?e.viewHeading:direction.heading,bodyHeading:direction.heading,bodyDirection:direction,color,height:e.role==='staff'?1.75:undefined,...(p?.accepted&&!(poseVariantId&&e.role==='referee')?{meshKey:p.meshKey,eyeLocal:p.eyeLocal,poseBodyHeading:p.meshBodyHeading??p.bodyHeading}:{})};
+  return {...e,label,heading:direction.heading,viewHeading:Number.isFinite(e.viewHeading)?e.viewHeading:direction.heading,bodyHeading:direction.heading,bodyDirection:direction,color,height:e.role==='staff'?1.75:undefined,...(p?.accepted&&e.role!=='referee'?{meshKey:p.meshKey,eyeLocal:p.eyeLocal,poseBodyHeading:p.meshBodyHeading??p.bodyHeading}:{})};
  });
  const observer=bodies.find(e=>e.id===state.observerId),target=reviewTarget(state,bodies);
  if(observer&&state.headingMode==='target-assumption')state.heading=bearing(observer,target);
@@ -154,7 +156,7 @@ async function open(id){
  // Keep the existing broadcast referee labels stable when a new wide-view
  // observation is appended. The actual IDs and stored coordinates are intact.
  state.entities=[...state.entities.filter(e=>!e.id.startsWith('wide-ref-')),...state.entities.filter(e=>e.id.startsWith('wide-ref-'))];
- if(poseResult&&!poseResult.people.every(p=>p.spatialEligible===false||state.entities.some(e=>e.id===p.id&&e.role===p.role&&(e.positionSource==='manual'||Math.hypot(p.x-e.x,p.y-e.y)<.001)))){poseResult=null;$('poseState').textContent='위치·역할 변경 · 자세 재추정 필요';}
+ if(poseResult&&!poseMatchesScene(poseResult,state.entities)){poseResult=null;$('poseState').textContent='인물 역할 변경 · 자세 확인 필요';}
  syncTeams();options();$('headingMode').value=state.headingMode;$('fov').value=state.hfov;$('targetHeight').value=state.targetHeight;
  $('events').replaceChildren(...data.events.map(e=>{const b=document.createElement('button');b.textContent=`판독 ${e.number} · ${e.quarter}Q ${e.gameClock}`;b.className=e.id===event.id?'active':'';b.disabled=busy;b.onclick=()=>{if(dirtyScene||wideReferencePanel?.dirty){message('현재 공간 상태와 광각 보완을 저장한 뒤 다른 장면으로 이동하세요.');return;}open(e.id).catch(e=>message(e.message));};return b;}));
  $('sceneMeta').textContent=`${data.title} · ${event.quarter}Q ${event.gameClock} · 중계사 기록: ${event.recordedDecision}`;
@@ -174,7 +176,7 @@ async function save(allowWideDraft=false){
  for(const e of state.entities){const d=directionFor(e,matchingPose(e));e.bodyHeading=d.heading;if(!poseVariantId)e.bodyDirectionSource=d.status==='manual'?'manual':d.status==='estimated'?'pose-estimated':'unresolved';}
  render();await document.fonts.ready;await nextPaint();const m=model();
  const crew=await refreshCrew();eye.update(m.bodies,m.target,m.observer,m.result,{...m.config,showLabels:false},false);const eyeImage=eye.capture(2);drawEye(m);
- const saved=await json(`/api/cases/${caseId}/events/${event.id}/reconstruction${automaticToken?`?automatic=1&expectedCapture=${encodeURIComponent(currentCapture?.captureId||'')}`:''}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expectedCaptureId:captureVersion,rendererVersion:'crew-visibility-v5-mannequin',mapLayout:'apron-v2',uniformRevision:packet.uniforms.revision,selectionRevision:data.revision,frameIndex:frame.frameIndex,courtRevision:frame.courtRevision||null,datasetId:packet.datasetId,inputSha256:packet.inputSha256,meshSha256,sceneEvidenceSha256:frame.sceneEvidence?.sha256||null,poseJobId:poseResult?.jobId||null,poseVariantId,state,crewAnalysis:crew.analysis,images:{map:$('map').toDataURL('image/jpeg',.96),overview:overview.capture(2),eye:eyeImage,...crew.images}})});
+ const saved=await json(`/api/cases/${caseId}/events/${event.id}/reconstruction${automaticToken?`?automatic=1&expectedCapture=${encodeURIComponent(currentCapture?.captureId||'')}`:''}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expectedCaptureId:captureVersion,rendererVersion:'crew-visibility-v6-standing-referee',mapLayout:'apron-v2',uniformRevision:packet.uniforms.revision,selectionRevision:data.revision,frameIndex:frame.frameIndex,courtRevision:frame.courtRevision||null,datasetId:packet.datasetId,inputSha256:packet.inputSha256,meshSha256,sceneEvidenceSha256:frame.sceneEvidence?.sha256||null,poseJobId:poseResult?.jobId||null,poseVariantId,state,crewAnalysis:crew.analysis,images:{map:$('map').toDataURL('image/jpeg',.96),overview:overview.capture(2),eye:eyeImage,...crew.images}})});
  clearTimeout(draftTimer);sceneDraft?.clear();currentCapture=saved;captureVersion=saved.captureId;dirtyScene=false;configureDraft(false);flow.update();message(`판독 ${event.number}: 2D·3D·심판 눈높이 이미지 저장 완료 (${saved.captureId.slice(0,8)})`);return saved;
 }
 async function applySharedPose(keepExisting=false,forceRefresh=false){

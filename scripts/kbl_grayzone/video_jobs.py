@@ -87,7 +87,10 @@ def validate_shared_geometry(scene,pose):
   if not p or not p.get('accepted') or p.get('role')!=entity.get('role'):continue
   x,y=p.get('x'),p.get('y')
   matched=entity.get('positionSource')=='manual' or (isinstance(x,(int,float)) and isinstance(y,(int,float)) and math.hypot(x-entity['x'],y-entity['y'])<.001)
-  saved_uses_pose=matched and not (variant and entity['role']=='referee')
+  if scene.get('rendererVersion')=='crew-visibility-v6-standing-referee':
+   saved_uses_pose=entity['role']!='referee' and p.get('spatialEligible',True)
+  else:
+   saved_uses_pose=matched and not (variant and entity['role']=='referee')
   video_uses_pose=entity['role']!='referee' and p.get('spatialEligible',True)
   if bool(saved_uses_pose)!=bool(video_uses_pose):
    raise ValueError('저장된 시야 계산과 영상 인체 형상이 다릅니다. 공간 장면에서 공유 자세를 적용하고 확인해 주세요.')

@@ -73,18 +73,13 @@ def current(case_id,event_id):
             scene=json.loads(scene_path.read_text())
             if scene.get('frameIndex')==frame['frameIndex'] and scene.get('datasetId')==packet['datasetId']:entities=scene['state']['entities']
         expected={p['id']:p for p in pose_people(packet,frame,entities)}
-        manual_positions={e['id'] for e in (entities or []) if e.get('positionSource')=='manual'}
         if {p['id'] for p in s['result']['people']}!=set(expected):return None
         for p in s['result']['people']:
             e=expected[p['id']]
             if not same_image_person(e,p):return None
-            if image_only:continue
-            # Moving an unchanged, reviewed body in the court does not change
-            # its image keypoints or local mesh. Newly placed image-only bodies
-            # retain their 2D review and use a neutral template until lifted.
-            if p['id'] in manual_positions:continue
-            if e['spatialEligible']!=p.get('spatialEligible',True):return None
-            if e['spatialEligible'] and math.hypot(e['x']-p['x'],e['y']-p['y'])>.001:return None
+            # Court placement is separate from the reviewed image identity and
+            # local pose. The same mesh can be translated to a new position;
+            # image-only people still use a neutral body until lifted.
     return {**record,'job':s,**({'imageOnlyAfterCourtReview':True} if image_only_carry else {})}
 
 def validate_pose(case_id,event_id,job_id,entities):
@@ -97,9 +92,10 @@ def validate_pose(case_id,event_id,job_id,entities):
     actual,recorded=once(('pose-mesh-signature',job_id),mesh_signature)
     if actual!=result['meshSha256'] or recorded!=actual:raise RuntimeError('자세 메시 파일이 변경됐습니다. 다시 생성하세요.')
     for p in result['people']:
-        if p.get('spatialEligible') is False:continue
         e=by_id.get(p['id'])
-        if e is None or e['role']!=p['role'] or (e.get('positionSource')!='manual' and math.hypot(e['x']-p['x'],e['y']-p['y'])>.001):raise RuntimeError('위치·역할이 바뀌었습니다. 자세를 다시 추정하세요.')
+        # An unplaced person is not rendered; the spatial checkpoint still
+        # requires an explicit placement or video-only decision.
+        if e is not None and e['role']!=p['role']:raise RuntimeError('인물 역할이 바뀌었습니다. 자세를 다시 확인하세요.')
     return result
 
 def submit(case_id,event_id,payload):

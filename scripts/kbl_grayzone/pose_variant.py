@@ -19,12 +19,27 @@ def state_signature(state):
 
 def mesh_digest(assets):return hashlib.sha256(json.dumps(assets,separators=(',',':')).encode()).hexdigest()
 
+def referee_only_change(case,event,meta,state):
+ """Keep player-bound pose only when the exact source changed referees alone."""
+ capture=meta.get('sourceCaptureId')
+ if not isinstance(capture,str) or not re.fullmatch(r'[a-f0-9]{24}',capture):return False
+ try:
+  source=json.loads((case_store.CASES[case]/'reconstructions'/event/capture/'scene.json').read_text())
+  previous=source['state']
+  if source.get('captureId')!=capture or state_signature(previous)!=meta.get('stateSignature'):return False
+  def others(value):
+   return sorted(({k:e.get(k) for k in ('id','role','x','y','bodyHeading')} for e in value['entities'] if e.get('role')!='referee'),key=lambda e:e['id'])
+  old={e['id']:e['role'] for e in previous['entities']};new={e['id']:e['role'] for e in state['entities']}
+  return others(previous)==others(state) and all(old[k]==new[k] for k in old.keys() & new.keys())
+ except (OSError,ValueError,TypeError,KeyError):return False
+
 def load(case,event,variant,state,base):
  p=folder(case,event,variant)
  try:
   meta=json.loads((p/'meta.json').read_text());pose=json.loads((p/'pose.json').read_text());mesh=json.loads((p/'meshes.json').read_text())
  except (OSError,ValueError) as exc:raise RuntimeError('보정 자세 자료가 없습니다. 다시 생성하세요.') from exc
- if meta.get('caseId')!=case or meta.get('eventId')!=event or meta.get('variantId')!=variant or meta.get('basePoseJobId')!=base.get('jobId') or meta.get('baseMeshSha256')!=base.get('meshSha256') or meta.get('stateSignature')!=state_signature(state):raise RuntimeError('배치·방향 또는 기본 자세가 바뀌었습니다. 보정 자세를 다시 생성하세요.')
+ if meta.get('caseId')!=case or meta.get('eventId')!=event or meta.get('variantId')!=variant or meta.get('basePoseJobId')!=base.get('jobId') or meta.get('baseMeshSha256')!=base.get('meshSha256'):raise RuntimeError('배치·방향 또는 기본 자세가 바뀌었습니다. 보정 자세를 다시 생성하세요.')
+ if meta.get('stateSignature')!=state_signature(state) and not referee_only_change(case,event,meta,state):raise RuntimeError('배치·방향 또는 기본 자세가 바뀌었습니다. 보정 자세를 다시 생성하세요.')
  if mesh.get('schema')!='kbl-mpfb-mesh/v1' or mesh.get('geometrySha256')!=mesh_digest(mesh.get('assets')) or pose.get('meshSha256')!=mesh['geometrySha256']:raise RuntimeError('보정 자세 메시가 변경됐습니다.')
  if digest(pose)!=meta.get('poseDigest'):raise RuntimeError('보정 자세 정보가 변경됐습니다.')
  if {p['id'] for p in pose['people']}!={p['id'] for p in base['people']}:raise RuntimeError('보정 자세 인물 목록이 변경됐습니다.')
