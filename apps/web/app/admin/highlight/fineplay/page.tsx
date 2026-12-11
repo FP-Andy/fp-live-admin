@@ -1791,6 +1791,9 @@ export default function FineplayJobsPage() {
     const sameJob = prev?.jobId === selected.id;
     setScoreboard((p) => ({
       ...p,
+      // 태깅하기·다시 열기로 다른 작업을 열면 점수판은 켜진 채로 시작한다(12-11 승준). 같은 작업 안에서
+      // 작업자가 끈 것은 그대로 둔다.
+      enabled: sameJob ? p.enabled : true,
       homeName: shouldAutofill(p.homeName, prev?.home, sameJob) ? auto.home : p.homeName,
       awayName: shouldAutofill(p.awayName, prev?.away, sameJob) ? auto.away : p.awayName,
       homeColor: shouldAutofill(p.homeColor, prev?.homeColor, sameJob) ? auto.homeColor : p.homeColor,
