@@ -7,7 +7,7 @@ import {createSceneDraft} from './scene-draft.mjs';
 import {mountReviewVideos} from './review-videos.mjs';
 import {createPoseVariant} from './pose-variant-jobs.mjs';
 import {analyzeCrew,crewObservers} from './crew-analysis.mjs';
-import {reconcileScene,currentPoseVariant,inheritedViewDefaults,poseForEntity,poseMatchesScene} from './scene-handoff.mjs';
+import {reconcileScene,currentPoseVariant,inheritedViewDefaults,poseForEntity,poseMeshFields,poseMatchesScene} from './scene-handoff.mjs';
 import {loadCourtAsset} from './court-asset.mjs';
 import {drawSceneMap,drawCrewMap,mapPoint,mapCourt,directionHandle} from './scene-map.mjs';
 import {drawBroadcastBoxes} from './broadcast-box-overlay.mjs';
@@ -87,7 +87,7 @@ function model(){
  const roleCounts={};const palette=packet.uniforms;const bodies=state.entities.map(e=>{
   const p=matchingPose(e),direction=directionFor(e,p);
   roleCounts[e.role]=(roleCounts[e.role]||0)+1;const label=(e.role==='referee'?'R':e.role==='player'?'P':'S')+roleCounts[e.role],color=e.role==='player'&&['home','away'].includes(e.team)?palette[e.team]:colors[e.role];
-  return {...e,label,heading:direction.heading,viewHeading:Number.isFinite(e.viewHeading)?e.viewHeading:direction.heading,bodyHeading:direction.heading,bodyDirection:direction,color,height:e.role==='staff'?1.75:undefined,...(p?.accepted&&e.role!=='referee'?{meshKey:p.meshKey,eyeLocal:p.eyeLocal,poseBodyHeading:p.meshBodyHeading??p.bodyHeading}:{})};
+  return {...e,label,heading:direction.heading,viewHeading:Number.isFinite(e.viewHeading)?e.viewHeading:direction.heading,bodyHeading:direction.heading,bodyDirection:direction,color,height:e.role==='staff'?1.75:undefined,...poseMeshFields(p,e)};
  });
  const observer=bodies.find(e=>e.id===state.observerId),target=reviewTarget(state,bodies);
  if(observer&&state.headingMode==='target-assumption')state.heading=bearing(observer,target);
