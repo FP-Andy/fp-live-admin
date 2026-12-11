@@ -919,43 +919,29 @@ export default function ClipResultsPage() {
     }
   };
 
-  // 작업 완료: 아카이브의 전제다. FPA 가 덜 찍혔으면 서버가 409 로 현황을 알려주고,
-  // 여기서 확인을 받아 force 로 다시 부른다 — 누락 방지는 남기되 판단은 사람이 한다.
-  const toggleWorkDone = async (done: boolean) => {
-    if (!selectedMatch) return;
-    setBusy(true);
-    setMsg('');
+  // 작업 완료 표시(서버 정본: 보관의 전제). 클립 검수 화면에선 따로 버튼을 두지 않고
+  // 📦 보관이 이걸 먼저 부른다(12-11 승준 — 작업 완료 버튼 빼고 보관만).
+  // FPA 가 덜 찍혔으면 서버가 409 로 현황을 알려주고, 여기서 확인을 받아 force 로 다시 부른다.
+  // 취소하면 null.
+  const markWorkDone = async (match: NonNullable<typeof selectedMatch>) => {
     const call = (force: boolean) => apiJson<{ work_done: boolean; fpa_acted: number; fpa_total: number }>(
-      `/highlight/fineplay-jobs/${selectedMatch.job_id}/work-done`,
-      { method: 'POST', body: JSON.stringify({ done, force }) },
+      `/highlight/fineplay-jobs/${match.job_id}/work-done`,
+      { method: 'POST', body: JSON.stringify({ done: true, force }) },
     );
     try {
-      let res;
-      try {
-        res = await call(false);
-      } catch (err) {
-        // FPA 미완 경고 — 사용자가 확인하면 그대로 진행한다. 다른 오류는 그대로 띄운다.
-        // 번역된 message 가 아니라 서버 원문(detail)으로 판정한다.
-        const detail = errorDetail(err);
-        if (!done || !detail.includes('FPA 데이터가')) throw err;
-        warnRaw('작업 완료 FPA 확인', err instanceof FpcError ? err : { detail });
-        const coverage = detail.match(/FPA 데이터가\s*(\d+)\s*\/\s*(\d+)/);
-        const counts = coverage ? ` (${coverage[1]}/${coverage[2]} 클립)` : '';
-        if (!window.confirm(`FPA 분석이 덜 된 클립이 있습니다${counts}.\n\n그래도 작업 완료로 표시할까요?`)) {
-          setMsg('작업 완료를 취소했습니다.');
-          return;
-        }
-        res = await call(true);
-      }
-      setSelectedMatch({ ...selectedMatch, work_done: res.work_done });
-      setMsg(res.work_done
-        ? `작업 완료 — FPA ${res.fpa_acted}/${res.fpa_total} 클립. 이제 보관할 수 있습니다.`
-        : '작업 완료 해제 — 다시 작업 중으로 표시됩니다.');
-      await loadMatches();
+      return await call(false);
     } catch (err) {
-      setMsg(errorMessage(err, '작업 완료를 바꾸지 못했습니다. 다시 시도해 주세요.', { context: { '작업 ID': selectedMatch.job_id } }));
-    } finally {
-      setBusy(false);
+      // FPA 미완 경고 — 사용자가 확인하면 그대로 진행한다. 다른 오류는 그대로 띄운다.
+      // 번역된 message 가 아니라 서버 원문(detail)으로 판정한다.
+      const detail = errorDetail(err);
+      if (!detail.includes('FPA 데이터가')) throw err;
+      warnRaw('보관 전 FPA 확인', err instanceof FpcError ? err : { detail });
+      const coverage = detail.match(/FPA 데이터가\s*(\d+)\s*\/\s*(\d+)/);
+      const counts = coverage ? ` (${coverage[1]}/${coverage[2]} 클립)` : '';
+      if (!window.confirm(`FPA 분석이 덜 된 클립이 있습니다${counts}.\n\n그래도 작업을 끝내고 보관할까요?`)) {
+        return null;
+      }
+      return await call(true);
     }
   };
 
@@ -1026,11 +1012,20 @@ export default function ClipResultsPage() {
     setBusy(true);
     setMsg('');
     try {
+      let workDone = selectedMatch.work_done;
+      if (archived && !workDone) {
+        const done = await markWorkDone(selectedMatch);
+        if (!done) {
+          setMsg('보관을 취소했습니다.');
+          return;
+        }
+        workDone = done.work_done;
+      }
       await apiJson(`/highlight/fineplay-jobs/${selectedMatch.job_id}/archive`, {
         method: 'POST',
         body: JSON.stringify({ archived }),
       });
-      setSelectedMatch({ ...selectedMatch, archived });
+      setSelectedMatch({ ...selectedMatch, archived, work_done: workDone });
       setMsg(archived
         ? "보관 완료 — 클립 검수·전송 목록에서 빠지고 '보관함' 탭에서 관리합니다. 이 화면에선 계속 수정할 수 있습니다."
         : '보관 해제 — 클립 검수·전송과 신청·태깅 목록으로 돌아왔습니다.');
@@ -1349,7 +1344,7 @@ export default function ClipResultsPage() {
                     // 여기서부터 오른쪽은 경기 단위 — A팀·B팀 버전에 같이 걸린다.
                     <span
                       style={{ marginLeft: 'auto', fontSize: 11, color: 'var(--muted, #999)', whiteSpace: 'nowrap' }}
-                      title="이름 수정·클립 전체 삭제·작업 완료·보관은 A팀·B팀 버전에 같이 적용됩니다"
+                      title="이름 수정·클립 전체 삭제·보관은 A팀·B팀 버전에 같이 적용됩니다"
                     >
                       A·B 둘 다
                     </span>
@@ -1370,32 +1365,12 @@ export default function ClipResultsPage() {
                     </button>
                   ) : null}
                   <button
-                    style={showDeleteAll
-                      ? (selectedMatch.work_done
-                        ? { ...smallBtn, borderColor: '#22c55e', color: '#22c55e' }
-                        : smallBtn)
-                      : (selectedMatch.work_done
-                        ? { ...smallBtn, marginLeft: pushRight ? 'auto' : undefined, borderColor: '#22c55e', color: '#22c55e' }
-                        : { ...smallBtn, marginLeft: pushRight ? 'auto' : undefined })}
-                    onClick={() => void toggleWorkDone(!selectedMatch.work_done)}
-                    disabled={busy || selectedMatch.archived}
-                    title={selectedMatch.archived
-                      ? '보관된 작업입니다 — 먼저 보관을 해제하세요'
-                      : selectedMatch.work_done
-                        ? '작업 완료 해제 — 다시 작업 중으로 표시합니다'
-                        : '이 작업을 완료로 표시합니다 — 보관의 전제입니다'}
-                  >
-                    {selectedMatch.work_done ? '✓ 작업 완료' : '작업 완료로 표시'}
-                  </button>
-                  <button
-                    style={smallBtn}
+                    style={showDeleteAll ? smallBtn : { ...smallBtn, marginLeft: pushRight ? 'auto' : undefined }}
                     onClick={() => void toggleArchive(!selectedMatch.archived)}
-                    disabled={busy || (!selectedMatch.archived && !selectedMatch.work_done)}
+                    disabled={busy}
                     title={selectedMatch.archived
                       ? '보관 해제 — 클립 검수·전송과 신청·태깅 목록으로 되돌립니다'
-                      : !selectedMatch.work_done
-                        ? "먼저 '작업 완료' 를 눌러 주세요 — 완료한 작업만 보관합니다"
-                        : '보관함으로 이동 — 목록에서 빠지지만 데이터는 그대로, 언제든 해제 가능'}
+                      : '작업을 끝내고 보관함으로 이동 — 목록에서 빠지지만 데이터는 그대로, 언제든 해제 가능'}
                   >
                     {selectedMatch.archived ? '↩ 보관 해제' : '📦 보관'}
                   </button>

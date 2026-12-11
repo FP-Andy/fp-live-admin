@@ -887,9 +887,33 @@ export default function FineplayJobsPage() {
     }
   };
 
-  // 작업이 끝난 잡을 아카이브 룸으로 보낸다 — 이 목록과 '클립 결과' 양쪽에서 빠진다 (데이터는 그대로).
+  // 잡을 보관함으로 보낸다 — 이 목록과 '클립 검수·전송' 양쪽에서 빠진다(데이터는 그대로).
+  // 서버는 '작업 완료' 표시가 있어야 보관한다. 아직 완료가 아니면 여기서 한 번 묻고, 확인하면
+  // 완료 표시 → 보관을 이어서 한다(12-11 승준). FPA 가 덜 찍혔으면 서버가 409 로 알려 주므로
+  // 그 현황도 같은 확인창에 붙인다.
   const archiveJob = async (job: FpJob) => {
     try {
+      const info = readiness[job.id];
+      if (!info?.work_done) {
+        const fpa = info?.needs_fpa ? `\nFPA 분석: ${info.clips_with_actions}/${info.clip_count} 클립` : '';
+        if (!window.confirm(`아직 작업 완료로 표시되지 않은 작업입니다.${fpa}\n\n작업 완료로 표시하고 보관할까요?`)) {
+          setPollMsg('보관을 취소했습니다.');
+          return;
+        }
+        const markDone = (force: boolean) => apiJson(`/highlight/fineplay-jobs/${job.id}/work-done`, {
+          method: 'POST',
+          body: JSON.stringify({ done: true, force }),
+        });
+        try {
+          await markDone(false);
+        } catch (err) {
+          // FPA 미완 경고 — 위에서 이미 확인을 받았으니 그대로 진행한다. 다른 오류는 그대로 띄운다.
+          const detail = errorDetail(err);
+          if (!detail.includes('FPA 데이터가')) throw err;
+          warnRaw('보관 전 FPA 확인', err instanceof FpcError ? err : { detail });
+          await markDone(true);
+        }
+      }
       await apiJson(`/highlight/fineplay-jobs/${job.id}/archive`, {
         method: 'POST',
         body: JSON.stringify({ archived: true }),
@@ -2323,20 +2347,18 @@ export default function FineplayJobsPage() {
                           원본 삭제
                         </button>
                       ) : null}
-                      {/* 아카이브의 전제는 '작업 완료' 다 — 그 표시는 클립 결과 화면에서 한다.
-                          FPA 진행도는 참고로만 붙인다(막지 않는다). */}
+                      {/* 보관 전제인 '작업 완료' 가 아직이면 누를 때 묻고 함께 처리한다. FPA 진행도는 참고로만 붙인다. */}
                       <button
-                        style={{ ...smallBtn, opacity: readiness[job.id]?.ready ? 1 : 0.45 }}
-                        disabled={!readiness[job.id]?.ready}
-                        title={readiness[job.id]?.ready
+                        style={smallBtn}
+                        title={readiness[job.id]?.work_done
                           ? '보관함으로 이동 — 이 목록과 클립 검수·전송에서 빠집니다. 데이터는 그대로, 언제든 해제·수정 가능'
-                          : `클립 검수·전송 화면에서 '작업 완료' 를 먼저 눌러 주세요 — 완료한 작업만 보관합니다`
+                          : '작업 완료로 표시하고 보관함으로 이동 — 누르면 한 번 확인합니다'
                             + (readiness[job.id]?.needs_fpa
                               ? ` (FPA ${readiness[job.id]?.clips_with_actions ?? 0}/${readiness[job.id]?.clip_count ?? '?'} 클립)`
                               : '')}
                         onClick={() => void archiveJob(job)}
                       >
-                        📦 보관{readiness[job.id] && !readiness[job.id].ready && readiness[job.id].needs_fpa
+                        📦 보관{readiness[job.id] && !readiness[job.id].work_done && readiness[job.id].needs_fpa
                           ? ` (${readiness[job.id].clips_with_actions}/${readiness[job.id].clip_count})`
                           : ''}
                       </button>
