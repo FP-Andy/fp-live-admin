@@ -376,6 +376,10 @@ function PlanBadge({ plan }: { plan?: MatchRow['plan'] }) {
   );
 }
 
+// 씬모션 mp4 포함 체크 — 앱이 좌표(sceneData)로 다시 그리므로 분석관 화면에선 숨긴다(12-11 앱 회의).
+// 값은 기본 꺼짐 그대로 쓰이고, 필요하면 true 로 되살린다.
+const SHOW_SCENE_MOTION_MP4_OPTION = false;
+
 export default function ClipResultsPage() {
   const [matches, setMatches] = useState<MatchRow[]>([]);
   const [selectedMatch, setSelectedMatch] = useState<MatchRow | null>(null);
@@ -1419,7 +1423,7 @@ export default function ClipResultsPage() {
                       onChange={(next, message) => onScheduleChange(selectedMatch.match_id as string, next, message)}
                     />
                   )}
-                  {selectedMatch.plan?.tier !== 'basic' && !selectedMatch.scrimmage ? (
+                  {SHOW_SCENE_MOTION_MP4_OPTION && selectedMatch.plan?.tier !== 'basic' && !selectedMatch.scrimmage ? (
                     <label
                       style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6 }}
                       title="앱은 좌표(sceneData)로 씬모션을 네이티브 재렌더하므로 mp4 는 보통 불필요합니다. 켜면 전송 시 씬모션 mp4 도 렌더·업로드해 함께 보냅니다(sceneData 는 항상 전송)."
@@ -1522,7 +1526,7 @@ export default function ClipResultsPage() {
               <span style={{ fontSize: 12, color: 'var(--muted, #999)', whiteSpace: 'nowrap' }}>
                 {bundleClipText(letter, own, display)}
               </span>
-              {canSend && selectedMatch.plan?.tier !== 'basic' ? (
+              {SHOW_SCENE_MOTION_MP4_OPTION && canSend && selectedMatch.plan?.tier !== 'basic' ? (
                 <label
                   style={{ fontSize: 13, display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}
                   title="앱은 좌표(sceneData)로 씬모션을 네이티브 재렌더하므로 mp4 는 보통 불필요합니다. 켜면 전송 시 씬모션 mp4 도 렌더·업로드해 함께 보냅니다(sceneData 는 항상 전송). 마지막 값이 경기에 남아 A팀·B팀 버전이 같이 씁니다."
