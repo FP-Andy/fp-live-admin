@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import {createSceneDraft} from '../../apps/web/public/kbl-grayzone/scene-draft.mjs';
+
+const values=new Map();
+const storage={getItem:key=>values.get(key)??null,setItem:(key,value)=>values.set(key,value),removeItem:key=>values.delete(key)};
+const oldIdentity=['same-scene',null,'same-capture'];
+const newIdentity=['same-scene','reviewed-pose','same-capture'];
+const oldDraft=createSceneDraft(storage,oldIdentity);
+const state={entities:[{id:'r1',role:'referee',x:4,y:5}]};
+assert.equal(oldDraft.write(state),true);
+const recovered=createSceneDraft(storage,newIdentity,[oldIdentity]);
+assert.deepEqual(recovered.read().state,state);
+const unrelated=createSceneDraft(storage,['same-scene','reviewed-pose','other-capture']);
+assert.equal(unrelated.read(),null);
+const newer={entities:[{id:'r1',role:'referee',x:6,y:7}]};
+recovered.write(newer);
+assert.deepEqual(recovered.read().state,newer);
+recovered.clear();
+assert.equal(oldDraft.read(),null);
+assert.equal(recovered.read(),null);
+console.log('Unsaved referee placement remains recoverable when its reviewed pose is reconnected.');

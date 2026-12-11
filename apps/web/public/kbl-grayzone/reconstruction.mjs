@@ -39,7 +39,9 @@ const draftRestore=document.createElement('button');draftRestore.type='button';d
 const draftDiscard=document.createElement('button');draftDiscard.type='button';draftDiscard.className='secondary';draftDiscard.textContent='임시 수정 삭제';
 draftNotice.append(draftText,draftRestore,draftDiscard);$('manualCourt').before(draftNotice);
 function draftIdentity(){return [location.pathname,caseId,event.id,data.revision,frame.frameIndex,packet.datasetId,packet.inputSha256,frame.courtRevision||null,frame.sceneEvidence?.sha256||null,packet.uniforms?.revision||null,poseResult?.jobId||null,currentCapture?.captureId||null,frame.boxes.map(b=>[b.id,b.roleHint,b.spatialExcluded===true])];}
-function configureDraft(show=true){try{sceneDraft=createSceneDraft(sessionStorage,draftIdentity());draftPending=Boolean(show&&sceneDraft.read());draftNotice.hidden=!draftPending;}catch{sceneDraft=null;draftPending=false;draftNotice.hidden=true;}}
+// A previously unavailable pose may now be reconnected. Offer, never silently
+// apply, the draft from the same frame and capture that had no pose job ID.
+function configureDraft(show=true){try{const identity=draftIdentity(),previous=identity[10]?[identity.map((value,index)=>index===10?null:value)]:[];sceneDraft=createSceneDraft(sessionStorage,identity,previous);draftPending=Boolean(show&&sceneDraft.read());draftNotice.hidden=!draftPending;}catch{sceneDraft=null;draftPending=false;draftNotice.hidden=true;}}
 function preserveDraft(){if(draftTracking&&!draftPending&&dirtyScene&&sceneDraft&&state)sceneDraft.write(state);}
 function scheduleDraft(){if(!draftTracking)return;clearTimeout(draftTimer);draftTimer=setTimeout(preserveDraft,150);}
 draftRestore.onclick=()=>{const saved=sceneDraft?.read();if(!saved||busy)return;if(JSON.stringify(state)!==draftBaseline){message('현재 화면에서 수정한 내용을 먼저 저장하거나 되돌린 후 임시 수정을 복원하세요.');return;}mapHistory.clear();state=reconcileScene(frame,saved.state,state);dirtyScene=true;draftPending=false;draftNotice.hidden=true;syncTeams();options();render();flow.update();message('임시 수정을 복원했습니다. 내용을 확인한 뒤 현재 상태 저장을 눌러 주세요.');};
