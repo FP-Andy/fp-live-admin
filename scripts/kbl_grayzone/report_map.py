@@ -34,7 +34,7 @@ def prepare_map_presentations(root,case,snapshots):
     scene with the shared Step 3 painter removes it without erasing body pixels.
     All maps in a PDF share one short-lived, CPU-only browser process.
     """
-    import hashlib,json,subprocess,tempfile
+    import hashlib,json,os,subprocess,tempfile
     from pathlib import Path
     repo=Path(__file__).resolve().parents[2]
     sources=['scripts/kbl_grayzone/render_report_maps.mjs','scripts/kbl_grayzone/report_coverage.mjs',
@@ -51,7 +51,7 @@ def prepare_map_presentations(root,case,snapshots):
     if jobs:
         with tempfile.NamedTemporaryFile(mode='w',suffix='.json',encoding='utf8') as f:
             json.dump(jobs,f,ensure_ascii=False);f.flush()
-            result=subprocess.run(['node',str(repo/'scripts/kbl_grayzone/render_report_maps.mjs'),f.name],capture_output=True,text=True,timeout=150)
+            result=subprocess.run([os.environ.get('KBL_NODE') or 'node',str(repo/'scripts/kbl_grayzone/render_report_maps.mjs'),f.name],capture_output=True,text=True,timeout=150)
         if result.returncode:raise RuntimeError('저장된 2D 지도 표시를 갱신하지 못했습니다: '+result.stderr[-800:])
     return paths
 
@@ -62,13 +62,13 @@ def publication_map(snapshot,size):
     The grid is computed by the same JS and meshes as the review screen and its
     nine-ray results must match the saved results before it is shown.
     """
-    import json,subprocess,tempfile
+    import json,os,subprocess,tempfile
     from pathlib import Path
     from PIL import ImageFont
     script=Path(__file__).with_name('report_coverage.mjs')
     with tempfile.NamedTemporaryFile(mode='w',suffix='.json',encoding='utf8') as tmp:
         json.dump(snapshot,tmp,ensure_ascii=False);tmp.flush()
-        done=subprocess.run(['node',str(script),tmp.name],capture_output=True,text=True,timeout=60)
+        done=subprocess.run([os.environ.get('KBL_NODE') or 'node',str(script),tmp.name],capture_output=True,text=True,timeout=60)
     if done.returncode:raise ValueError('코트 시야 결과를 기존 저장값과 대조하지 못했습니다: '+done.stderr[-500:])
     data=json.loads(done.stdout);state=snapshot['state'];bodies=data['bodies'];target=data['target']
     # Draw at double resolution; all points retain their saved coordinates.

@@ -47,13 +47,15 @@ def _read_json(path: Path) -> dict | None:
 
 
 def laptop_gpu_config(root: Path) -> dict:
-    """노트북 작업대의 gpu.json — 추적 결과 계약(object_cache.contract)에 들어가는 값만."""
+    """노트북 작업대의 gpu.json — 추적 결과 계약(object_cache.contract·새 판독 고정 계약)에 들어가는 값만."""
     source = _read_json(root / "runtime/kbl-cv/gpu.json") or {}
     out: dict = {"transport": "laptop"}
     if isinstance(source.get("image"), str):
         out["image"] = source["image"]
-    if isinstance(source.get("trackingCacheContract"), dict):
-        out["trackingCacheContract"] = source["trackingCacheContract"]
+    for key in ("trackingCacheContract", "trackingCacheForNewCases"):
+        # 새 판독이 고정하는 모델 계약(case_registration). 모델 지문·버전뿐, 접속 정보 아님.
+        if isinstance(source.get(key), dict):
+            out[key] = source[key]
     return out
 
 
@@ -136,3 +138,77 @@ async def mesh(request: Request, principal: AgentPrincipal = Depends(agent_princ
         detail = data.get("error") if isinstance(data, dict) else None
         raise HTTPException(reply.status_code if reply.status_code >= 400 else 502, detail or "인체 메시를 만들지 못했습니다.")
     return JSONResponse(data, headers={"Cache-Control": "no-store"})
+
+
+# ── 노트북 작업대 앞단이 부르는 FPC 경기 정보(읽기) ──────────────────────────────
+# 작업대 화면(경기 라이브러리·경기 화면)은 운영에서 FPC API 의 경기 목록·권한을 같은 주소로 부른다.
+# 노트북에서는 앞단(scripts/kbl_grayzone/laptop_front.py)이 이 토큰 주소로 바꿔 부른다.
+# 농구 경기만, 읽기만. 작업자 지정(editors)·녹화 원본은 여기서 주지 않는다.
+from uuid import UUID  # noqa: E402
+
+from sqlalchemy.orm import Session  # noqa: E402
+
+from .db import get_db  # noqa: E402
+from .models import Match  # noqa: E402
+
+PRESENCE_MAX_BYTES = 64000
+
+
+def _basketball(db: Session, match_id: UUID) -> Match:
+    match = db.get(Match, match_id)
+    if not match or match.sport != "BASKETBALL":
+        raise HTTPException(404, "농구 경기를 찾을 수 없습니다.")
+    return match
+
+
+@router.get("/api/courtside-agent/fpc/matches/page")
+def fpc_match_page(response: Response, archived: bool | None = Query(default=None), q: str | None = Query(default=None, max_length=80),
+                   limit: int = Query(default=30, ge=1, le=100), offset: int = Query(default=0, ge=0), compact: bool = Query(default=True),
+                   principal: AgentPrincipal = Depends(agent_principal), db: Session = Depends(get_db)):
+    from .main import list_match_page
+
+    response.headers["Cache-Control"] = "private, no-store"
+    return list_match_page(sport="BASKETBALL", archived=archived, q=q, limit=limit, offset=offset, compact=compact, db=db, _user=principal.user)
+
+
+@router.get("/api/courtside-agent/fpc/matches/{match_id}")
+def fpc_match(match_id: UUID, response: Response, principal: AgentPrincipal = Depends(agent_principal), db: Session = Depends(get_db)):
+    from .courtside_access import can_edit_courtside
+    from .courtside_bridge import match_date, match_teams
+    from .main import _serialize_match
+
+    match = _basketball(db, match_id)
+    try:
+        home, away = match_teams(match)
+    except HTTPException:
+        home = away = None
+    response.headers["Cache-Control"] = "private, no-store"
+    return {**_serialize_match(match), "courtside": {
+        "canEdit": can_edit_courtside(match, principal.user, db), "role": principal.user.role,
+        "home": home, "away": away, "date": match_date(match)}}
+
+
+@router.get("/api/courtside-agent/fpc/matches/{match_id}/presence")
+def fpc_presence(match_id: UUID, response: Response, principal: AgentPrincipal = Depends(agent_principal), db: Session = Depends(get_db)):
+    from .courtside_access import presence
+
+    return presence(match_id, response, db, principal.user)
+
+
+@router.post("/api/courtside-agent/fpc/matches/{match_id}/presence")
+async def fpc_record_presence(match_id: UUID, request: Request, principal: AgentPrincipal = Depends(agent_principal), db: Session = Depends(get_db)):
+    """노트북 작업 화면의 활동 신호 — 서버 경기 화면의 '최근 2분 활동'에 같이 보이게."""
+    from .courtside_access import can_edit_courtside, record_presence
+
+    match = _basketball(db, match_id)
+    if not can_edit_courtside(match, principal.user, db):
+        raise HTTPException(403, "이 경기의 작업 권한이 없습니다.")
+    raw = await request.body()
+    if not 0 < len(raw) <= PRESENCE_MAX_BYTES:
+        raise HTTPException(413, "작업 상태 크기를 확인하세요.")
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        raise HTTPException(400, "작업 상태를 확인하세요.") from None
+    record_presence(db, match_id, principal.user, payload)
+    return {"ok": True}

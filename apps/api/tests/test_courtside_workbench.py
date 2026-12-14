@@ -6,6 +6,7 @@
 - 노트북 GPU 설정엔 추적 계약 값만(T4 접속 정보 없음)
 - 코트 대리 호출: 키는 서버에서만, 토큰당 10분 60회
 - 메시 대리: 형식이 틀리면 거절, 맞으면 코트사이드 작업자 응답을 그대로 전달
+- 노트북 앞단용 FPC 경기 읽기: 농구만, 토큰으로만, 팀·경기일·편집 권한, 활동 신호 기록
 """
 from datetime import datetime, timedelta
 import hashlib
@@ -35,7 +36,7 @@ from fastapi.testclient import TestClient
 from app import main, auth, courtside_workbench as wb
 from app.auth_security import fingerprint, hash_secret
 from app.db import Base, SessionLocal, engine
-from app.models import AdminAccount, AuthSession, User
+from app.models import AdminAccount, AuthSession, CourtsidePresence, Match, User
 
 
 @compiles(JSONB, "sqlite")
@@ -75,7 +76,35 @@ class CourtsideWorkbenchTests(unittest.TestCase):
         (STORE / "runtime/kbl-cv/gpu.json").write_text(json.dumps({
             "host": "t4-private", "sshConfig": "/run/secrets/ssh_config", "instanceId": "i-123", "region": "ap-northeast-2",
             "workspace": "/home/ubuntu/w", "image": "repo/courtside@sha256:" + "c" * 64,
-            "trackingCacheContract": {"detectorSha256": "d" * 64, "roleSha256": "e" * 64, "courtModel": "m/14", "settingsVersion": "v1"}}))
+            "trackingCacheContract": {"detectorSha256": "d" * 64, "roleSha256": "e" * 64, "courtModel": "m/14", "settingsVersion": "v1"},
+            "trackingCacheForNewCases": {"image": "repo/courtside@sha256:" + "c" * 64, "detectorSha256": "d" * 64, "roleSha256": "e" * 64,
+                                         "courtModel": "m/14", "settingsVersion": "v1"}}))
+
+    def test_fpc_match_reads_for_laptop_front(self):
+        from uuid import UUID
+        basketball, football = uuid4(), uuid4()
+        with SessionLocal() as db:
+            db.add(Match(id=basketball, name="[KBL] 시험홈 vs 시험원정", sport="BASKETBALL", metadata_json={"match_date": "2026-11-20"}))
+            db.add(Match(id=football, name="[K3 | 1R] 홈FC vs 원정FC", sport="FOOTBALL", metadata_json={}))
+            db.commit()
+        self.assertEqual(TestClient(main.app).get("/api/courtside-agent/fpc/matches/page").status_code, 401)
+        # 세션 쿠키로는 안 된다(노트북 토큰 전용).
+        self.assertEqual(self.cookie.get("/api/courtside-agent/fpc/matches/page").status_code, 401)
+        page = self.agent.get("/api/courtside-agent/fpc/matches/page", params={"sport": "FOOTBALL", "limit": 10})
+        self.assertEqual(page.status_code, 200)
+        self.assertEqual([row["id"] for row in page.json()["items"]], [str(basketball)])
+        detail = self.agent.get(f"/api/courtside-agent/fpc/matches/{basketball}").json()
+        self.assertEqual(detail["courtside"], {"canEdit": True, "role": "SUPERADMIN", "home": "시험홈", "away": "시험원정", "date": "2026-11-20"})
+        self.assertEqual(self.agent.get(f"/api/courtside-agent/fpc/matches/{football}").status_code, 404)
+        import time
+        now = time.time() * 1000
+        sent = self.agent.post(f"/api/courtside-agent/fpc/matches/{basketball}/presence",
+                               content=json.dumps({"records": [{"endedAtMs": now, "attention": "active", "stage": "joints", "eventId": "review-7"}]}))
+        self.assertEqual(sent.status_code, 200)
+        people = self.agent.get(f"/api/courtside-agent/fpc/matches/{basketball}/presence").json()["people"]
+        self.assertEqual([(p["name"], p["stage"], p["eventId"]) for p in people], [("관리자", "joints", "review-7")])
+        with SessionLocal() as db:
+            self.assertEqual(db.query(CourtsidePresence).filter_by(match_id=UUID(str(basketball))).count(), 1)
 
     def test_token_required(self):
         self.assertEqual(TestClient(main.app).get("/api/courtside-agent/workbench").status_code, 401)
@@ -88,7 +117,7 @@ class CourtsideWorkbenchTests(unittest.TestCase):
         body = res.json()
         self.assertEqual(body["bundle"]["sha256"], self.sha)
         self.assertEqual(body["bundle"]["archiveSha256"], hashlib.sha256(self.bundle).hexdigest())
-        self.assertEqual(set(body["gpu"]), {"transport", "image", "trackingCacheContract"})
+        self.assertEqual(set(body["gpu"]), {"transport", "image", "trackingCacheContract", "trackingCacheForNewCases"})
         self.assertEqual(body["gpu"]["transport"], "laptop")
         self.assertNotIn("t4-private", res.text)
         self.assertNotIn("i-123", res.text)
