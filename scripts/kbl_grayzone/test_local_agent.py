@@ -24,9 +24,15 @@ class LocalAgentTests(unittest.TestCase):
         self.bundle.stop()
         for p in self.patches:p.stop()
         self.tmp.cleanup()
-    def alive(self,accepting=True,age=0):
+    def alive(self,accepting=True,age=0,token='t'):
         (la.QUEUE/'agents').mkdir(parents=True,exist_ok=True)
-        (la.QUEUE/'agents'/'t.json').write_text(json.dumps({'accepting':accepting,'lastSeenAt':iso(age),'person':'당직'}))
+        (la.QUEUE/'agents'/f'{token}.json').write_text(json.dumps({'tokenId':token,'accepting':accepting,'lastSeenAt':iso(age),'person':'당직'}))
+    def busy(self,token='t',beat_age=0):
+        """This laptop is working on an earlier job (claimed, live heartbeat)."""
+        other='b'*24;(la.QUEUE/'meta').mkdir(parents=True,exist_ok=True)
+        la.folder('claimed').joinpath(other+'.json').write_text('{}')
+        (la.QUEUE/'meta'/(other+'.claim.json')).write_text(json.dumps({'claimId':'2'*32,'claimedAt':iso(),'agent':{'tokenId':token}}))
+        (la.QUEUE/'meta'/(other+'.beat.json')).write_text(json.dumps({'heartbeatAt':iso(beat_age)}))
     def run_attempt(self):
         return la.attempt('wide-assist',{'frameIndex':1},self.media,'f'*64,self.output,self.ticket,self.ticket_path,lambda m:None,{})
     def result_tar(self,state='complete'):
@@ -35,6 +41,10 @@ class LocalAgentTests(unittest.TestCase):
         with tarfile.open(fileobj=buf,mode='w') as tar:
             info=tarfile.TarInfo('gpu-result.json');info.size=len(data);tar.addfile(info,io.BytesIO(data))
         return buf.getvalue()
+    def fake_api_after(self,delay):
+        def run():
+            threading.Event().wait(delay);self.fake_api().join()
+        t=threading.Thread(target=run);t.start();return t
     def fake_api(self,state='complete',beat=True):
         """Claim like the API does (side files, then atomic rename), then finish."""
         def run():
@@ -68,6 +78,29 @@ class LocalAgentTests(unittest.TestCase):
         saved=json.loads(self.ticket_path.read_text())
         self.assertEqual((saved['executor'],saved['state'],saved['localAgentFallback']),('t4','awaiting-t4','unclaimed'))
         self.assertNotIn('dispatchedAt',saved)
+    def test_busy_laptop_makes_next_job_wait_its_turn(self):
+        # Like the T4 flock queue: a live laptop busy with an earlier job → wait, then it claims.
+        self.alive();self.busy()
+        def finish_earlier_then_claim():
+            threading.Event().wait(.6)   # real delay, longer than claimSeconds(.3)
+            os.rename(la.QUEUE/'claimed'/('b'*24+'.json'),la.folder('done')/('b'*24+'.json'))
+        threading.Thread(target=finish_earlier_then_claim).start()
+        thread=self.fake_api_after(.7)
+        result=self.run_attempt();thread.join()
+        self.assertEqual(result['executor'],'local-agent')
+    def test_busy_laptop_wait_is_capped_like_t4(self):
+        la.CONFIG.write_text(json.dumps({'enabled':True,'claimSeconds':.2,'heartbeatSeconds':5,'maxSeconds':.5}))
+        self.alive();self.busy()
+        self.assertIsNone(self.run_attempt())
+        self.assertEqual(json.loads(self.ticket_path.read_text())['localAgentFallback'],'queue-timeout')
+    def test_free_laptop_that_does_not_claim_goes_to_t4(self):
+        self.alive(token='t');self.busy(token='t');self.alive(token='u')   # u is free but silent
+        self.assertIsNone(self.run_attempt())
+        self.assertEqual(json.loads(self.ticket_path.read_text())['localAgentFallback'],'unclaimed')
+    def test_busy_laptop_with_dead_heartbeat_does_not_hold_queue(self):
+        self.alive();self.busy(beat_age=60)
+        self.assertIsNone(self.run_attempt())
+        self.assertEqual(json.loads(self.ticket_path.read_text())['localAgentFallback'],'unclaimed')
     def test_claim_wins_over_withdraw(self):
         self.alive()
         la.folder('queued');la.folder('claimed')

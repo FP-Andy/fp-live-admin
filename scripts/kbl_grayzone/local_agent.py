@@ -10,9 +10,11 @@ a claim and a withdrawal can never both succeed:
        │                        │
        └─withdraw(bridge)──▶ withdrawn/   claimed/ ──timeout(bridge)──▶ abandoned/
 
-If no laptop is alive, nobody claims within ``claimSeconds`` or the heartbeat
-stops for ``heartbeatSeconds``, the job goes to the existing T4 path (same job
-ID and request), so the 90-minute review deadline risk does not grow.
+If no laptop is alive, a free laptop does not claim within ``claimSeconds`` or
+the heartbeat stops for ``heartbeatSeconds``, the job goes to the existing T4
+path (same job ID and request), so the 90-minute review deadline risk does not
+grow. A laptop busy with an earlier job stays alive (heartbeats refresh it) and
+later jobs wait their turn, like the T4's one-job-at-a-time ``flock`` queue.
 The worker code, request and result contract are exactly the T4 ones.
 """
 import json,os,shutil,tarfile,time
@@ -53,6 +55,16 @@ def alive_agents(cfg=None):
         except (OSError,ValueError):continue
         if row.get('accepting') and _age(row.get('lastSeenAt'))<=cfg['aliveSeconds']:rows.append(row)
     return rows
+
+def busy_agents(cfg=None):
+    """Token ids of laptops working on a claimed job with a live heartbeat."""
+    cfg=cfg or settings();ids=set()
+    for path in folder('claimed').glob('*.json'):
+        claim=meta(path.stem,'claim');beat=meta(path.stem,'beat')
+        if _age(beat.get('heartbeatAt') or claim.get('claimedAt'))<=cfg['heartbeatSeconds']:
+            token=(claim.get('agent') or {}).get('tokenId')
+            if token:ids.add(token)
+    return ids
 
 def relative(path):
     """Store-relative path the API can serve; refuse anything outside the store."""
@@ -134,14 +146,25 @@ def attempt(operation,payload,media,sha,output,ticket,ticket_path,stage,metrics)
         try:publish(operation,payload,media,sha,output,ticket,ticket_path,code,code_sha)
         except AgentUnavailable as exc:
             ticket.update(localAgentSkipped=str(exc)[:120]);atomic(ticket_path,ticket);return None
-    started=time.monotonic();created=time.monotonic()
+    started=time.monotonic();created=time.monotonic();turn=float('-inf')
     stage('노트북 작업자 연결 대기')
     while True:
         state,_=locate(job)
         if state=='queued':
             waited=max(time.monotonic()-created,_age(_entry(job,'queued').get('createdAt')) if resuming else 0)
-            if waited>cfg['claimSeconds'] and move(job,'queued','withdrawn'):
-                return _fallback(ticket,ticket_path,'unclaimed',stage)
+            # Same as the T4 (one GPU, `flock` queue): while every live laptop is busy
+            # with an earlier job, this job waits its turn (up to maxSeconds). The claim
+            # window restarts when a laptop frees up. A free laptop that does not claim,
+            # or no live laptop, → T4.
+            alive=alive_agents(cfg);busy=busy_agents(cfg)
+            free=[a for a in alive if a.get('tokenId') not in busy]
+            if alive and not free and waited<=cfg['maxSeconds']:
+                turn=time.monotonic()
+                stage('노트북이 앞 작업 처리 중 · 차례 기다리는 중')
+            elif min(waited,time.monotonic()-turn)>cfg['claimSeconds'] or waited>cfg['maxSeconds']:
+                if move(job,'queued','withdrawn'):
+                    reason='queue-timeout' if waited>cfg['maxSeconds'] else 'unclaimed' if free else 'agent-gone'
+                    return _fallback(ticket,ticket_path,reason,stage)
         elif state=='claimed':
             claim=meta(job,'claim');beat=meta(job,'beat')
             silent=_age(beat.get('heartbeatAt') or claim.get('claimedAt'))

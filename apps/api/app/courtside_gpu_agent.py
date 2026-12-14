@@ -391,7 +391,7 @@ def poll(body: PollRequest, response: Response, db: Session = Depends(get_db),
     root = data_root()
     info = _agent_info(principal, body)
     _write_json(root, queue_dir(root, "agents") / f"{principal.token.id}.json",
-                {**info, "accepting": bool(body.accepting), "lastSeenAt": _iso_now(),
+                {**info, "accepting": bool(body.accepting), "lastSeenAt": _iso_now(), "busyJob": None,
                  "runtimeSha256": body.runtime_sha256[:64], "operations": body.operations[:5],
                  "system": {k: body.system[k] for k in list(body.system)[:12]}})
     if not body.accepting:
@@ -436,6 +436,11 @@ def heartbeat(job: str, body: HeartbeatRequest, response: Response, principal: A
     if "phase" in progress:
         progress["phase"] = str(progress["phase"])[:160]
     _write_json(root, queue_dir(root, "meta") / f"{job}.beat.json", {"heartbeatAt": _iso_now(), "progress": progress})
+    # 작업 중인 노트북은 poll 을 쉬므로 하트비트가 '살아 있음'도 갱신한다(안 하면 60초 넘는 작업 뒤 다음 작업이 T4 로 샌다).
+    agent_path = queue_dir(root, "agents") / f"{principal.token.id}.json"
+    row = _read_json(agent_path)
+    if row:
+        _write_json(root, agent_path, {**row, "lastSeenAt": _iso_now(), "busyJob": job})
     return {"ok": True}
 
 
