@@ -159,6 +159,10 @@ class Front(BaseHTTPRequestHandler):
     def do_GET(self):self.route()
     def do_POST(self):self.route()
     consumed=False
+    def handle(self):
+        # 브라우저가 쉬던 연결을 끊는 것은 정상 — 기록에 오류로 남기지 않는다.
+        try:super().handle()
+        except (ConnectionResetError,BrokenPipeError):pass
     def send_error(self,code,message=None,explain=None):
         if self.command=='POST' and not self.consumed:self.close_connection=True
         super().send_error(code,message,explain)
