@@ -67,7 +67,7 @@ class LaptopFrontTest(unittest.TestCase):
         fpc=serve(FakeFpc);inner=serve(FakeInner);self.addCleanup(fpc.shutdown);self.addCleanup(inner.shutdown)
         laptop_front.Front.fpc=laptop_front.Fpc(f'http://127.0.0.1:{fpc.server_address[1]}','fpccsg_test')
         laptop_front.Front.inner=inner.server_address
-        laptop_front.Front.sync=workbench_sync.Sync(laptop_front.Front.fpc,root,merge_library=lambda rows:None)
+        laptop_front.Front.sync=workbench_sync.Sync(laptop_front.Front.fpc,root,merge_library=lambda rows:None,register=lambda cases:None)
         front=serve(laptop_front.Front);self.addCleanup(front.shutdown);self.port=front.server_address[1]
 
     def request(self,method,path,body=None,origin=True,ctype='application/json'):

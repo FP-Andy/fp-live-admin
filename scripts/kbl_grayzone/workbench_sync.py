@@ -1,6 +1,7 @@
 """노트북 작업대 ↔ 서버: 단계별 백업·이어받기·경기 잠금 (FHL 코트사이드 탭, 2026-12-14).
 
-작업은 이 노트북에서 하고, 단계가 바뀔 때마다 그 경기의 판독 자료를 서버에 저장한다(바뀐 파일만 올림).
+작업은 이 노트북에서 하고, 그 경기의 판독 자료가 바뀌면(단계 확인·코멘트 저장 등) 10초 조용해진 뒤 서버에 저장한다
+(바뀐 파일만 올림, 검출처럼 계속 쓰는 동안에는 기다림).
 다른 노트북은 경기를 열 때 서버 판이 더 새로우면 먼저 받아 와서 마지막 단계부터 이어서 한다.
 한 경기는 한 노트북만 쓴다(서버 잠금). 잠금이 없으면 처음 쓰는 순간 이 노트북이 맡고, 남이 잡고 있으면 보기만 한다.
 
@@ -73,16 +74,11 @@ class Scope:
                     out.append(path.relative_to(self.root).as_posix())
         return sorted(out)
     def marker(self):
-        """단계가 바뀌었는지 보는 표식: 판독·접수 상태 파일, 단계 확인, PDF 개정, 경기 행."""
-        stamp=[json.dumps(self.rows,sort_keys=True,ensure_ascii=False),self.poses]
-        names=[f'outputs/kbl-cases/{c}/{n}' for c in self.cases for n in ('case.json','review-flow.json')]
-        names+=[f'outputs/kbl-intake/{i}/intake.json' for i in self.intakes]
-        for rel in names:
+        """바뀌었는지 보는 표식: 이 경기 파일 전부의 크기·수정 시각 + 경기 행(코멘트 저장도 잡힌다)."""
+        stamp=[json.dumps(self.rows,sort_keys=True,ensure_ascii=False)]
+        for rel in self.files():
             try:info=(self.root/rel).stat();stamp.append([rel,info.st_size,info.st_mtime_ns])
-            except OSError:stamp.append([rel,None])
-        for c in self.cases:
-            folder=self.root/f'output/pdf/versions/{c}'
-            stamp.append(sorted(p.name for p in folder.glob('*.pdf')) if folder.is_dir() else [])
+            except OSError:pass
         return hashlib.sha256(json.dumps(stamp,ensure_ascii=False).encode()).hexdigest()
 
 
@@ -97,11 +93,12 @@ def rewrite_paths(value,old,new):
 
 class Sync:
     """서버 API 는 fpc(laptop_front.Fpc) 로 부른다. 화면 상태(state)는 FHL 이 읽는다."""
-    def __init__(self,fpc,root=ROOT,merge_library=None):
+    def __init__(self,fpc,root=ROOT,merge_library=None,register=None):
         self.fpc=fpc;self.root=Path(root).resolve();self.base=str(self.root.parent)
         self.dir=self.root/STATE_REL;self.dir.mkdir(parents=True,exist_ok=True)
-        self.lock=threading.RLock();self.busy={};self.server={};self.errors={};self.beats={};self.failed={};self.current=None
+        self.lock=threading.RLock();self.busy={};self.server={};self.errors={};self.beats={};self.failed={};self.seen={};self.current=None
         self.merge_library=merge_library or self._merge_library
+        self.register=register or self._register
     # ── 로컬 기록 ──
     def local(self,mid):return _json(self.dir/f'{mid}.json') or {'seq':0}
     def _save_local(self,mid,**values):
@@ -229,8 +226,15 @@ class Sync:
                     if rel not in files and not name.endswith(SKIP_SUFFIX) and not name.startswith('.'):
                         (Path(folder)/name).unlink(missing_ok=True)
         self.merge_library(manifest.get('library') or [])
+        self.register(Scope(self.root,mid).cases)
         self._hashes(mid,list(files))
         self._save_local(mid,seq=manifest.get('seq',0),marker=Scope(self.root,mid).marker(),savedAt=manifest.get('at'))
+    def _register(self,cases):
+        """작업대는 판독 목록을 시작할 때 읽어 둔다 — 받아 온 판독을 바로 쓸 수 있게 알려 준다."""
+        import case_store
+        for case in cases:
+            folder=self.root/'outputs/kbl-cases'/case
+            if (folder/'case.json').is_file():case_store.CASES[case]=folder
     def _merge_library(self,rows):
         import match_library
         from job_store import lease
@@ -250,7 +254,11 @@ class Sync:
                 self.beats[mid]=time.monotonic();self.lock_action(mid,'heartbeat')
                 if not (self.server.get(mid) or (0,{}))[1].get('mine'):continue
             scope=Scope(self.root,mid)
-            if scope.rows and scope.marker()!=self.local(mid).get('marker'):self.start(mid,'saving',self.backup)
+            if not scope.rows:continue
+            marker=scope.marker()
+            # 바뀐 뒤 한 번(10초) 조용하면 저장 — 검출처럼 계속 쓰는 동안에는 기다린다.
+            if marker!=self.local(mid).get('marker') and marker==self.seen.get(mid):self.start(mid,'saving',self.backup)
+            self.seen[mid]=marker
     def loop(self):
         while True:
             time.sleep(CHECK_SECONDS)

@@ -86,7 +86,9 @@ class WorkbenchSyncTest(unittest.TestCase):
         base=Path(self.tmp.name).resolve()
         self.a_root=base/'laptopA/fhl-app/courtside/workbench';self.b_root=base/'laptop B/fhl-app/courtside/workbench'
         self.a=workbench_sync.Sync(laptop_front.Fpc(url,'A'),self.a_root,merge_library=lambda rows:self.merge(self.a_root,rows))
-        self.b=workbench_sync.Sync(laptop_front.Fpc(url,'B'),self.b_root,merge_library=lambda rows:self.merge(self.b_root,rows))
+        self.registered=[]
+        self.b=workbench_sync.Sync(laptop_front.Fpc(url,'B'),self.b_root,merge_library=lambda rows:self.merge(self.b_root,rows),
+                                   register=self.registered.extend)
         a=self.a_root
         put(a,'outputs/kbl-library/matches.json',{'matches':[{'id':'fpc-'+MID,'fpcMatchId':MID,'caseIds':[CASE],'caseId':CASE},
                                                              {'id':'fpc-'+OTHER,'fpcMatchId':OTHER,'caseIds':['game1-zzz']}]})
@@ -150,6 +152,7 @@ class WorkbenchSyncTest(unittest.TestCase):
         self.assertEqual(recovery['elsewhere'],'/opt/x')
         rows=json.loads((self.b_root/'outputs/kbl-library/matches.json').read_text())['matches']
         self.assertEqual([r['id'] for r in rows],['fpc-'+MID])
+        self.assertEqual(self.registered,[CASE])  # 작업대가 받아 온 판독을 바로 알게
         self.assertEqual(workbench_sync.Scope(self.b_root,MID).marker(),self.b.local(MID)['marker'])  # 받자마자 다시 올리지 않는다
         # 넘겨받기: A 는 다음 신호에서 잃고, 늦은 저장은 거절
         self.assertEqual(self.b.takeover(MID)[0],200)
@@ -158,10 +161,19 @@ class WorkbenchSyncTest(unittest.TestCase):
         put(self.a_root,f'outputs/kbl-cases/{CASE}/review-flow.json',{'events':{'late':{}}})
         with self.assertRaises(RuntimeError):self.a.backup(MID)
         self.assertEqual(SERVER.backup['seq'],2)
+        # 잠금을 가진 쪽은 바뀐 뒤 한 번 조용하면 저장한다(계속 바뀌는 동안은 기다림)
+        self.b.beats[MID]=1e18
+        put(self.b_root,f'outputs/kbl-cases/{CASE}/report-comments.json',{'review-7':'B 코멘트'})
+        self.b.tick();self.assertNotIn(MID,self.b.busy)
+        self.b.tick()
+        for _ in range(200):
+            if MID not in self.b.busy:break
+            threading.Event().wait(0.02)
+        self.assertEqual(SERVER.backup['seq'],3)
         # B 가 이어서 저장하고 넘긴다
         put(self.b_root,f'outputs/kbl-cases/{CASE}/review-flow.json',{'events':{'review-7':{'joints':{}}}})
         self.b.backup(MID,release=True)
-        self.assertEqual((SERVER.backup['seq'],SERVER.lock),(3,None))
+        self.assertEqual((SERVER.backup['seq'],SERVER.lock),(4,None))
         self.assertTrue(SERVER.manifest['base'].endswith('laptop B/fhl-app/courtside'))
 
     def test_state_for_fhl(self):
