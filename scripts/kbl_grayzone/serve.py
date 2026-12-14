@@ -142,6 +142,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(review_intake.create_for_authorized_fpc(json.loads(self.rfile.read(size))))
             except (ValueError,TypeError,KeyError,OSError) as e:return self.json({'error':str(e)},code=400)
             except RuntimeError as e:return self.json({'error':str(e)},code=409)
+        if path=='/api/internal/mesh-builds':
+            # FPC API → this worker: MPFB meshes for joints fitted on a laptop workbench.
+            try:
+                if origin!=f'http://{self.headers.get("Host")}':return self.send_error(403)
+                if self.headers.get('Content-Type','').split(';')[0]!='application/json':return self.send_error(415)
+                size=int(self.headers.get('Content-Length',0))
+                if not 0<size<=8*1024*1024:return self.send_error(413)
+                import mesh_proxy
+                return self.json(mesh_proxy.build_on_server(json.loads(self.rfile.read(size))))
+            except (ValueError,TypeError,KeyError,OSError) as e:return self.json({'error':str(e)[:300]},code=400)
+            except RuntimeError as e:return self.json({'error':str(e)[:300]},code=409)
         match=re.fullmatch(r'/api/intake/([a-f0-9]{24})/sequence/(review-\d+)',path)
         if match:
             try:

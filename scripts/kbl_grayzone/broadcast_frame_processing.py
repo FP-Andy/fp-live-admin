@@ -118,13 +118,13 @@ def prepare(case_id,event_id,index,stage=lambda message:None):
         raise CourtCalibrationRequired('선택 프레임의 코트 기준점을 찾지 못했습니다. 객체 추적은 저장됐으며 코트 수동 보정 또는 프레임 재선택이 필요합니다.')
     if existing:return {'frameIndex':index,'reusedExactFrame':fresh is None,'people':len(existing['boxes']),
         'refereeCandidates':sum(p['role']=='referee' for p in existing['floorPositions']),
-        **({'seconds':fresh['transferAndWorkerSeconds'],'execution':'노트북' if fresh.get('executor')=='local-agent' else 'T4'} if fresh else {})}
+        **({'seconds':fresh['transferAndWorkerSeconds'],'execution':'노트북' if fresh.get('executor') in ('local-agent','laptop') else 'T4'} if fresh else {})}
     if fresh:raise CourtCalibrationRequired('선택 프레임의 코트 보정이 부족합니다. 코트가 보이는 프레임을 선택하세요. 객체 추적 결과는 저장됐습니다.')
     if gpu_bridge.enabled():
         result=gpu_bridge.tracking(case_id,event_id,index,stage)
         packet=case_store.broadcast_packet(case_id,event_id);f=next(f for f in packet['frames'] if f['frameIndex']==index)
         if not f.get('floorPositions'):raise CourtCalibrationRequired('선택 프레임의 코트 보정이 부족합니다. 코트가 보이는 프레임을 선택하세요. 객체 추적 결과는 저장됐습니다.')
-        return {'frameIndex':index,'reusedExactFrame':False,'people':len(f['boxes']),'floorPeople':len(f['floorPositions']),'seconds':result['transferAndWorkerSeconds'],'execution':'노트북' if result.get('executor')=='local-agent' else 'T4'}
+        return {'frameIndex':index,'reusedExactFrame':False,'people':len(f['boxes']),'floorPeople':len(f['floorPositions']),'seconds':result['transferAndWorkerSeconds'],'execution':'노트북' if result.get('executor') in ('local-agent','laptop') else 'T4'}
     if os.environ.get('KBL_GPU_WORKER')!='1' and os.environ.get('KBL_ALLOW_LOCAL_INFERENCE')!='1':
         raise RuntimeError('T4 연결이 필요합니다. 로컬 고부하 추론은 실행하지 않으며 저장된 결과는 유지됩니다.')
     started=time.monotonic();source=case_store.CASES[case_id]/'broadcast'/event['broadcast']['file']

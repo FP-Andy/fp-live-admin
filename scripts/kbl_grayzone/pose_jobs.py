@@ -245,6 +245,12 @@ def build_meshes(job,path,clip_id):
     meshes_path.replace(path/'meshes.json')
     return row
 
+def server_mesh_step(job,path,clip_id):
+    """Mesh step for joints fitted elsewhere: here (Blender), or the FPC server for a laptop workbench."""
+    import mesh_proxy
+    if mesh_proxy.remote_enabled():return mesh_proxy.build_remote(job,path,clip_id),'server-cpu-proxy'
+    return build_meshes(job,path,clip_id),'server-cpu'
+
 def process(job,frame,media,parent):
     try:
         with lease(folder(job)/'process.lock') as acquired:
@@ -275,13 +281,13 @@ def _process(job,frame,media,parent):
                 # Laptop agent: joints done there; the CPU mesh step runs here.
                 stage('노트북 관절 완료 · 서버에서 MPFB 인체 메시 생성')
                 remote_seconds=row.get('totalSeconds');device=row.get('device');audit=row.get('executionAudit')
-                row=build_meshes(job,path,frame['clipId']);row['totalSeconds']=remote_seconds
-                row['device']=device;row['meshExecution']='server-cpu'
+                row,mesh_execution=server_mesh_step(job,path,frame['clipId']);row['totalSeconds']=remote_seconds
+                row['device']=device;row['meshExecution']=mesh_execution
                 row['frameUrl']=f'/pose-assets/{job}/frame.jpg';row['meshUrl']=f'/pose-assets/{job}/meshes.json'
                 if audit:row['executionAudit']=audit
             row['remoteSeconds']=row['totalSeconds'];row['totalSeconds']=time.perf_counter()-start
             row['transport']=remote;write(path/'result.json',row)
-            s.update(state='complete',stage=('노트북' if remote.get('executor')=='local-agent' else 'T4')+(' 영상 관절 준비 완료 · 코트 좌표 보정 대기' if row.get('poseSource')=='image-only-inferred' else ' 자세·인체 메시 준비 완료'),totalSeconds=row['totalSeconds'],result=row,completedAt=now());write(path/'status.json',s)
+            s.update(state='complete',stage=('노트북' if remote.get('executor') in ('local-agent','laptop') else 'T4')+(' 영상 관절 준비 완료 · 코트 좌표 보정 대기' if row.get('poseSource')=='image-only-inferred' else ' 자세·인체 메시 준비 완료'),totalSeconds=row['totalSeconds'],result=row,completedAt=now());write(path/'status.json',s)
             return
         if os.environ.get('KBL_GPU_WORKER')!='1' and os.environ.get('KBL_ALLOW_LOCAL_INFERENCE')!='1':
             raise RuntimeError('T4 연결이 필요합니다. 로컬 고부하 추론은 실행하지 않으며 저장된 결과는 유지됩니다.')

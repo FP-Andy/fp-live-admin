@@ -1,4 +1,5 @@
-"""GPU job transport: a staff-laptop agent first (``local_agent``), else the T4.
+"""GPU job transport: a laptop workbench runs it itself (``laptop_gpu``); otherwise a
+staff-laptop agent first (``local_agent``), else the T4.
 
 T4: private SSH; local code uploads registered media/requests only. The remote
 single-worker lock serializes tracking and pose jobs. A T4 failure never falls
@@ -228,6 +229,11 @@ def _execute(operation,payload,media,output,stage,job_id):
         atomic(output/'gpu-result.json',result)
         stage('저장된 T4 결과 재사용 · 재추론 없음')
         return {**result,'reusedTransportResult':True}
+    import laptop_gpu
+    if laptop_gpu.enabled(config()):
+        # FHL laptop workbench: this laptop is the GPU (no T4 fallback here;
+        # a failure is shown like a T4 failure and can be retried).
+        return laptop_gpu.run(operation,payload,media,sha,output,ticket,ticket_path,stage,metrics)
     import local_agent
     local=local_agent.attempt(operation,payload,media,sha,output,ticket,ticket_path,stage,metrics)
     if local is not None:return local
