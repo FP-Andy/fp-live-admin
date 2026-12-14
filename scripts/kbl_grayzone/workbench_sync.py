@@ -91,11 +91,69 @@ def rewrite_paths(value,old,new):
     return value
 
 
+def merge_row(old,new):
+    """받은 경기 행으로 바꾸되, 이쪽에만 있던 판독 연결(caseIds)은 남긴다(웹에서 따로 등록한 판독 등)."""
+    ids=[c for c in [*(old.get('caseIds') or []),*(new.get('caseIds') or [])] if isinstance(c,str) and CASE.fullmatch(c)]
+    return {**old,**new,'caseIds':list(dict.fromkeys(ids))}
+
+
+class DiskStore:
+    """서버 쪽: 노트북 저장본(runtime/kbl-workbench-sync)을 같은 디스크에서 직접 읽고 쓴다(laptop_front.Fpc 대신)."""
+    def __init__(self,root=ROOT):
+        self.sync=Path(root)/'runtime/kbl-workbench-sync'
+    def blob(self,sha):return self.sync/'blobs'/sha[:2]/sha
+    def call(self,path,params=None,body=None):
+        m=re.fullmatch(r'/api/courtside-agent/workbench/matches/([0-9a-f-]{36})/backup',path)
+        if not m or body is not None:return 404,{'detail':'자료를 찾을 수 없습니다.'}
+        manifest=_json(self.sync/'matches'/f'{m[1]}.manifest.json')
+        return (200,manifest) if isinstance(manifest,dict) else (404,{'detail':'서버에 저장된 작업이 없습니다.'})
+    def get_file(self,path,dest,digest):
+        source=self.blob(digest)
+        if not re.fullmatch(r'[a-f0-9]{64}',digest) or not source.is_file():return 404,{'detail':'서버 저장본 파일이 없습니다.'}
+        h=hashlib.sha256()
+        with open(source,'rb') as src,open(dest,'wb') as out:
+            for chunk in iter(lambda:src.read(1<<20),b''):h.update(chunk);out.write(chunk)
+        return (200,{}) if h.hexdigest()==digest else (502,{'detail':'서버 저장본 파일이 손상되었습니다.'})
+    def put(self,source,digest):
+        target=self.blob(digest)
+        if target.is_file():return False
+        target.parent.mkdir(parents=True,exist_ok=True)
+        fd,tmp=tempfile.mkstemp(prefix=digest+'.',suffix='.part',dir=self.sync/'incoming' if (self.sync/'incoming').is_dir() else target.parent);os.close(fd)
+        try:
+            h=hashlib.sha256()
+            with open(source,'rb') as src,open(tmp,'wb') as out:
+                for chunk in iter(lambda:src.read(1<<20),b''):h.update(chunk);out.write(chunk)
+            if h.hexdigest()!=digest:raise RuntimeError('저장 중에 파일이 바뀌었습니다. 잠시 후 다시 시도하세요.')
+            os.chmod(tmp,0o664);os.replace(tmp,target);return True
+        finally:
+            if os.path.exists(tmp):os.unlink(tmp)
+
+
+def server_sync(root=ROOT,**hooks):
+    return Sync(DiskStore(root),root,state_dir=Path(root)/'runtime/kbl-workbench-sync/server',**hooks)
+
+
+def server_restore(mid,root=ROOT,**hooks):
+    """웹(서버 작업대)이 이어받기: 마지막 저장본을 서버 판독 자료로 풀어 놓는다(FPC API 가 잠금을 잡은 뒤 부름)."""
+    sync=server_sync(root,**hooks);sync.restore(mid)
+    return {'seq':sync.local(mid).get('seq',0)}
+
+
+def server_snapshot(mid,root=ROOT):
+    """웹에서 한 작업을 저장본으로: 이 경기 파일 목록을 만들고 없는 내용은 저장소에 넣는다. manifest 확정은 FPC API."""
+    sync=server_sync(root);scope=Scope(sync.root,mid)
+    if not scope.rows:raise RuntimeError('서버에 이 경기의 판독 작업이 없습니다.')
+    files=sync._hashes(mid,scope.files());store=sync.fpc
+    for rel,(digest,_) in files.items():store.put(sync.root/rel,digest)
+    return {'files':files,'library':scope.rows,'base':sync.base}
+
+
 class Sync:
     """서버 API 는 fpc(laptop_front.Fpc) 로 부른다. 화면 상태(state)는 FHL 이 읽는다."""
-    def __init__(self,fpc,root=ROOT,merge_library=None,register=None):
-        self.fpc=fpc;self.root=Path(root).resolve();self.base=str(self.root.parent)
-        self.dir=self.root/STATE_REL;self.dir.mkdir(parents=True,exist_ok=True)
+    def __init__(self,fpc,root=ROOT,merge_library=None,register=None,state_dir=None):
+        # base = 작업대 폴더 자체. 받는 쪽은 이 앞부분(과 그 부모 — FHL 모델 캐시 등)을 자기 경로로 바꿔 쓴다.
+        self.fpc=fpc;self.root=Path(root).resolve();self.base=str(self.root)
+        self.dir=Path(state_dir) if state_dir else self.root/STATE_REL;self.dir.mkdir(parents=True,exist_ok=True)
         self.lock=threading.RLock();self.busy={};self.server={};self.errors={};self.beats={};self.failed={};self.seen={};self.current=None
         self.merge_library=merge_library or self._merge_library
         self.register=register or self._register
@@ -209,7 +267,10 @@ class Sync:
                 status,data=self.fpc.get_file(f'/api/courtside-agent/workbench/matches/{mid}/blobs/{digest}',tmp,digest)
                 if status!=200:raise RuntimeError(data.get('detail') or '파일을 받지 못했습니다.')
                 if rel.endswith('.json') and old and old!=self.base:
-                    value=_json(tmp);changed=rewrite_paths(value,old,self.base) if value is not None else None
+                    value=_json(tmp);changed=None
+                    if value is not None:
+                        changed=rewrite_paths(value,old,self.base)
+                        changed=rewrite_paths(changed,str(Path(old).parent),str(self.root.parent))
                     if value is not None and changed!=value:
                         with open(tmp,'w') as f:json.dump(changed,f,ensure_ascii=False,separators=(',',':'))
                 os.replace(tmp,target)
@@ -245,7 +306,7 @@ class Sync:
             data=match_library.read();by={r.get('id'):i for i,r in enumerate(data['matches'])}
             for row in rows:
                 if not isinstance(row,dict) or not isinstance(row.get('id'),str):continue
-                if row['id'] in by:data['matches'][by[row['id']]]=row
+                if row['id'] in by:data['matches'][by[row['id']]]=merge_row(data['matches'][by[row['id']]],row)
                 else:data['matches'].append(row)
             match_library.write(data)
     # ── 뒤에서: 내 잠금 경기는 단계가 바뀌면 저장, 1분마다 살아 있음 ──

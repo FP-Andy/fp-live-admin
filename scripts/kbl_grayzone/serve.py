@@ -153,6 +153,20 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(mesh_proxy.build_on_server(json.loads(self.rfile.read(size))))
             except (ValueError,TypeError,KeyError,OSError) as e:return self.json({'error':str(e)[:300]},code=400)
             except RuntimeError as e:return self.json({'error':str(e)[:300]},code=409)
+        match=re.fullmatch(r'/api/internal/workbench-sync/(restore|snapshot)',path)
+        if match:
+            # FPC API → this worker: 노트북 저장본을 서버 판독 자료로 풀기 / 웹 작업을 저장본으로(잠금·권한은 API 가 확인).
+            try:
+                if origin!=f'http://{self.headers.get("Host")}':return self.send_error(403)
+                if self.headers.get('Content-Type','').split(';')[0]!='application/json':return self.send_error(415)
+                size=int(self.headers.get('Content-Length',0))
+                if not 0<size<=1000:return self.send_error(413)
+                mid=str(json.loads(self.rfile.read(size)).get('matchId',''))
+                if not re.fullmatch(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',mid):return self.json({'error':'경기를 확인하세요.'},code=400)
+                import workbench_sync
+                return self.json(getattr(workbench_sync,'server_'+match[1])(mid))
+            except (ValueError,TypeError,KeyError,OSError) as e:return self.json({'error':str(e)[:300]},code=400)
+            except RuntimeError as e:return self.json({'error':str(e)[:300]},code=409)
         match=re.fullmatch(r'/api/intake/([a-f0-9]{24})/sequence/(review-\d+)',path)
         if match:
             try:

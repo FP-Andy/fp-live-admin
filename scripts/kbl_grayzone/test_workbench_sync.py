@@ -175,7 +175,7 @@ class WorkbenchSyncTest(unittest.TestCase):
         put(self.b_root,f'outputs/kbl-cases/{CASE}/review-flow.json',{'events':{'review-7':{'joints':{}}}})
         self.b.backup(MID,release=True)
         self.assertEqual((SERVER.backup['seq'],SERVER.lock),(4,None))
-        self.assertTrue(SERVER.manifest['base'].endswith('laptop B/fhl-app/courtside'))
+        self.assertTrue(SERVER.manifest['base'].endswith('laptop B/fhl-app/courtside/workbench'))
 
     def test_state_for_fhl(self):
         self.a.open(MID)
@@ -190,6 +190,46 @@ class WorkbenchSyncTest(unittest.TestCase):
         value={'x':[old+'/workbench/a.mp4',old+'-other/b',old,'/elsewhere'+old]}
         self.assertEqual(workbench_sync.rewrite_paths(value,old,'C:/fhl/courtside'),
                          {'x':['C:/fhl/courtside/workbench/a.mp4',old+'-other/b','C:/fhl/courtside','/elsewhere'+old]})
+
+
+class ServerSideTest(WorkbenchSyncTest):
+    """웹(서버 작업대) 쪽: 같은 디스크의 저장본을 서버 판독 자료로 풀고(server_restore), 웹 작업을 저장본으로(server_snapshot)."""
+    def test_server_restore_and_snapshot(self):
+        s_root=Path(self.tmp.name).resolve()/'server/runtime/courtside-v2'
+        put(s_root,'outputs/kbl-library/matches.json',{'matches':[{'id':'fpc-'+MID,'fpcMatchId':MID,'caseIds':['game67-web'],'caseId':'game67-web'}]})
+        put(s_root,'outputs/kbl-cases/game67-web/case.json',{'id':'game67-web'})
+        # 노트북 A 저장본이 서버 저장소에 있다(API 가 받은 것과 같은 모양)
+        scope=workbench_sync.Scope(self.a_root,MID);store=workbench_sync.DiskStore(s_root);files={}
+        for rel in scope.files():
+            data=(self.a_root/rel).read_bytes();digest=hashlib.sha256(data).hexdigest();files[rel]=[digest,len(data)]
+            store.put(self.a_root/rel,digest)
+        put(s_root,f'runtime/kbl-workbench-sync/matches/{MID}.manifest.json',{'seq':4,'base':str(self.a_root),'files':files,'library':scope.rows})
+        registered=[];merged=[]
+        def merge(rows):
+            merged.extend(rows)
+            data=json.loads((s_root/'outputs/kbl-library/matches.json').read_text())
+            data['matches']=[workbench_sync.merge_row(data['matches'][0],rows[0])];put(s_root,'outputs/kbl-library/matches.json',data)
+        self.assertEqual(workbench_sync.server_restore(MID,s_root,merge_library=merge,register=registered.extend),{'seq':4})
+        video=f'outputs/kbl-cases/{CASE}/broadcast/review-7.mp4'
+        self.assertEqual((s_root/video).read_bytes(),(self.a_root/video).read_bytes())
+        recovery=json.loads((s_root/f'outputs/kbl-pose-frames/{POSE}/recovery.json').read_text())
+        self.assertEqual(recovery['media'],str(s_root/video))
+        row=json.loads((s_root/'outputs/kbl-library/matches.json').read_text())['matches'][0]
+        self.assertEqual(row['caseIds'],['game67-web',CASE])  # 웹에서 따로 등록한 판독 연결은 남는다
+        self.assertTrue((s_root/'outputs/kbl-cases/game67-web/case.json').exists())
+        self.assertIn(CASE,registered)
+        # 웹에서 고친 뒤 저장본 만들기: 바뀐 내용이 저장소에 들어가고, 웹 판독도 포함
+        put(s_root,f'outputs/kbl-cases/{CASE}/review-flow.json',{'events':{'web':{}}})
+        snap=workbench_sync.server_snapshot(MID,s_root)
+        self.assertEqual(snap['base'],str(s_root))
+        digest=snap['files'][f'outputs/kbl-cases/{CASE}/review-flow.json'][0]
+        self.assertTrue(store.blob(digest).is_file())
+        self.assertIn('outputs/kbl-cases/game67-web/case.json',snap['files'])
+        self.assertFalse(any(k.startswith('runtime/') for k in snap['files']))
+
+    def test_merge_row_keeps_local_cases(self):
+        self.assertEqual(workbench_sync.merge_row({'id':'x','caseIds':['a'],'note':1},{'id':'x','caseIds':['b'],'caseId':'b'}),
+                         {'id':'x','caseIds':['a','b'],'note':1,'caseId':'b'})
 
 
 if __name__=='__main__':unittest.main()
