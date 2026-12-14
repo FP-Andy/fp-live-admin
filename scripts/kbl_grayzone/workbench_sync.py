@@ -228,7 +228,9 @@ class Sync:
         self.merge_library(manifest.get('library') or [])
         self.register(Scope(self.root,mid).cases)
         self._hashes(mid,list(files))
-        self._save_local(mid,seq=manifest.get('seq',0),marker=Scope(self.root,mid).marker(),savedAt=manifest.get('at'))
+        # restores: FHL 이 받아 오기가 끝난 것을 알고 화면을 다시 여는 표시(빨리 끝나도 놓치지 않게).
+        self._save_local(mid,seq=manifest.get('seq',0),marker=Scope(self.root,mid).marker(),savedAt=manifest.get('at'),
+                         restores=self.local(mid).get('restores',0)+1)
     def _register(self,cases):
         """작업대는 판독 목록을 시작할 때 읽어 둔다 — 받아 온 판독을 바로 쓸 수 있게 알려 준다."""
         import case_store

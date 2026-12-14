@@ -143,6 +143,7 @@ class WorkbenchSyncTest(unittest.TestCase):
             threading.Event().wait(0.02)
         self.assertIsNone(self.b.errors.get(MID))
         self.assertEqual(self.b.local(MID)['seq'],2)
+        self.assertEqual(self.b.local(MID)['restores'],1)
         video=f'outputs/kbl-cases/{CASE}/broadcast/review-7.mp4'
         self.assertEqual((self.b_root/video).read_bytes(),(self.a_root/video).read_bytes())
         self.assertFalse((self.b_root/f'outputs/kbl-cases/{CASE}/stale.json').exists())
