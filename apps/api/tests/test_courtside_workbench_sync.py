@@ -18,7 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
 ROOT = tempfile.TemporaryDirectory(prefix="fpc-courtside-sync-tests-")
@@ -33,6 +33,7 @@ NETWORK = patch.object(socket.socket, "connect", side_effect=AssertionError("No 
 NETWORK.start()
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from app import main, auth, courtside_workbench_sync as ws
 from app.auth_security import fingerprint, hash_secret
@@ -71,6 +72,8 @@ class WorkbenchSyncTests(unittest.TestCase):
             db.commit()
         cookie = TestClient(main.app)
         cookie.cookies.set(auth.COOKIE_NAME, session)
+        self.web = TestClient(main.app, headers={"Origin": "http://testserver"})
+        self.web.cookies.set(auth.COOKIE_NAME, session)
 
         def token(label, user=None):
             if user:
@@ -188,6 +191,81 @@ class WorkbenchSyncTests(unittest.TestCase):
         self.assertIsNone(self.a.get(f"{self.url}/sync").json()["backup"])
         ws._sweep(STORE, sync)
         self.assertFalse(ws._blob(sync, sha(keep)).is_file())
+
+
+class WebResumeTests(WorkbenchSyncTests):
+    """웹(서버 작업대)에서 이어받기 — 코트사이드 작업자 호출(_worker)은 대역."""
+
+    def web_url(self, rest=""):
+        return f"/api/courtside/matches/{self.mid}/workbench-sync{rest}"
+
+    def laptop_backup(self, client, data=b"laptop-work"):
+        self.upload(client, data)
+        seq = (client.get(f"{self.url}/sync").json()["backup"] or {}).get("seq", 0)
+        return client.post(f"{self.url}/backup", json=self.manifest(seq, {"outputs/kbl-cases/game67-abc/a.json": [sha(data), len(data)]}))
+
+    def test_untouched_match_keeps_old_web_flow(self):
+        self.assertFalse(self.web.get(self.web_url()).json()["active"])
+        ws.web_write_guard(self.mid, SimpleUser())  # 상태 파일이 없으면 아무것도 안 한다
+        self.assertFalse((STORE / ws.SYNC_REL / "matches" / f"{self.mid}.json").exists())
+
+    def test_laptop_to_web_to_laptop(self):
+        self.lock(self.a, "acquire")
+        self.assertEqual(self.laptop_backup(self.a).json()["backup"]["seq"], 1)
+        view = self.web.get(self.web_url()).json()
+        self.assertEqual((view["lock"]["label"], view["mine"], view["behind"], view["canEdit"]), ("맥북-A", False, True, True))
+        with self.assertRaises(HTTPException) as busy:
+            ws.web_write_guard(self.mid, SimpleUser())
+        self.assertIn("맥북-A", busy.exception.detail)
+        self.assertEqual(TestClient(main.app).post(self.web_url("/takeover")).status_code, 401)
+        worker = AsyncMock(return_value={"seq": 1})
+        with patch.object(ws, "_worker", worker):
+            self.assertEqual(self.web.post(self.web_url("/takeover"), headers={"Origin": "http://evil"}).status_code, 403)
+            taken = self.web.post(self.web_url("/takeover")).json()
+        worker.assert_awaited_once_with("restore", str(self.mid))
+        self.assertEqual((taken["mine"], taken["lock"]["label"], taken["server"]["seq"], taken["behind"]), (True, "웹", 1, False))
+        self.assertEqual(self.lock(self.a, "heartbeat").status_code, 409)
+        ws.web_write_guard(self.mid, SimpleUser())  # 이제 웹이 고칠 수 있다
+        with SessionLocal() as db:
+            self.assertEqual(db.query(AuditLog).filter(AuditLog.action == "COURTSIDE_WORKBENCH_TAKEOVER").count(), 1)
+        # 노트북 B 가 웹에서 넘겨받으면 웹 작업이 먼저 저장본이 된다
+        web_file = b"web-edit"
+        sync = STORE / ws.SYNC_REL
+        ws._blob(sync, sha(web_file)).parent.mkdir(parents=True, exist_ok=True)
+        ws._blob(sync, sha(web_file)).write_bytes(web_file)
+        snap = {"base": "/srv/courtside-v2", "files": {"outputs/kbl-cases/game67-abc/a.json": [sha(web_file), len(web_file)]},
+                "library": [{"id": f"fpc-{self.mid}", "fpcMatchId": str(self.mid), "caseIds": ["game67-abc"]}]}
+        with patch.object(ws, "_worker", AsyncMock(return_value=snap)) as worker:
+            got = self.lock(self.b, "takeover").json()
+        worker.assert_awaited_once_with("snapshot", str(self.mid))
+        self.assertEqual((got["mine"], got["backup"]["seq"], got["backup"]["label"], got["server"]["seq"]), (True, 2, "웹", 2))
+        manifest = self.b.get(f"{self.url}/backup").json()
+        self.assertEqual((manifest["base"], manifest["label"]), ("/srv/courtside-v2", "웹"))
+        with self.assertRaises(HTTPException):
+            ws.web_write_guard(self.mid, SimpleUser())
+        self.assertEqual(self.web.post(self.web_url("/handover")).status_code, 409)
+
+    def test_web_handover_and_first_write_takes_lock(self):
+        self.lock(self.a, "acquire")
+        self.laptop_backup(self.a)
+        self.lock(self.a, "release")
+        with self.assertRaises(HTTPException) as behind:  # 비어 있어도 노트북 저장본이 더 새로우면 먼저 이어받기
+            ws.web_write_guard(self.mid, SimpleUser())
+        self.assertIn("이어받기", behind.exception.detail)
+        with patch.object(ws, "_worker", AsyncMock(return_value={"seq": 1})):
+            self.web.post(self.web_url("/takeover"))
+        snap = {"base": "/srv", "files": {}, "library": [{"id": f"fpc-{self.mid}", "fpcMatchId": str(self.mid)}]}
+        with patch.object(ws, "_worker", AsyncMock(return_value=snap)):
+            done = self.web.post(self.web_url("/handover")).json()
+        self.assertEqual((done["lock"], done["backup"]["seq"], done["server"]["seq"]), (None, 2, 2))
+        ws.web_write_guard(self.mid, SimpleUser())  # 비어 있고 최신 → 웹이 맡는다
+        self.assertEqual(self.web.get(self.web_url()).json()["lock"]["label"], "웹")
+        self.assertEqual(self.lock(self.a, "acquire").status_code, 409)
+
+
+class SimpleUser:
+    id = "admin"
+    name = "관리자"
 
 
 if __name__ == "__main__":

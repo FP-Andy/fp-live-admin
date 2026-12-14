@@ -224,6 +224,8 @@ def recording_parts(match_id:UUID,db:Session=Depends(get_db),user:User=Depends(r
 @router.post('/api/courtside/matches/{match_id}/intakes')
 async def create_intake(match_id:UUID,request:Request,db:Session=Depends(get_db),user:User=Depends(require_session_user)):
     match=authorized_match(match_id,db,user,True);require_origin(request);root,base=config();home,away=match_teams(match)
+    from .courtside_workbench_sync import web_write_guard
+    web_write_guard(match_id,user)
     if request.headers.get('content-type','').split(';')[0]!='application/json':raise HTTPException(415,'JSON 요청을 확인하세요.')
     raw=bytearray()
     async for chunk in request.stream():
@@ -293,6 +295,10 @@ async def proxy(request,root,base,scope,path,prefix,user,db):
         if key in request.headers:headers[key]=request.headers[key]
     if write:headers['Origin']=base
     activity=write and scope.get('case') and path==f"api/cases/{scope['case']}/work-sessions"
+    if write and not activity:
+        # 노트북 작업대와 같은 경기 잠금(노트북이 잡고 있거나 노트북 저장본이 더 새로우면 막는다).
+        from .courtside_workbench_sync import web_write_guard
+        web_write_guard(scope['match'],user)
     # Only tiny telemetry requests are buffered; media transfers remain streams.
     if activity:
         try:size=int(request.headers.get('content-length',''))

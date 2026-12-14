@@ -105,14 +105,20 @@ def _who(principal: AgentPrincipal) -> dict:
     return {"tokenId": principal.token.id, "person": principal.user.name, "label": principal.token.label}
 
 
-def _view(state: dict, principal: AgentPrincipal, mid: str) -> dict:
+def _view(state: dict, me, mid: str) -> dict:
+    """me: 노트북 토큰(AgentPrincipal) 또는 잠금 주인 ID 문자열(웹 = "web:<사용자>")."""
+    me = me.token.id if isinstance(me, AgentPrincipal) else me
     lock = state.get("lock")
     backup = state.get("backup")
+    server = state.get("server")
     return {
         "matchId": mid,
         "lock": {k: lock.get(k) for k in ("person", "label", "since", "seenAt")} if lock else None,
-        "mine": bool(lock and lock.get("tokenId") == principal.token.id),
+        "mine": bool(lock and lock.get("tokenId") == me),
         "backup": {k: backup.get(k) for k in ("seq", "at", "person", "label", "files", "bytes")} if backup else None,
+        # 웹(서버 작업대) 판독 자료가 반영한 저장본 번호. backup.seq 보다 작으면 웹은 옛 상태다.
+        "server": {k: server.get(k) for k in ("seq", "at")} if server else None,
+        "behind": (backup or {}).get("seq", 0) > (server or {}).get("seq", 0),
         "history": state.get("history", [])[-5:],
     }
 
@@ -151,6 +157,9 @@ async def lock_action(mid: UUID, request: Request, principal: AgentPrincipal = D
     root = data_root()
     sync = _sync_root(root)
     key = str(mid)
+    web = (_state(sync, key).get("lock") or {}).get("tokenId", "")
+    if action == "takeover" and str(web).startswith("web:"):
+        await _save_web_work(root, sync, key, web)  # 웹에서 한 작업을 먼저 저장본으로 → 노트북이 받아 간다
     with _locked(sync, key):
         state = _state(sync, key)
         lock = state.get("lock")
@@ -299,29 +308,37 @@ async def save_backup(mid: UUID, request: Request, principal: AgentPrincipal = D
     if not isinstance(body, dict) or not isinstance(body.get("baseSeq"), int) or not isinstance(body.get("base"), str) or len(body["base"]) > 400:
         raise HTTPException(400, "파일 목록을 확인하세요.")
     key = str(mid)
-    files, total = _check_files(body.get("files"))
-    library = _check_library(body.get("library"), key)
     root = data_root()
     sync = _sync_root(root)
-    missing = [v[0] for v in files.values() if not _blob(sync, v[0]).is_file()]
-    if missing:
-        raise HTTPException(409, {"message": "아직 올라오지 않은 파일이 있습니다.", "missing": missing[:50]})
     with _locked(sync, key):
         state = _holder(sync, key, principal)
         seq = (state.get("backup") or {}).get("seq", 0)
         if body["baseSeq"] != seq:
             raise HTTPException(409, {"message": "서버에 더 새로운 저장이 있습니다. 먼저 받아온 뒤 다시 저장하세요.",
                                       "sync": _view(state, principal, key)})
-        now = _now()
-        manifest = {"matchId": key, "seq": seq + 1, "at": now, "base": body["base"], "files": files, "library": library,
-                    "person": principal.user.name, "label": principal.token.label}
-        _write_json(root, sync / "matches" / f"{key}.manifest.json", manifest)
-        state["backup"] = {"seq": seq + 1, "at": now, "files": len(files), "bytes": total, **_who(principal)}
-        state["lock"]["seenAt"] = now
-        _save(root, sync, key, state)
+        _commit(root, sync, key, state, body, _who(principal))
         view = _view(state, principal, key)
     _sweep(root, sync)
     return view
+
+
+def _commit(root: Path, sync: Path, key: str, state: dict, body: dict, who: dict) -> int:
+    """manifest 를 새 판으로 저장(잠금 파일을 잡은 채 부른다). 모든 파일 내용이 저장소에 있어야 한다."""
+    files, total = _check_files(body.get("files"))
+    library = _check_library(body.get("library"), key)
+    missing = [v[0] for v in files.values() if not _blob(sync, v[0]).is_file()]
+    if missing:
+        raise HTTPException(409, {"message": "아직 올라오지 않은 파일이 있습니다.", "missing": missing[:50]})
+    seq = (state.get("backup") or {}).get("seq", 0) + 1
+    now = _now()
+    manifest = {"matchId": key, "seq": seq, "at": now, "base": body["base"], "files": files, "library": library,
+                "person": who["person"], "label": who["label"]}
+    _write_json(root, sync / "matches" / f"{key}.manifest.json", manifest)
+    state["backup"] = {"seq": seq, "at": now, "files": len(files), "bytes": total, **who}
+    if state.get("lock"):
+        state["lock"]["seenAt"] = now
+    _save(root, sync, key, state)
+    return seq
 
 
 def _sweep(root: Path, sync: Path) -> None:
@@ -351,3 +368,167 @@ def _sweep(root: Path, sync: Path) -> None:
                 part.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+# ── 웹(서버 작업대)에서 이어받기 ─────────────────────────────────────────────
+# 노트북 저장본은 코트사이드 공유 저장소에 있고 서버 작업대도 같은 저장소를 쓴다. 웹은 로그인 세션으로
+# 같은 잠금을 쓴다(주인 ID "web:<사용자>", 이름표 "웹"). 풀기·저장본 만들기는 코트사이드 작업자가 한다
+# (내부 주소 /api/internal/workbench-sync/*, 작업대가 판독 목록을 메모리에 들고 있기 때문).
+from .auth import require_session_user  # noqa: E402
+from .models import User  # noqa: E402
+
+WEB_LABEL = "웹"
+
+
+def _web_id(user: User) -> str:
+    return f"web:{user.id}"
+
+
+def _web_who(user: User) -> dict:
+    return {"tokenId": _web_id(user), "person": user.name, "label": WEB_LABEL}
+
+
+async def _worker(action: str, key: str) -> dict:
+    import httpx
+    from urllib.parse import urlsplit
+    from .courtside_bridge import check_store, client_options, config
+
+    store_root, base = config()
+    async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=5), follow_redirects=False, trust_env=False,
+                                 **client_options(store_root)) as client:
+        try:
+            await check_store(client, store_root, base)
+            reply = await client.post(base + f"/api/internal/workbench-sync/{action}", json={"matchId": key},
+                                      headers={"Host": urlsplit(base).netloc, "Origin": base})
+            data = reply.json()
+        except (httpx.HTTPError, OSError, ValueError):
+            raise HTTPException(503, "코트사이드 작업 서버에 연결할 수 없습니다.") from None
+    if reply.status_code != 200 or not isinstance(data, dict):
+        detail = data.get("error") if isinstance(data, dict) else None
+        raise HTTPException(reply.status_code if reply.status_code >= 400 else 502, detail or "서버 판독 자료를 처리하지 못했습니다.")
+    return data
+
+
+async def _save_web_work(root: Path, sync: Path, key: str, holder: str) -> None:
+    """웹이 잡고 있던 경기: 서버 판독 자료를 저장본으로(잠금 주인이 그대로일 때만 확정)."""
+    try:
+        snap = await _worker("snapshot", key)
+    except HTTPException as exc:
+        if exc.status_code == 409:  # 서버에 이 경기 판독이 없다 = 저장할 웹 작업 없음
+            return
+        raise HTTPException(503, "웹에서 한 작업을 저장하지 못해 넘기지 않았습니다. 잠시 후 다시 시도하세요.") from None
+    with _locked(sync, key):
+        state = _state(sync, key)
+        lock = state.get("lock") or {}
+        if lock.get("tokenId") != holder:
+            return
+        if (state.get("backup") or {}).get("seq", 0) > (state.get("server") or {}).get("seq", 0):
+            return  # 웹이 옛 상태 그대로면(받아 오기 전) 새 저장본으로 덮지 않는다
+        seq = _commit(root, sync, key, state, snap, {k: lock.get(k) for k in ("tokenId", "person", "label")})
+        state["server"] = {"seq": seq, "at": _now()}
+        _save(root, sync, key, state)
+
+
+def _web_match(db: Session, mid: UUID, user: User, write: bool) -> Match:
+    from .courtside_bridge import authorized_match
+
+    return authorized_match(mid, db, user, write)
+
+
+@router.get("/api/courtside/matches/{mid}/workbench-sync")
+def web_sync_state(mid: UUID, response: Response, db: Session = Depends(get_db), user: User = Depends(require_session_user)):
+    from .courtside_access import can_edit_courtside
+
+    match = _web_match(db, mid, user, False)
+    sync = _sync_root(data_root())
+    state = _state(sync, str(mid))
+    response.headers["Cache-Control"] = "private, no-store"
+    return {**_view(state, _web_id(user), str(mid)), "active": bool(state.get("lock") or state.get("backup")),
+            "canEdit": can_edit_courtside(match, user, db)}
+
+
+@router.post("/api/courtside/matches/{mid}/workbench-sync/takeover")
+async def web_takeover(mid: UUID, request: Request, db: Session = Depends(get_db), user: User = Depends(require_session_user)):
+    """웹에서 이어받기: 잠금을 웹으로 가져오고(남의 것이면 감사 기록), 저장본이 더 새로우면 서버 판독 자료로 푼다."""
+    from .courtside_bridge import require_origin
+
+    _web_match(db, mid, user, True)
+    require_origin(request)
+    root = data_root()
+    sync = _sync_root(root)
+    key, me, now = str(mid), _web_id(user), _now()
+    with _locked(sync, key):
+        state = _state(sync, key)
+        lock = state.get("lock")
+        mine = bool(lock and lock.get("tokenId") == me)
+        if lock and not mine:
+            state.setdefault("history", []).append({"event": "takeover", "at": now, "from": lock.get("person"),
+                                                    "fromLabel": lock.get("label"), "by": user.name})
+            _audit(db, user, "COURTSIDE_WORKBENCH_TAKEOVER", key,
+                   {"via": "web", "from_person": lock.get("person"), "from_label": lock.get("label"), "from_since": lock.get("since"),
+                    "backup_seq": (state.get("backup") or {}).get("seq")})
+            db.commit()
+        elif not lock:
+            state.setdefault("history", []).append({"event": "start", "at": now, "by": user.name})
+        state["lock"] = {**_web_who(user), "since": lock.get("since") if mine else now, "seenAt": now}
+        _save(root, sync, key, state)
+        behind = _view(state, me, key)["behind"]
+    if behind:
+        result = await _worker("restore", key)
+        with _locked(sync, key):
+            state = _state(sync, key)
+            if (state.get("lock") or {}).get("tokenId") == me:
+                state["server"] = {"seq": int(result.get("seq", 0)), "at": _now()}
+                _save(root, sync, key, state)
+    return _view(_state(sync, key), me, key)
+
+
+@router.post("/api/courtside/matches/{mid}/workbench-sync/handover")
+async def web_handover(mid: UUID, request: Request, db: Session = Depends(get_db), user: User = Depends(require_session_user)):
+    """웹에서 넘기기: 웹 작업을 저장본으로 만든 뒤 잠금을 푼다 → 노트북이 열면 받아 간다."""
+    from .courtside_bridge import require_origin
+
+    _web_match(db, mid, user, True)
+    require_origin(request)
+    root = data_root()
+    sync = _sync_root(root)
+    key, me = str(mid), _web_id(user)
+    if (_state(sync, key).get("lock") or {}).get("tokenId") != me:
+        raise HTTPException(409, "웹에서 맡은 경기가 아닙니다.")
+    await _save_web_work(root, sync, key, me)
+    with _locked(sync, key):
+        state = _state(sync, key)
+        if (state.get("lock") or {}).get("tokenId") == me:
+            state["lock"] = None
+            state.setdefault("history", []).append({"event": "handover", "at": _now(), "by": user.name})
+            _save(root, sync, key, state)
+    _sweep(root, sync)
+    return _view(_state(sync, key), me, key)
+
+
+def web_write_guard(match_id, user: User) -> None:
+    """웹 작업대 쓰기 직전(courtside_bridge). 노트북 작업대를 쓴 적 없는 경기는 그대로 둔다.
+    노트북이 잡고 있으면 막고, 노트북 저장본이 더 새로우면 먼저 이어받게 하고, 비어 있으면 웹이 맡는다."""
+    try:
+        root = data_root()
+    except HTTPException:
+        return
+    key = str(match_id)
+    if not (root / SYNC_REL / "matches" / f"{key}.json").is_file():
+        return
+    sync = _sync_root(root)
+    me, now = _web_id(user), _now()
+    with _locked(sync, key):
+        state = _state(sync, key)
+        lock = state.get("lock")
+        if lock and lock.get("tokenId") != me:
+            raise HTTPException(409, f"{lock.get('person')}({lock.get('label')}) 님이 이 경기를 작업 중입니다. "
+                                     "경기 화면 위쪽의 [이어받기]로 넘겨받을 수 있습니다.")
+        if _view(state, me, key)["behind"]:
+            raise HTTPException(409, "노트북에서 한 작업이 서버 저장본에 더 새로 있습니다. 경기 화면 위쪽의 [이어받기]를 누른 뒤 고치세요.")
+        if lock:
+            lock["seenAt"] = now
+        else:
+            state["lock"] = {**_web_who(user), "since": now, "seenAt": now}
+            state.setdefault("history", []).append({"event": "start", "at": now, "by": user.name})
+        _save(root, sync, key, state)
