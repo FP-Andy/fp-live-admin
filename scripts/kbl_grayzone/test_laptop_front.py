@@ -5,6 +5,8 @@ from pathlib import Path
 from unittest import mock
 
 import laptop_front
+import workbench_sync
+from test_workbench_sync import SERVER as SYNC
 
 MID='11111111-2222-4333-8444-555555555555'
 CASE='g067-test';INTAKE='a'*24
@@ -21,16 +23,19 @@ class FakeFpc(BaseHTTPRequestHandler):
     def log_message(self,*a):pass
     def do_GET(self):self.answer()
     def do_POST(self):self.answer()
+    def do_PUT(self):self.answer()
     def answer(self):
         body=self.rfile.read(int(self.headers.get('Content-Length') or 0))
         FakeFpc.calls.append((self.command,self.path,self.headers.get('Authorization'),body))
+        synced=SYNC.answer(self.command,self.path,(self.headers.get('Authorization') or '').removeprefix('Bearer '),body)
         if FakeFpc.unauthorized:code,data=401,{'detail':'x'}
+        elif synced:code,data=synced
         elif self.path.startswith('/api/courtside-agent/fpc/matches/page'):code,data=200,{'items':[{'id':MID}],'total':1}
         elif self.path==f'/api/courtside-agent/fpc/matches/{MID}':
             code,data=200,{'id':MID,'name':'시험홈 vs 시험원정','courtside':{'canEdit':FakeFpc.can_edit,'role':'STAFF','home':'시험홈','away':'시험원정','date':'2026-11-20'}}
         elif self.path==f'/api/courtside-agent/fpc/matches/{MID}/presence':code,data=200,{'people':[]}
         else:code,data=404,{'detail':'없음'}
-        raw=json.dumps(data).encode();self.send_response(code);self.send_header('Content-Type','application/json')
+        raw=data if isinstance(data,bytes) else json.dumps(data).encode();self.send_response(code);self.send_header('Content-Type','application/json')
         self.send_header('Content-Length',str(len(raw)));self.end_headers();self.wfile.write(raw)
 
 
@@ -50,7 +55,7 @@ class FakeInner(BaseHTTPRequestHandler):
 
 class LaptopFrontTest(unittest.TestCase):
     def setUp(self):
-        FakeFpc.calls.clear();FakeInner.calls.clear();FakeFpc.can_edit=True;FakeFpc.unauthorized=False
+        FakeFpc.calls.clear();FakeInner.calls.clear();FakeFpc.can_edit=True;FakeFpc.unauthorized=False;SYNC.reset()
         self.tmp=tempfile.TemporaryDirectory();root=Path(self.tmp.name)
         self.addCleanup(self.tmp.cleanup)
         def put(rel,data):
@@ -62,6 +67,7 @@ class LaptopFrontTest(unittest.TestCase):
         fpc=serve(FakeFpc);inner=serve(FakeInner);self.addCleanup(fpc.shutdown);self.addCleanup(inner.shutdown)
         laptop_front.Front.fpc=laptop_front.Fpc(f'http://127.0.0.1:{fpc.server_address[1]}','fpccsg_test')
         laptop_front.Front.inner=inner.server_address
+        laptop_front.Front.sync=workbench_sync.Sync(laptop_front.Front.fpc,root,merge_library=lambda rows:None)
         front=serve(laptop_front.Front);self.addCleanup(front.shutdown);self.port=front.server_address[1]
 
     def request(self,method,path,body=None,origin=True,ctype='application/json'):
@@ -142,6 +148,39 @@ class LaptopFrontTest(unittest.TestCase):
         while chunk:=sock.recv(65536):data+=chunk
         sock.close()
         self.assertIn(b'Connection: close',data);self.assertNotIn(b'501',data)
+
+    def test_first_write_takes_the_match_and_others_only_view(self):
+        base=f'/api/courtside/matches/{MID}/cases/{CASE}/bridge'
+        self.assertIsNone(SYNC.lock)
+        self.request('GET',f'/api/courtside/matches/{MID}/access');self.assertIsNone(SYNC.lock)  # 열기만 하면 안 맡는다
+        self.assertEqual(self.request('POST',base+f'/api/cases/{CASE}/work-sessions',b'{}')[0],200)
+        self.assertIsNone(SYNC.lock)  # 활동 신호도 안 맡는다
+        self.assertEqual(self.request('POST',base+f'/api/cases/{CASE}/events',b'{}')[0],200)
+        self.assertEqual(SYNC.lock,'fpccsg_test')
+        state=self.request('GET','/api/laptop/state')[1]
+        self.assertEqual((state['matchId'],state['mine']),(MID,True))
+        # 다른 노트북이 넘겨받으면: 보기만, 쓰기 거절, 활동 신호는 서버로 안 보낸다
+        SYNC.lock='other';laptop_front.Front.sync.server.clear()
+        self.assertFalse(self.request('GET',f'/api/courtside/matches/{MID}/access')[1]['canEdit'])
+        status,data=self.request('POST',base+f'/api/cases/{CASE}/events',b'{}')
+        self.assertEqual(status,403);self.assertIn('위쪽 안내',data['detail'])
+        before=len(FakeInner.calls)
+        self.assertEqual(self.request('POST',base+f'/api/cases/{CASE}/work-sessions',b'{}')[1],{'ok':True,'recorded':False})
+        self.assertEqual(len(FakeInner.calls),before)
+        self.assertEqual(self.request('POST','/api/laptop/takeover',b'{}',origin=False)[0],403)
+        status,state=self.request('POST','/api/laptop/takeover',b'{}')
+        self.assertEqual((status,state['mine'],SYNC.lock),(200,True,'fpccsg_test'))
+
+    def test_server_newer_backup_is_fetched_before_opening(self):
+        SYNC.backup={'seq':3,'at':'t'};SYNC.lock='other';SYNC.manifest=None  # 받을 수 없는 판 → 오류로 남고 화면은 열린다
+        status,data=self.request('GET',f'/api/courtside/matches/{MID}/cases')
+        self.assertEqual(status,503);self.assertIn('받아오는 중',data['detail'])
+        for _ in range(200):
+            if MID not in laptop_front.Front.sync.busy:break
+            threading.Event().wait(0.02)
+        self.assertEqual(laptop_front.Front.sync.state()['error'],'서버에 저장된 작업이 없습니다.')
+        status,data=self.request('GET',f'/api/courtside/matches/{MID}/cases')  # 30초 안에는 다시 받지 않고 이유를 보인다
+        self.assertEqual(status,503);self.assertIn('받지 못했습니다: 서버에 저장된 작업이 없습니다',data['detail'])
 
     def test_recording_relay_is_not_offered_yet(self):
         status,data=self.request('GET',f'/api/courtside/matches/{MID}/recording-parts')

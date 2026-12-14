@@ -9,13 +9,16 @@
     courtside_bridge 와 같다 → 화면 코드는 한 줄도 다르지 않다.
 쓰기(접수·작업 저장)는 서버가 준 canEdit 로만 허용한다. 서버 토큰은 이 프로세스 밖으로 나가지 않는다.
 녹화 원본 받기(광각)는 다음 단계 — 지금은 '준비 중'으로 답한다.
+단계별 서버 백업·이어받기·경기 잠금은 workbench_sync — 경기를 열 때 서버 판이 더 새로우면 먼저 받아 오고,
+쓰기는 서버 잠금을 가진 노트북만(비어 있으면 처음 쓸 때 맡는다). FHL 은 /api/laptop/* 로 상태와 버튼을 쓴다.
 """
-import argparse,http.client,json,os,re,threading,time,urllib.error,urllib.request
+import argparse,hashlib,http.client,json,os,re,threading,time,urllib.error,urllib.request
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path,PurePosixPath
 from urllib.parse import parse_qsl,unquote,urlencode,urlsplit
 
 import serve
+import workbench_sync
 ROOT=serve.ROOT
 UUID=re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
 ID=re.compile(r'^[a-z0-9-]+$');JOB=re.compile(r'^[a-f0-9]{24}$')
@@ -25,6 +28,7 @@ DATA_DIRS=tuple(p.rstrip('/') for p in URL_PREFIXES if p.endswith('/') and p!='a
 PAGE_KEYS=('archived','q','limit','offset','compact')
 MATCH_TTL=30
 RECORDING_LATER='녹화 원본 받기는 아직 노트북에서 준비 중입니다. 중계 영상을 직접 올려 주세요.'
+RESTORING='서버에 저장된 작업을 받아오는 중입니다. 끝나면 화면이 다시 열립니다.'
 
 
 class Fpc:
@@ -42,12 +46,40 @@ class Fpc:
         try:
             with urllib.request.urlopen(request,timeout=20) as response:return response.status,json.loads(response.read())
         except urllib.error.HTTPError as e:
-            try:detail=json.loads(e.read()).get('detail')
-            except (ValueError,AttributeError):detail=None
-            if e.code==401:return 503,{'detail':'FPC 연결이 끊겼습니다. FHL 코트사이드 설정에서 다시 로그인하세요.'}
-            return e.code,{'detail':detail if isinstance(detail,str) else '서버 요청을 처리하지 못했습니다.'}
+            return self._error(e)
         except (urllib.error.URLError,OSError,ValueError):
             return 503,{'detail':'서버에 연결할 수 없습니다. 인터넷 연결을 확인하세요.'}
+    @staticmethod
+    def _error(e):
+        try:detail=json.loads(e.read()).get('detail')
+        except (ValueError,AttributeError):detail=None
+        if e.code==401:return 503,{'detail':'FPC 연결이 끊겼습니다. FHL 코트사이드 설정에서 다시 로그인하세요.'}
+        if isinstance(detail,dict):  # 잠금·백업 거절은 {message, sync}
+            out={'detail':detail.get('message') if isinstance(detail.get('message'),str) else '서버 요청을 처리하지 못했습니다.'}
+            if isinstance(detail.get('sync'),dict):out['sync']=detail['sync']
+            return e.code,out
+        return e.code,{'detail':detail if isinstance(detail,str) else '서버 요청을 처리하지 못했습니다.'}
+    def put_file(self,path,file):
+        """서버 백업에 파일 하나를 흘려 올린다."""
+        size=os.path.getsize(file)
+        with open(file,'rb') as body:
+            request=urllib.request.Request(self.base+path,data=body,method='PUT',headers={
+                'Authorization':'Bearer '+self.token,'Content-Type':'application/octet-stream','Content-Length':str(size)})
+            try:
+                with urllib.request.urlopen(request,timeout=600) as response:return response.status,json.loads(response.read())
+            except urllib.error.HTTPError as e:return self._error(e)
+            except (urllib.error.URLError,OSError,ValueError):return 503,{'detail':'서버에 연결할 수 없습니다. 인터넷 연결을 확인하세요.'}
+    def get_file(self,path,dest,digest):
+        """서버 백업에서 파일 하나를 받아 sha256 을 확인한다."""
+        request=urllib.request.Request(self.base+path,headers={'Authorization':'Bearer '+self.token})
+        try:
+            with urllib.request.urlopen(request,timeout=600) as response,open(dest,'wb') as out:
+                h=hashlib.sha256()
+                for chunk in iter(lambda:response.read(1<<20),b''):h.update(chunk);out.write(chunk)
+            if h.hexdigest()!=digest:return 502,{'detail':'받은 파일이 손상되었습니다. 다시 시도하세요.'}
+            return 200,{}
+        except urllib.error.HTTPError as e:return self._error(e)
+        except (urllib.error.URLError,OSError,ValueError):return 503,{'detail':'서버에 연결할 수 없습니다. 인터넷 연결을 확인하세요.'}
     def match(self,mid,fresh=False):
         with self.lock:
             hit=self.cache.get(mid)
@@ -139,7 +171,7 @@ def in_scope(scope,path,method,role):
 
 class Front(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
-    fpc:Fpc=None;inner:tuple=None
+    fpc:Fpc=None;inner:tuple=None;sync:workbench_sync.Sync=None
     def log_message(self,fmt,*args):
         if args and str(args[1])[:1] not in ('2','3'):super().log_message(fmt,*args)
     def reply(self,code,data,head=False):
@@ -173,6 +205,7 @@ class Front(BaseHTTPRequestHandler):
             split=urlsplit(self.path);path=unquote(split.path);post=self.command=='POST'
             if path=='/':
                 self.send_response(302);self.send_header('Location','/fpc-library.html');self.send_header('Content-Length','0');self.end_headers();return
+            if path.startswith('/api/laptop/'):return self.laptop(path[len('/api/laptop/'):],head)
             if path=='/api/matches/page' and not post:
                 params={k:v for k,v in parse_qsl(split.query) if k in PAGE_KEYS}
                 return self.reply(*self.fpc.call('/api/courtside-agent/fpc/matches/page',params),head)
@@ -188,7 +221,27 @@ class Front(BaseHTTPRequestHandler):
     def access(self,mid):
         status,data=self.fpc.match(mid)
         if status!=200:return None,(status,data)
-        return data.get('courtside') or {},None
+        info=dict(data.get('courtside') or {})
+        opened=self.sync.open(mid)
+        if opened.get('restoring'):
+            return None,(503,{'detail':'서버에 저장된 작업을 받지 못했습니다: '+opened['error'] if opened.get('error') else RESTORING})
+        info['canEdit']=bool(info.get('canEdit')) and bool(opened.get('writable'))
+        return info,None
+    def claim(self,mid):
+        """쓰기 직전 경기 잠금. 남이 잡고 있으면 (409, 이유)."""
+        reason=self.sync.claim(mid)
+        return (409,{'detail':reason}) if reason else None
+    def laptop(self,rest,head):
+        """FHL 코트사이드 탭이 iframe 위에 보이는 한 줄(누가·언제부터·서버 저장)과 버튼."""
+        post=self.command=='POST'
+        if rest=='state' and not post:return self.reply(200,self.sync.state(),head)
+        if rest in ('takeover','handover') and post:
+            mid=self.sync.current
+            if not mid:return self.reply(409,{'detail':'먼저 경기를 여세요.'})
+            status,data=self.fpc.match(mid)
+            if status!=200 or not (data.get('courtside') or {}).get('canEdit'):return self.reply(403,{'detail':'이 경기의 작업 권한이 없습니다.'})
+            return self.reply(*(self.sync.takeover(mid) if rest=='takeover' else self.sync.handover(mid)))
+        return self.reply(404,{'detail':'자료를 찾을 수 없습니다.'},head)
     def courtside(self,mid,rest,query,head):
         post=self.command=='POST'
         if rest=='access' and not post:
@@ -225,6 +278,8 @@ class Front(BaseHTTPRequestHandler):
         info,error=self.access(mid)
         if error:return self.reply(*error)
         if not info.get('canEdit'):return self.reply(403,{'detail':'이 경기의 작업 권한이 없습니다.'})
+        busy=self.claim(mid)
+        if busy:return self.reply(*busy)
         if not info.get('home') or not info.get('away'):return self.reply(409,{'detail':'FPC 경기의 홈팀과 원정팀을 확인하세요.'})
         if self.headers.get('Content-Type','').split(';')[0]!='application/json':return self.reply(415,{'detail':'JSON 요청을 확인하세요.'})
         size=int(self.headers.get('Content-Length') or 0)
@@ -255,12 +310,17 @@ class Front(BaseHTTPRequestHandler):
         post=self.command=='POST'
         info,error=self.access(mid)
         if error:return self.reply(*error,head)
-        if post and not info.get('canEdit'):return self.reply(403,{'detail':'이 경기의 작업 권한이 없습니다.'})
         try:scope=case_scope(mid,ident) if kind=='cases' else intake_scope(mid,ident)
         except (LookupError,AttributeError):return self.reply(404,{'detail':'자료를 찾을 수 없습니다.'},head)
         if not in_scope(scope,path,self.command,info.get('role')):return self.reply(404,{'detail':'자료를 찾을 수 없습니다.'},head)
         prefix=f'/api/courtside/matches/{mid}/{kind}/{ident}/bridge'
         activity=post and scope.get('case') and path==f"api/cases/{scope['case']}/work-sessions"
+        if post and activity and not info.get('canEdit'):
+            return self.reply(200,{'ok':True,'recorded':False})  # 보기만 하는 노트북의 활동 신호는 남기지 않는다
+        if post and not info.get('canEdit'):return self.reply(403,{'detail':'이 경기를 지금 이 노트북에서 고칠 수 없습니다. 위쪽 안내를 확인하세요.'})
+        if post and not activity:
+            busy=self.claim(mid)
+            if busy:return self.reply(*busy)
         return self.proxy('/'+path+('?'+query if query else ''),prefix,head,activity=mid if activity else None)
     def proxy(self,target,prefix,head,activity=None):
         """내부 serve.py 로. 본문은 흘려 보내고, 화면·JSON 만 중계 경로로 바꿔 쓴다(courtside_bridge 와 같음)."""
@@ -328,6 +388,8 @@ def main():
     import match_library
     match_library.initialize()
     Front.fpc=Fpc(os.environ.get('KBL_FPC_SERVER'),os.environ.get('KBL_FPC_TOKEN'))
+    Front.sync=workbench_sync.Sync(Front.fpc,ROOT)
+    threading.Thread(target=Front.sync.loop,daemon=True,name='workbench-sync').start()
     inner=start_inner();Front.inner=inner.server_address
     os.environ['KBL_LOCAL_PORT']=str(inner.server_address[1])  # 자동 자세 보정 브라우저가 붙는 곳
     front=ThreadingHTTPServer(('127.0.0.1',args.port),Front);front.daemon_threads=True

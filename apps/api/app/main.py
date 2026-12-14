@@ -227,6 +227,8 @@ from .courtside_gpu_agent import router as courtside_gpu_agent_router
 app.include_router(courtside_gpu_agent_router)  # /api/courtside-agent/** — 노트북 GPU 작업자(FHL) 토큰 전용
 from .courtside_workbench import router as courtside_workbench_router
 app.include_router(courtside_workbench_router)  # 노트북 작업대: 코드 묶음·코트/메시 대리 (같은 토큰)
+from .courtside_workbench_sync import router as courtside_workbench_sync_router  # noqa: E402
+app.include_router(courtside_workbench_sync_router)  # 노트북 작업대: 단계별 서버 백업·이어받기·경기 잠금
 app.include_router(gpu_notice.router)  # GPU 자동 끄기 화면 안내(로그인 사용자용 좁은 API)
 app.include_router(gpu_slack.router)  # GPU 끄기 예고 DM 의 [계속 사용] 버튼(슬랙 서명 필수)
 app.include_router(xfp_validation_router)  # xFP 검증 조회 — 콘솔 REST(관리자) + MCP(읽기 전용 토큰), T6

@@ -114,7 +114,8 @@
     "wide_worker",
     "work_progress",
     "work_session",
-    "workbench_bundle"
+    "workbench_bundle",
+    "workbench_sync"
   ],
   "assets": [
     "tracking-cache-compat.json",
