@@ -242,8 +242,11 @@ services:
   # 유튜브는 데이터센터 IP 에서 오는 요청에 PO 토큰을 요구하고, 없으면 고화질
   # 포맷을 아예 목록에서 뺀다. 그러면 yt-dlp 는 360p 만 주는 하위 클라이언트로
   # 밀려나고, 우리는 그걸 정상 완료로 받아 왔다(2026-09-29 실제 사고).
+  #
+  # 버전을 고정한다(:latest 는 다시 받을 때 모르는 사이 바뀐다 — 리스크대장 F-8).
+  # requirements.txt 의 bgutil-ytdlp-pot-provider 와 같은 버전이어야 한다.
   potoken:
-    image: brainicism/bgutil-ytdlp-pot-provider:latest
+    image: brainicism/bgutil-ytdlp-pot-provider:2.0.2@sha256:d7d34108b76e52c7d3b575fe9e797e4bf41c1b2a08f80c5292eff6f851ce8472
     container_name: app-potoken
     restart: unless-stopped
     init: true
