@@ -1260,13 +1260,25 @@ export default function FineplayJobsPage() {
             <button style={smallBtn} onClick={() => setStaleDraft(null)}>닫기</button>
           </div>
         ) : null}
-        {draftError ? <span style={{ ...muted, color: '#f59e0b' }}>{draftError}</span> : null}
-        {draftNote ? <span style={muted}>{draftNote}</span> : null}
-        {!draftError && draftSavedAt ? (
-          <span style={muted}>
-            태그 임시저장됨 · {draftSavedAt.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            style={smallBtn}
+            title="태그는 바뀔 때마다 자동으로 저장됩니다. 지금 바로 저장하려면 누르세요."
+            disabled={draftReadyRef.current !== selected.id || producing}
+            onClick={() => {
+              const draft = buildDraft(tags, scoreboard);
+              writeLocalDraft(localStorage, selected.id, draft);
+              void saveDraftToServer(selected.id, draft, draftSignature(draft));
+            }}
+          >임시저장</button>
+          <span style={draftError ? { ...muted, color: '#f59e0b' } : muted}>
+            {draftError
+              || (draftSavedAt
+                ? `자동 저장 켜짐 · 마지막 저장 ${draftSavedAt.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+                : '자동 저장 켜짐 · 태그를 찍으면 바로 저장됩니다')}
           </span>
-        ) : null}
+        </div>
+        {draftNote ? <span style={muted}>{draftNote}</span> : null}
       </div>
     );
   };
