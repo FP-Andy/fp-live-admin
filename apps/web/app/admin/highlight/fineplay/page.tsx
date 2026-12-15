@@ -3302,6 +3302,8 @@ export default function FineplayJobsPage() {
               />
               {periodMsg ? <div style={{ marginTop: 6, fontSize: 12, color: 'var(--muted, #999)' }}>{periodMsg}</div> : null}
               {renderDraftStatus()}
+              {/* 카드 창 — 태그가 하나도 없어도 열려야 한다(클립 전에 카드부터 두는 경우). */}
+              {renderPeriodEditor()}
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
                 <button style={btn} onClick={togglePlay}>{playing ? '⏸ 정지' : '▶ 재생'}</button>
                 <label style={{ fontSize: 12, color: 'var(--muted, #999)', display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -3586,7 +3588,6 @@ export default function FineplayJobsPage() {
                       ) : null}
                     </div>
                   )}</Fragment>)}
-                  {renderPeriodEditor()}
                 </div>
               ) : (
                 <p style={{ fontSize: 12, color: 'var(--muted, #999)', margin: '10px 0 0' }}>
