@@ -421,6 +421,24 @@ class HighlightJob(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
 
+class HighlightTagDraft(Base):
+    """FinePlay 태깅 임시저장(2026-12-15) — '클립 생성' 전 태그가 브라우저 메모리에만 있던 문제.
+
+    신청(작업) 하나에 한 줄. payload 는 웹이 그대로 다시 까는 아직 안 만든 태그·설정이다.
+    revision 은 저장할 때마다 1씩 올라 다른 창·사람이 덮어쓰는 것을 막는다(낙관적 잠금).
+    클립 생성이 끝나면 웹이 지운다. 작업 행(job_metadata)과 분리해 렌더 워커의 쓰기와 겹치지 않는다.
+    """
+
+    __tablename__ = "highlight_tag_drafts"
+
+    job_id: Mapped[str] = mapped_column(String, primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    updated_by_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    updated_by_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
 class BroadcastOverlayProject(Base):
     """녹화 영상 위에 FLA 방송 그래픽을 편집·합성하기 위한 작업 단위.
 

@@ -176,7 +176,7 @@ from .broadcast_assets import (
     render_live_coder_asset_pairs,
     store_asset_pair,
 )
-from .models import Match, BroadcastChannel, ScheduleEntry, ScheduleNotificationLog, State, PossessionSegment, LaneSegment, Event, DominanceBin, MatchMarker, MatchHighlight, Outbox, User, WebhookSubscription, AuditLog, FcmSubmission, CompetitionClass, FcmTemplate, FpaSavedLog, HighlightClip, HighlightClipAction, HighlightJob, BroadcastOverlayProject, HighlightCardTemplate
+from .models import Match, BroadcastChannel, ScheduleEntry, ScheduleNotificationLog, State, PossessionSegment, LaneSegment, Event, DominanceBin, MatchMarker, MatchHighlight, Outbox, User, WebhookSubscription, AuditLog, FcmSubmission, CompetitionClass, FcmTemplate, FpaSavedLog, HighlightClip, HighlightClipAction, HighlightJob, BroadcastOverlayProject, HighlightCardTemplate, HighlightTagDraft
 from .schemas import (
     ArchiveMatchRequest,
     AcquireLockRequest,
@@ -14229,6 +14229,96 @@ def put_fineplay_job_periods(
     metadata[fineplay_periods.META_KEY] = cards
     update_job(db, job_id, job_metadata=metadata)
     return {"periods": cards}
+
+
+# ── 태깅 임시저장(2026-12-15) ──────────────────────────────────────────────
+# 01:47 사고: 로그인 확인 한 번 실패로 화면이 내려가며 '클립 생성' 전 태그 22개가 사라졌다.
+# 웹이 태그가 바뀔 때마다(몇 초 모아서) 여기에 저장하고, 작업을 다시 열면 불러온다.
+TAG_DRAFT_MAX_BYTES = 512 * 1024
+
+
+def _tag_draft_view(draft: "HighlightTagDraft | None") -> dict:
+    if draft is None:
+        return {"draft": None, "revision": 0}
+    return {
+        "draft": draft.payload,
+        "revision": draft.revision,
+        "updatedAt": draft.updated_at.isoformat() + "Z" if draft.updated_at else None,
+        "updatedBy": {"id": draft.updated_by_id, "name": draft.updated_by_name},
+    }
+
+
+def _fineplay_job_or_404(db: Session, job_id: str) -> HighlightJob:
+    job = db.get(HighlightJob, job_id)
+    if not job or job.mode != "fineplay":
+        raise HTTPException(status_code=404, detail="FinePlay 작업이 아닙니다.")
+    return job
+
+
+@app.get("/api/highlight/fineplay-jobs/{job_id}/tag-draft")
+def get_fineplay_tag_draft(
+    job_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_session_user),
+):
+    """이 작업의 태깅 임시저장. 없으면 draft=null, revision=0."""
+    _fineplay_job_or_404(db, job_id)
+    return _tag_draft_view(db.get(HighlightTagDraft, job_id))
+
+
+@app.put("/api/highlight/fineplay-jobs/{job_id}/tag-draft")
+def put_fineplay_tag_draft(
+    job_id: str,
+    body: dict = Body(default={}),
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_superuser),
+):
+    """태깅 임시저장 통째 저장 — body = {draft: {...}, baseRevision: n}.
+
+    baseRevision 이 지금 저장본과 다르면(다른 창·사람이 먼저 저장) 409 와 함께 지금 저장본을 돌려준다.
+    force=true 면 그대로 덮어쓴다(화면에서 '내 것으로 덮어쓰기'를 고른 경우).
+    """
+    _fineplay_job_or_404(db, job_id)
+    payload = body.get("draft")
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="draft 는 객체여야 합니다.")
+    if len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) > TAG_DRAFT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="임시저장 내용이 너무 큽니다.")
+    try:
+        base = int(body.get("baseRevision") or 0)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="baseRevision 은 숫자여야 합니다.")
+    draft = db.query(HighlightTagDraft).filter(HighlightTagDraft.job_id == job_id).with_for_update().first()
+    current = draft.revision if draft else 0
+    if base != current and not body.get("force"):
+        raise HTTPException(status_code=409, detail={"message": "다른 창에서 먼저 저장했습니다.", **_tag_draft_view(draft)})
+    if draft is None:
+        draft = HighlightTagDraft(job_id=job_id, payload=payload, revision=1)
+        db.add(draft)
+    else:
+        draft.payload = payload
+        draft.revision = current + 1
+        draft.updated_at = datetime.utcnow()
+    draft.updated_by_id = getattr(user, "id", None)
+    draft.updated_by_name = getattr(user, "name", None)
+    db.commit()
+    db.refresh(draft)
+    return _tag_draft_view(draft)
+
+
+@app.delete("/api/highlight/fineplay-jobs/{job_id}/tag-draft")
+def delete_fineplay_tag_draft(
+    job_id: str,
+    db: Session = Depends(get_db),
+    user: User = Depends(_require_superuser),
+):
+    """클립 생성이 끝나 태그가 클립이 됐을 때 웹이 지운다."""
+    _fineplay_job_or_404(db, job_id)
+    draft = db.get(HighlightTagDraft, job_id)
+    if draft is not None:
+        db.delete(draft)
+        db.commit()
+    return {"ok": True}
 
 
 @app.get("/api/highlight/fineplay-jobs/{job_id}/existing-clips")
