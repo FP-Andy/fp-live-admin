@@ -268,7 +268,13 @@ type Tag = {
   lockedScoreAfter?: [number, number];
   /** 이 클립 앞 구간 카드(H-2) — 영상에 굽지 않고 결과 JSON periods 로만 나간다. */
   period?: PeriodCard | null;
+  /** 카드만 있는 자리(2026-12-15 상준 요청 "클립이 없어도 구간 카드를") — 클립을 만들지 않는다.
+   *  t 자리에 카드를 두고, 생성할 때 그 뒤 첫 클립 앞으로 넘긴다('점수만' 골과 같은 방식). */
+  cardOnly?: boolean;
 };
+
+/** 클립을 만드는 태그인가 — '점수만' 골과 카드만 있는 자리는 클립이 아니다. */
+const isClipTag = (t: Tag) => !t.scoreOnly && !t.cardOnly;
 
 /** 클립 추가 모드 — 이 신청에 이미 만든 클립과 지운 클립 구간(서버 existing-clips). */
 type ExistingClip = {
@@ -1393,7 +1399,11 @@ export default function FineplayJobsPage() {
   // "이 클립 앞에 '후반전' 카드". 영상에 굽지 않고 결과 JSON periods 로만 보낸다 — FinePlay 앱이
   // 전체 하이라이트를 이어 볼 때 그 클립 앞에 카드를 보여 준다(클립 하나만 볼 땐 안 나온다).
   // 이미 만든 클립 앞 카드는 바로 서버(잡 메타)에 저장하고, 새 태그 앞 카드는 생성할 때 같이 저장된다.
-  const [periodEdit, setPeriodEdit] = useState<{ tagId: string; draft: PeriodCard; isNew: boolean; fromId?: string } | null>(null);
+  const [periodEdit, setPeriodEdit] = useState<{
+    tagId: string; draft: PeriodCard; isNew: boolean; fromId?: string;
+    /** 새 '카드만' 자리 — 저장할 때 이 시각에 만든다(닫으면 아무것도 안 남는다). */
+    newAt?: { t: number; videoIdx: number; videoId?: string };
+  } | null>(null);
   const [periodMsg, setPeriodMsg] = useState('');
   const [periodWarnings, setPeriodWarnings] = useState<string[]>([]);
   // FinePlay 매니페스트에 종목 칸이 아직 없다 — 들어오면 농구는 쿼터를 위에 둔다.
@@ -1417,7 +1427,7 @@ export default function FineplayJobsPage() {
     const next = tags.map((t) => {
       const c = changes.find((x) => x.tagId === t.id);
       return c ? { ...t, period: c.card ? normalizePeriod(c.card) : null } : t;
-    });
+    }).filter((t) => !(t.cardOnly && !t.period)); // 카드를 뺀 '카드만' 자리는 남길 게 없다
     setTags(next);
     const touchesLocked = changes.some((c) => next.find((t) => t.id === c.tagId)?.locked);
     if (!touchesLocked || !selected) {
@@ -1444,24 +1454,30 @@ export default function FineplayJobsPage() {
     });
   };
 
-  /** T — 지금 재생 위치 다음에 시작하는 클립 앞에 카드를 연다(수동 태깅의 T 와 같은 감각). */
+  /** T — 지금 재생 위치에 카드를 둔다. 생성할 때 그 뒤 첫 클립 앞에 붙는다 — 클립을 아직 안 찍었어도 된다
+   *  (2026-12-15 상준 요청, FHL 처럼). 다음 클립이 이미 만든(잠긴) 클립이면 예전처럼 그 클립에 바로 붙인다
+   *  — 잠긴 클립 카드는 서버에 바로 저장해야 해서다. */
   const addPeriodAtPlayhead = () => {
     const now = videoRef.current?.currentTime ?? current;
-    const target = tags.find((t) => !t.scoreOnly && (
+    const used = tags.map((t) => t.period?.kind).filter(Boolean) as PeriodCard['kind'][];
+    const next = tags.find((t) => isClipTag(t) && (
       t.videoIdx > activeVideoIdx
       || (t.videoIdx === activeVideoIdx && clipRangeOf(t).start >= now - 1)));
-    if (!target) {
-      setPeriodMsg('지금 위치 뒤에 클립이 없습니다. 클립을 먼저 찍거나 카드 창에서 위치를 고르세요.');
-      const last = [...tags].reverse().find((t) => !t.scoreOnly);
-      if (last) openPeriodEditor(last);
+    if (next?.locked) {
+      openPeriodEditor(next);
       return;
     }
-    openPeriodEditor(target);
+    setPeriodEdit({
+      tagId: '',
+      draft: { kind: nextPeriodKind(used, periodSport), label: '' },
+      isNew: true,
+      newAt: { t: now, videoIdx: activeVideoIdx, videoId: sourceVideos[activeVideoIdx]?.videoId },
+    });
   };
 
   /** 하이라이트 바 깃발(12-08 승준) — 지금 영상의 클립을 시작 순으로, 카드는 앞 클립 끝과 이 클립 시작 사이에 꽂는다. */
   const barClips = tags
-    .filter((t) => !t.scoreOnly && (t.videoIdx ?? 0) === activeVideoIdx)
+    .filter((t) => isClipTag(t) && (t.videoIdx ?? 0) === activeVideoIdx)
     .map((t) => ({ tag: t, range: clipRangeOf(t) }))
     .sort((a, b) => a.range.start - b.range.start);
   const barPeriods = barClips.flatMap(({ tag, range }, i) => {
@@ -1469,12 +1485,20 @@ export default function FineplayJobsPage() {
     const prevEnd = i > 0 ? barClips[i - 1].range.end : range.start;
     const at = prevEnd < range.start ? (prevEnd + range.start) / 2 : range.start;
     return [{ id: tag.id, at, label: tag.period.label, title: `구간 카드 '${tag.period.label}' — 클립 ${i + 1} 앞 · 끌어서 다른 클립 사이로 옮기기 · 눌러서 고치기` }];
-  });
+  }).concat(tags
+    .filter((t) => t.cardOnly && t.period && (t.videoIdx ?? 0) === activeVideoIdx)
+    .map((t) => ({ id: t.id, at: t.t, label: t.period!.label, title: `구간 카드 '${t.period!.label}' — 이 자리 뒤 첫 클립 앞에 나옵니다 · 끌어서 옮기기 · 눌러서 고치기` })));
 
   /** 깃발을 놓은 자리 뒤 첫 클립 앞으로 카드를 옮긴다. 그 클립에 이미 카드가 있으면 안 옮긴다(덮어쓰기 방지). */
   const movePeriodOnBar = (tagId: string, t: number) => {
     const from = tags.find((x) => x.id === tagId);
     if (!from?.period) return;
+    if (from.cardOnly) {
+      // 카드만 있는 자리는 놓은 시각으로 옮긴다(앞뒤 클립이 없어도 된다).
+      setTags((prev) => prev.map((x) => (x.id === tagId ? { ...x, t: Math.max(0, t) } : x))
+        .sort((a, b) => (a.videoIdx - b.videoIdx) || (a.t - b.t)));
+      return;
+    }
     const target = barClips.find(({ range }) => range.start >= t - 0.5)?.tag;
     if (!target) {
       setPeriodMsg('구간 카드는 클립 앞에만 둘 수 있어요 — 마지막 클립 뒤에는 못 둡니다.');
@@ -1499,7 +1523,11 @@ export default function FineplayJobsPage() {
       }}>
         <span style={{ ...badgeStyle, background: 'rgba(20,184,166,.18)', color: '#14B8A6' }}>구간 카드</span>
         <strong>{tag.period.label}</strong>
-        <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>앱 전체 하이라이트에서 아래 클립 앞에 나옵니다</span>
+        <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>
+          {tag.cardOnly
+            ? `${fmt(tag.t)} 자리 · 앱 전체 하이라이트에서 이 뒤 첫 클립 앞에 나옵니다`
+            : '앱 전체 하이라이트에서 아래 클립 앞에 나옵니다'}
+        </span>
         <button style={{ ...smallBtn, marginLeft: 'auto' }} onClick={() => openPeriodEditor(tag)}>미리보기·고치기</button>
         <button style={smallBtn} onClick={() => void applyPeriod([{ tagId: tag.id, card: null }])}>빼기</button>
       </div>
@@ -1511,12 +1539,24 @@ export default function FineplayJobsPage() {
     if (!periodEdit) return null;
     const { draft } = periodEdit;
     const preview = normalizePeriod(draft)?.label || '';
-    const clipOptions = tags.map((t, i) => ({ t, i })).filter(({ t }) => !t.scoreOnly);
+    const clipOptions = tags.map((t, i) => ({ t, i })).filter(({ t }) => isClipTag(t));
+    const editing = tags.find((t) => t.id === (periodEdit.fromId ?? periodEdit.tagId));
     const target = tags.find((t) => t.id === periodEdit.tagId);
     const custom = draft.kind === 'CUSTOM';
     const save = () => {
       const card = normalizePeriod(draft);
       if (!card) return;
+      if (periodEdit.newAt) {
+        const at = periodEdit.newAt;
+        setTags((prev) => [...prev, {
+          id: `card-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          t: at.t, team: 'home' as const, videoIdx: at.videoIdx, videoId: at.videoId,
+          cardOnly: true, period: card,
+        }].sort((a, b) => (a.videoIdx - b.videoIdx) || (a.t - b.t)));
+        setPeriodEdit(null);
+        setPeriodMsg(`${fmt(at.t)} 자리에 '${card.label}' 카드를 넣었습니다. 이 뒤 첫 클립 앞에 나옵니다.`);
+        return;
+      }
       const changes: { tagId: string; card: PeriodCard | null }[] = [{ tagId: periodEdit.tagId, card }];
       // 위치를 옮겼으면 원래 자리 카드는 뺀다.
       const from = tags.find((t) => t.period && t.id !== periodEdit.tagId && t.id === periodEdit.fromId);
@@ -1566,6 +1606,11 @@ export default function FineplayJobsPage() {
               {custom ? `${Array.from(draft.label).length}/${PERIOD_MAX_LABEL}` : ''}
             </span>
           </label>
+          {periodEdit.newAt ? (
+            <span style={{ fontSize: 13 }}>
+              위치 <strong>{fmt(periodEdit.newAt.t)}</strong> — 이 뒤 첫 클립 앞에 나옵니다. 클립은 나중에 찍어도 됩니다.
+            </span>
+          ) : (
           <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }}>
             위치
             <select
@@ -1573,6 +1618,9 @@ export default function FineplayJobsPage() {
               onChange={(e) => setPeriodEdit({ ...periodEdit, tagId: e.target.value, fromId: periodEdit.fromId ?? periodEdit.tagId })}
               style={{ ...numInput, width: 'auto', textAlign: 'left' }}
             >
+              {editing?.cardOnly ? (
+                <option value={editing.id}>{`${fmt(editing.t)} 자리 (이 뒤 첫 클립 앞)`}</option>
+              ) : null}
               {clipOptions.map(({ t, i }) => (
                 <option key={t.id} value={t.id}>
                   {`클립 ${i + 1} 앞`}{t.clipKey ? ` (${t.clipKey})` : ''}{t.period && t.id !== periodEdit.tagId ? ` — 지금 '${t.period.label}'` : ''}
@@ -1583,6 +1631,7 @@ export default function FineplayJobsPage() {
               <span style={{ fontSize: 12, color: '#f59e0b' }}>이 클립 앞 카드 '{target.period.label}'를 바꿉니다</span>
             ) : null}
           </label>
+          )}
           <span style={{ fontSize: 12, color: 'var(--muted, #999)' }}>
             카드는 클립 영상에 넣지 않습니다. FinePlay 앱에서 전체 하이라이트를 이어 볼 때 이 클립 앞에 3초 나옵니다.
           </span>
@@ -1645,7 +1694,7 @@ export default function FineplayJobsPage() {
   };
 
   /** 장면으로 만들 태그. '점수만' 은 빠진다. 클립 추가 모드면 잠긴(이미 만든) 태그도 빠진다. */
-  const clipTags = tags.filter((t) => !t.scoreOnly && !(appendMode && t.locked));
+  const clipTags = tags.filter((t) => isClipTag(t) && !(appendMode && t.locked));
 
   /** 태그마다 그 시점의 점수(그 태그까지 반영). 점수만 반영하는 골도 여기서 센다. */
   const runningScores = (() => {
@@ -1865,6 +1914,12 @@ export default function FineplayJobsPage() {
       if (!ok) return;
       uniformCheckedRef.current.add(selected.id);
     }
+    // 카드만 있는 자리 뒤에 새로 만들 클립이 없으면 그 카드는 갈 곳이 없다 — 알리고 확인받는다.
+    const strandedCards = tags.filter((t, i) => t.cardOnly && t.period
+      && !tags.slice(i + 1).some((n) => isClipTag(n) && !(appendMode && n.locked)));
+    if (strandedCards.length && !window.confirm(
+      `뒤에 클립이 없는 구간 카드 ${strandedCards.length}장(${strandedCards.map((t) => `'${t.period?.label}'`).join(', ')})은 빠집니다.\n\n`
+      + '[확인]을 누르면 그대로 만듭니다.')) return;
     setProducing(true);
     setProduceError('');
     setProducedLink(null);
@@ -1873,7 +1928,7 @@ export default function FineplayJobsPage() {
       // 구간 카드가 '점수만' 태그(클립 없음)에 붙어 있으면 다음 클립 앞으로 넘긴다.
       let carryPeriod: PeriodCard | null = null;
       const clips = tags.flatMap((tag, ti) => {
-        if (tag.scoreOnly) {
+        if (!isClipTag(tag)) {
           carryPeriod = carryPeriod || tag.period || null;
           return [];
         }
@@ -2929,7 +2984,7 @@ export default function FineplayJobsPage() {
                       {v.source === 'YOUTUBE' ? '▶ ' : ''}영상 {i + 1}
                       {v.durationSeconds ? ` (${fmt(v.durationSeconds)})` : ''}
                       {' · 태그 '}
-                      {tags.filter((tag) => tag.videoIdx === i).length}
+                      {tags.filter((tag) => isClipTag(tag) && tag.videoIdx === i).length}
                     </button>
                   ))}
                   <span style={{ fontSize: 12, color: 'var(--muted, #999)', alignSelf: 'center' }}>
@@ -3031,7 +3086,7 @@ export default function FineplayJobsPage() {
                 onSeek={(t) => seekTo(t)}
                 viewingId={previewTagId}
                 marks={tags
-                  .filter((tag) => (tag.videoIdx ?? 0) === activeVideoIdx)
+                  .filter((tag) => !tag.cardOnly && (tag.videoIdx ?? 0) === activeVideoIdx)
                   .map((tag) => {
                     const r = clipRangeOf(tag);
                     const side = tag.team === 'away' ? '원정' : '홈';
@@ -3099,8 +3154,7 @@ export default function FineplayJobsPage() {
                 </button>
                 <button
                   style={{ ...smallBtn, padding: '8px 12px', borderColor: '#14B8A6', borderStyle: 'dashed' }}
-                  title="구간 카드 — T (한글 ㅅ). 지금 위치 다음 클립 앞에 '전반전'·'후반전' 같은 카드를 넣는다(영상에 넣지 않음)"
-                  disabled={!tags.some((t) => !t.scoreOnly)}
+                  title="구간 카드 — T (한글 ㅅ). 지금 위치에 '전반전'·'후반전' 같은 카드를 둔다. 그 뒤 첫 클립 앞에 나온다(영상에 넣지 않음, 클립을 먼저 안 찍어도 됨)"
                   onClick={addPeriodAtPlayhead}
                 >
                   <span style={{ color: '#14B8A6', fontWeight: 700 }}>T</span> 구간 카드
@@ -3121,13 +3175,13 @@ export default function FineplayJobsPage() {
               {/* 지금까지 태깅한 클립으로 하이라이트를 만들면 몇 분짜리가 나오는지 —
                   '점수만' 태그는 클립을 안 만드니 뺀다(produce 와 같은 규칙). 버튼 줄과
                   클립 목록 사이에 둬서 태깅하면서 총 길이를 바로 확인하게 한다. */}
-              {tags.some((t) => !t.scoreOnly) ? (() => {
+              {tags.some(isClipTag) ? (() => {
                 const total = tags.reduce((sum, t) => {
-                  if (t.scoreOnly) return sum;
+                  if (!isClipTag(t)) return sum;
                   const r = clipRangeOf(t);
                   return sum + Math.max(0, r.end - r.start);
                 }, 0);
-                const clipCount = tags.filter((t) => !t.scoreOnly).length;
+                const clipCount = tags.filter(isClipTag).length;
                 return (
                   <div style={{
                     marginTop: 10, display: 'flex', alignItems: 'center', gap: 8,
@@ -3205,7 +3259,7 @@ export default function FineplayJobsPage() {
                       {periodWarnings.map((w) => <span key={w} style={{ color: '#f59e0b' }}>지난 전송: {w}</span>)}
                     </div>
                   ) : null}
-                  {tags.map((tag, i) => <Fragment key={`row-${tag.id}`}>{renderPeriodRow(tag)}{tag.locked ? renderLockedTag(tag, i) : (
+                  {tags.map((tag, i) => <Fragment key={`row-${tag.id}`}>{renderPeriodRow(tag)}{tag.cardOnly ? null : tag.locked ? renderLockedTag(tag, i) : (
                     <div key={tag.id} style={{
                       display: 'flex', alignItems: 'center', gap: 10, fontSize: 13,
                       padding: '6px 10px', borderRadius: 6,
@@ -3376,9 +3430,9 @@ export default function FineplayJobsPage() {
                     <button style={smallBtn} onClick={() => void openFpaPicker()}>FPA 매치 연결</button>
                   )}
                 </div>
-                {!appendMode && fpaMatchId && fpaSceneCount !== null && tags.length > 0 && fpaSceneCount !== tags.length ? (
+                {!appendMode && fpaMatchId && fpaSceneCount !== null && clipTags.length > 0 && fpaSceneCount !== clipTags.length ? (
                   <p style={{ fontSize: 12, color: '#f59e0b', margin: '0 0 8px' }}>
-                    클립 {tags.length}개 ↔ 씬 {fpaSceneCount}개 — 개수가 다르면 앞에서부터 순서대로만 매칭됩니다.
+                    클립 {clipTags.length}개 ↔ 씬 {fpaSceneCount}개 — 개수가 다르면 앞에서부터 순서대로만 매칭됩니다.
                   </p>
                 ) : null}
                 {fpaMsg ? (
