@@ -60,13 +60,20 @@ class DecideTests(unittest.TestCase):
 
     def test_probe_failed_or_unknown_size(self):
         self.assertFalse(fw._decide_download(None, None, 50 * GB)[0])
+        ok, why = fw._decide_download(fw.PROBE_TOO_SLOW, 1 * GB, 50 * GB)
+        self.assertTrue(ok)
+        self.assertIn("읽기가 느림", why)
+        self.assertFalse(fw._decide_download(fw.PROBE_TOO_SLOW, None, 50 * GB)[0])
+        self.assertFalse(fw._decide_download(fw.PROBE_TOO_SLOW, 2 * GB, 3 * GB)[0])
         self.assertFalse(fw._decide_download(192 * MB, None, 50 * GB)[0])
 
 
 class ProbeTests(unittest.TestCase):
     def test_probe_timeout_and_error_return_none(self):
-        with patch.object(fw.subprocess, "run", side_effect=subprocess.TimeoutExpired("ffprobe", 20)):
-            self.assertEqual(fw.probe_interleave("http://x", 100), (None, None))
+        # 시간 초과는 "느린 원본" — 크기를 따로 재서 돌려준다(12-15 fp-575 두 번째 원본).
+        with patch.object(fw.subprocess, "run", side_effect=subprocess.TimeoutExpired("ffprobe", 20)), \
+                patch.object(fw, "_remote_size", return_value=1056055203):
+            self.assertEqual(fw.probe_interleave("http://x", 100), (fw.PROBE_TOO_SLOW, 1056055203))
         with patch.object(fw.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "ffprobe")):
             self.assertEqual(fw.probe_interleave("http://x", 100), (None, None))
         with patch.object(fw.subprocess, "run", side_effect=FileNotFoundError()):

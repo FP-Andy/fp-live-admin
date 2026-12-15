@@ -74,6 +74,9 @@ INTERLEAVE_GAP_LIMIT = 32 * 1024 * 1024
 INTERLEAVE_PROBE_TIMEOUT = 20
 # 통째 받기 전 디스크 여유 — 원본 크기의 이 배수 + 고정 여유가 있어야 받는다.
 DOWNLOAD_DISK_FACTOR = 1.2
+# 판별용 2초 읽기가 제한 시간을 넘긴 원본 — 그 자체가 "스트리밍으로 읽기 느린 원본" 이라는 신호다
+# (12-15 실측: fp-575 두 번째 원본은 2초 읽기가 60초를 넘겼다). 간격 대신 이 값을 돌려준다.
+PROBE_TOO_SLOW = -1
 DOWNLOAD_DISK_MARGIN = 2 * 1024 ** 3
 
 
@@ -120,14 +123,35 @@ def probe_interleave(target: Path | str, at: float) -> tuple[int | None, int | N
             check=True, capture_output=True, text=True, timeout=INTERLEAVE_PROBE_TIMEOUT,
         )
         return _interleave_gap_from_probe(json.loads(r.stdout or "{}"))
-    except Exception:  # 시간 초과·ffprobe 없음·깨진 출력 모두 — 판별 때문에 렌더가 실패하면 안 된다
+    except subprocess.TimeoutExpired:
+        # 2초 읽는 데 이만큼 걸리면 클립 렌더도 같은 속도다 — 통째로 받을 후보로 돌려준다.
+        return PROBE_TOO_SLOW, _remote_size(target)
+    except Exception:  # ffprobe 없음·깨진 출력 — 판별 때문에 렌더가 실패하면 안 된다
         return None, None
+
+
+def _remote_size(target: Path | str) -> int | None:
+    """원본 크기 — 로컬이면 stat, URL 이면 1바이트 범위 요청의 Content-Range 로. 실패하면 None."""
+    try:
+        if isinstance(target, Path):
+            return target.stat().st_size
+        import urllib.request
+        req = urllib.request.Request(str(target), headers={"Range": "bytes=0-0"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            total = (resp.headers.get("Content-Range") or "").rsplit("/", 1)[-1]
+            return int(total) if total.isdigit() else None
+    except Exception:
+        return None
 
 
 def _decide_download(gap: int | None, size: int | None, free: int) -> tuple[bool, str]:
     """(통째로 받을지, 사유 문구). 판단 근거를 로그·진행 메시지에 그대로 남기려고 문구까지 만든다."""
     if gap is None:
         return False, "판별 못 함 — 스트리밍"
+    if gap == PROBE_TOO_SLOW:
+        if size is None or free < size * DOWNLOAD_DISK_FACTOR + DOWNLOAD_DISK_MARGIN:
+            return False, f"읽기가 느림({INTERLEAVE_PROBE_TIMEOUT}초 넘김)이지만 크기 모름·디스크 여유 부족 — 스트리밍"
+        return True, f"읽기가 느림({INTERLEAVE_PROBE_TIMEOUT}초 넘김) — 통째로 받음"
     gap_mb = gap / 1048576
     if gap <= INTERLEAVE_GAP_LIMIT:
         return False, f"오디오·비디오 간격 {gap_mb:.0f}MB — 스트리밍"
