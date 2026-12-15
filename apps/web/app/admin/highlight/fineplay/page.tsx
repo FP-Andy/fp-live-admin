@@ -5,7 +5,11 @@ import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import HighlightSubTabs from '../HighlightSubTabs';
 import HighlightBar from '../HighlightBar';
 import { ImportQueuePanel, ManifestRefreshDialog } from './ImportQueuePanel';
-import { API_BASE, apiJson } from '../../../../lib/api';
+import { API_BASE, apiFetch, apiJson } from '../../../../lib/api';
+import {
+  buildDraft, clearLocalDraft, draftSignature, lockedClipKeys, mergeDraftTags, newerDraft, readLocalDraft,
+  remapDraftTags, restoreDecision, writeLocalDraft, type TagDraft,
+} from '../../../../lib/tagDraft';
 import { errorDetail, errorFromBody, errorFromResponse, errorMessage, foldRaw, FpcError, jobErrorMessage, responseMessage, warnRaw } from '../../../../lib/error-messages';
 import { ErrorFold } from '../../../../components/ErrorNotice';
 import {
@@ -1096,12 +1100,186 @@ export default function FineplayJobsPage() {
     }
   };
 
+  // ── 태깅 임시저장(2026-12-15) ─────────────────────────────────────────
+  // 01:47 사고: 로그인 확인 한 번 실패로 화면이 내려가며 '클립 생성' 전 태그 22개가 사라졌다.
+  // 태그·점수판이 바뀌면 이 브라우저에 바로, 서버에는 1.5초 모아서 저장한다(lib/tagDraft).
+  // 작업을 열면 이미 만든 클립을 깐 뒤 둘 중 나중 저장본을 불러온다.
+  type DraftView = { draft: TagDraft<Tag, Scoreboard> | null; revision: number; updatedAt?: string | null; updatedBy?: { id?: string | null; name?: string | null } | null };
+  const selectedIdRef = useRef<string | null>(null);
+  /** 이 작업의 저장본을 다 불러온 뒤에만 저장한다 — 여는 중의 빈 목록으로 저장본을 덮지 않게. */
+  const draftReadyRef = useRef<string | null>(null);
+  const draftRevisionRef = useRef(0);
+  const lastDraftSigRef = useRef('');
+  const draftRetryRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [draftNote, setDraftNote] = useState('');
+  const [draftError, setDraftError] = useState('');
+  const [draftSavedAt, setDraftSavedAt] = useState<Date | null>(null);
+  /** 다른 창·사람이 먼저 저장했다(409) — 고를 때까지 서버 저장을 멈춘다. */
+  const [draftConflict, setDraftConflict] = useState<DraftView | null>(null);
+  /** 저장 뒤 클립이 만들어져 자동으로 안 깐 저장본 — 사람이 보고 불러올 수 있다. */
+  const [staleDraft, setStaleDraft] = useState<TagDraft<Tag, Scoreboard> | null>(null);
+
+  const draftWhen = (iso?: string | null) => {
+    const d = iso ? new Date(iso) : null;
+    return d && !Number.isNaN(d.getTime())
+      ? d.toLocaleString('ko-KR', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+      : '';
+  };
+
+  function applyDraft(draft: TagDraft<Tag, Scoreboard>, videos: SourceVideo[], replaceUnlocked: boolean) {
+    const restored = remapDraftTags(draft.tags, videos);
+    setTags((prev) => mergeDraftTags(replaceUnlocked ? prev.filter((t) => t.locked) : prev, restored));
+    if (draft.scoreboard && typeof draft.scoreboard === 'object') {
+      setScoreboard((prev) => ({ ...prev, ...draft.scoreboard }));
+    }
+  }
+
+  /** 이미 만든 클립을 깐 다음에 부른다. 실패해도 태깅은 막지 않는다. */
+  async function restoreDraft(jobId: string, videos: SourceVideo[], lockedKeys: string[]) {
+    let view: DraftView = { draft: null, revision: 0 };
+    let serverFailed = false;
+    try {
+      view = await apiJson<DraftView>(`/highlight/fineplay-jobs/${jobId}/tag-draft`);
+    } catch {
+      serverFailed = true;
+    }
+    if (selectedIdRef.current !== jobId) return; // 그새 다른 작업을 열었다
+    const local = readLocalDraft(localStorage, jobId) as TagDraft<Tag, Scoreboard> | null;
+    const pick = newerDraft(view.draft, local) as TagDraft<Tag, Scoreboard> | null;
+    draftRevisionRef.current = view.revision || 0;
+    const decision = restoreDecision(pick, lockedKeys);
+    if (pick && decision === 'restore') {
+      applyDraft(pick, videos, false);
+      const by = pick === view.draft && view.updatedBy?.name ? ` · ${view.updatedBy.name}` : '';
+      setDraftNote(`임시저장한 태그 ${pick.tags.length}개를 불러왔습니다 (${draftWhen(pick.savedAt)}${by}).`);
+    } else if (pick && decision === 'stale') {
+      setStaleDraft(pick);
+    }
+    if (serverFailed) setDraftError('서버 임시저장을 확인하지 못했습니다. 이 브라우저에는 계속 저장합니다.');
+    // 브라우저 것이 더 새것이면(서버 저장이 끊겼던 동안) 비워 둬서 곧 서버로 다시 올린다.
+    lastDraftSigRef.current = pick && decision === 'restore' && pick === view.draft ? draftSignature(pick) : '';
+    draftReadyRef.current = jobId;
+  }
+
+  async function saveDraftToServer(jobId: string, draft: TagDraft<Tag, Scoreboard>, sig: string, force = false) {
+    if (draftRetryRef.current) { clearTimeout(draftRetryRef.current); draftRetryRef.current = null; }
+    try {
+      const res = await apiFetch(`/highlight/fineplay-jobs/${jobId}/tag-draft`, {
+        method: 'PUT',
+        body: JSON.stringify({ draft, baseRevision: draftRevisionRef.current, ...(force ? { force: true } : {}) }),
+      });
+      if (selectedIdRef.current !== jobId) return;
+      if (res.status === 409) {
+        const body = await res.json().catch(() => null);
+        setDraftConflict((body?.detail as DraftView) || { draft: null, revision: 0 });
+        return;
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const view = await res.json() as DraftView;
+      draftRevisionRef.current = view.revision;
+      lastDraftSigRef.current = sig;
+      setDraftSavedAt(new Date());
+      setDraftError('');
+      setDraftConflict(null);
+    } catch {
+      if (selectedIdRef.current !== jobId) return;
+      setDraftError('서버 임시저장이 잠깐 안 됐습니다. 이 브라우저에는 저장돼 있고, 10초 뒤 다시 저장합니다.');
+      draftRetryRef.current = setTimeout(() => {
+        if (selectedIdRef.current === jobId && draftReadyRef.current === jobId) void saveDraftToServer(jobId, draft, sig, force);
+      }, 10000);
+    }
+  }
+
+  /** 클립 생성이 끝나 태그가 클립이 됐다 — 저장본을 지운다. 못 지워도 baseClipKeys 가 달라 다시 깔리지 않는다. */
+  async function discardDraft(jobId: string) {
+    draftReadyRef.current = null;
+    if (draftRetryRef.current) { clearTimeout(draftRetryRef.current); draftRetryRef.current = null; }
+    clearLocalDraft(localStorage, jobId);
+    lastDraftSigRef.current = '';
+    draftRevisionRef.current = 0;
+    setDraftNote('');
+    setDraftSavedAt(null);
+    setStaleDraft(null);
+    try { await apiFetch(`/highlight/fineplay-jobs/${jobId}/tag-draft`, { method: 'DELETE' }); } catch { /* 위 설명 */ }
+  }
+
+  // 바뀔 때마다 이 브라우저에 바로, 서버에는 1.5초 모아서. 생성 중·충돌 중에는 서버에 안 보낸다.
+  useEffect(() => {
+    const jobId = selected?.id;
+    if (!jobId || draftReadyRef.current !== jobId || producing) return;
+    const draft = buildDraft(tags, scoreboard);
+    const sig = draftSignature(draft);
+    if (sig === lastDraftSigRef.current) return;
+    // 아직 아무것도 저장 안 했고 새 태그도 없으면 저장본을 만들지 않는다(연 작업마다 빈 줄이 생기지 않게).
+    if (!draft.tags.length && !lastDraftSigRef.current) return;
+    writeLocalDraft(localStorage, jobId, draft);
+    if (draftConflict) return;
+    const timer = setTimeout(() => { void saveDraftToServer(jobId, draft, sig); }, 1500);
+    return () => clearTimeout(timer);
+    // saveDraftToServer 는 ref 만 읽어 의존성에 넣지 않는다.
+  }, [tags, scoreboard, selected?.id, producing, draftConflict]);
+
+  /** 임시저장 상태 한 줄 + 충돌·지난 저장본 고르기. 태깅 버튼 아래에 둔다. */
+  const renderDraftStatus = () => {
+    if (!selected) return null;
+    const muted = { fontSize: 12, color: 'var(--muted, #999)' } as const;
+    return (
+      <div style={{ marginTop: 6, display: 'flex', flexDirection: 'column', gap: 4 }}>
+        {draftConflict ? (
+          <div style={{ ...muted, color: '#f59e0b', display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>
+              다른 창{draftConflict.updatedBy?.name ? `(${draftConflict.updatedBy.name})` : ''}에서 이 작업 태그를 먼저 저장했습니다
+              {draftConflict.updatedAt ? ` (${draftWhen(draftConflict.updatedAt)})` : ''}. 서버 저장을 멈췄습니다.
+            </span>
+            <button style={smallBtn} onClick={() => {
+              const other = draftConflict.draft;
+              draftRevisionRef.current = draftConflict.revision;
+              setDraftConflict(null);
+              if (other) {
+                applyDraft(other, sourceVideos, true);
+                lastDraftSigRef.current = draftSignature(other);
+                setDraftNote(`그 창의 태그 ${other.tags.length}개로 바꿨습니다.`);
+              }
+            }}>그 창 것으로 바꾸기</button>
+            <button style={smallBtn} onClick={() => {
+              const draft = buildDraft(tags, scoreboard);
+              void saveDraftToServer(selected.id, draft, draftSignature(draft), true);
+            }}>지금 화면 것으로 덮어쓰기</button>
+          </div>
+        ) : null}
+        {staleDraft ? (
+          <div style={{ ...muted, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+            <span>
+              {draftWhen(staleDraft.savedAt)} 임시저장(태그 {staleDraft.tags.length}개)이 있지만, 그 뒤 클립이 만들어져 자동으로 불러오지 않았습니다.
+            </span>
+            <button style={smallBtn} onClick={() => {
+              applyDraft(staleDraft, sourceVideos, false);
+              setDraftNote(`지난 임시저장 태그 ${staleDraft.tags.length}개를 더했습니다. 이미 만든 클립과 겹치는지 확인하세요.`);
+              setStaleDraft(null);
+            }}>그래도 불러오기</button>
+            <button style={smallBtn} onClick={() => setStaleDraft(null)}>닫기</button>
+          </div>
+        ) : null}
+        {draftError ? <span style={{ ...muted, color: '#f59e0b' }}>{draftError}</span> : null}
+        {draftNote ? <span style={muted}>{draftNote}</span> : null}
+        {!draftError && draftSavedAt ? (
+          <span style={muted}>
+            태그 임시저장됨 · {draftSavedAt.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+          </span>
+        ) : null}
+      </div>
+    );
+  };
+
   /** 이미 만든 클립을 잠긴 태그로 깐다. 클립이 하나라도 있으면 클립 추가 모드로 연다. */
   const loadExistingClips = async (jobId: string, videos: SourceVideo[]) => {
     try {
       const res = await apiJson<ExistingClips>(`/highlight/fineplay-jobs/${jobId}/existing-clips`);
       setExisting(res);
-      if (!res.clips.length) return;
+      if (!res.clips.length) {
+        await restoreDraft(jobId, videos, []);
+        return;
+      }
       const idxOf = (vid?: string | null) => Math.max(0, videos.findIndex((v) => v.videoId === vid));
       const locked: Tag[] = res.clips.map((c) => {
         const videoIdx = idxOf(c.sourceVideoId);
@@ -1123,9 +1301,12 @@ export default function FineplayJobsPage() {
       setTags(locked.sort((a, b) => (a.videoIdx - b.videoIdx) || (a.t - b.t)));
       setAppendMode(true);
       await loadPeriods(jobId);
+      await restoreDraft(jobId, videos, lockedClipKeys(locked));
     } catch (err) {
       // 못 불러오면 잠그지 못한다 — 그 상태로 일반 생성을 누르면 기존 액션이 지워지므로 막는다.
       setExistingError(errorMessage(err, '이미 만든 클립을 불러오지 못했습니다. 새로고침 후 다시 열어 주세요.', { fixed: true, context: { '작업 ID': jobId } }));
+      // 생성은 막혀도 태깅은 할 수 있다 — 임시저장은 계속 돌린다(이미 만든 클립을 모르니 지난 저장본은 손으로 불러오게 된다).
+      if (selectedIdRef.current === jobId && draftReadyRef.current !== jobId) await restoreDraft(jobId, videos, []);
     }
   };
 
@@ -1171,6 +1352,16 @@ export default function FineplayJobsPage() {
   };
 
   const selectJob = async (job: FpJob) => {
+    selectedIdRef.current = job.id;
+    draftReadyRef.current = null;
+    draftRevisionRef.current = 0;
+    lastDraftSigRef.current = '';
+    if (draftRetryRef.current) { clearTimeout(draftRetryRef.current); draftRetryRef.current = null; }
+    setDraftNote('');
+    setDraftError('');
+    setDraftSavedAt(null);
+    setDraftConflict(null);
+    setStaleDraft(null);
     setSelected(job);
     setSourceVideos([]);
     setActiveVideoIdx(0);
@@ -2021,6 +2212,8 @@ export default function FineplayJobsPage() {
         if (job.status === 'error') throw new Error(jobErrorMessage(job.error_message, '클립을 만들지 못했습니다. 다시 시도해 주세요.', { '작업 ID': selected.id }));
         setProduceMsg(job.job_metadata?.progress?.detail || '처리 중...');
       }
+      // 태그가 클립이 됐다 — 임시저장을 지운다(다시 열 때 같은 태그가 또 깔리지 않게).
+      await discardDraft(selected.id);
       await loadJobs();
       // 방금 만든 클립까지 잠긴 태그로 다시 깐다 — 같은 태그로 또 누르면 중복이 되므로.
       setTags([]);
@@ -3108,6 +3301,7 @@ export default function FineplayJobsPage() {
                 onPeriodClick={(id) => { const t = tags.find((x) => x.id === id); if (t) openPeriodEditor(t); }}
               />
               {periodMsg ? <div style={{ marginTop: 6, fontSize: 12, color: 'var(--muted, #999)' }}>{periodMsg}</div> : null}
+              {renderDraftStatus()}
               <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 12 }}>
                 <button style={btn} onClick={togglePlay}>{playing ? '⏸ 정지' : '▶ 재생'}</button>
                 <label style={{ fontSize: 12, color: 'var(--muted, #999)', display: 'flex', alignItems: 'center', gap: 6 }}>
