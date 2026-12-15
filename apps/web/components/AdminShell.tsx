@@ -5,7 +5,7 @@ import ConsoleIcon from './ConsoleIcon';
 import { ThemeToggle } from './ConsoleTheme';
 import { usePathname, useRouter } from 'next/navigation';
 import { Fragment, useEffect, useRef, useState } from 'react';
-import { apiFetch, clearCachedSessionUser, displayRole, fetchSessionUser, type SessionUser } from '../lib/api';
+import { apiFetch, clearCachedSessionUser, displayRole, fetchSessionUser, isSessionExpired, type SessionUser } from '../lib/api';
 import { clearFpaDraft, FPA_DRAFT_WARNING_MESSAGE, hasFpaDraft } from './FpaDraftGuard';
 import { SportProvider, SPORTS, useSportContext, type Sport } from './SportContext';
 import {allowWorkspaceLeave} from '../lib/workspace-leave';
@@ -404,6 +404,7 @@ function AdminShellContent({ children }: { children: React.ReactNode }) {
   const { sport, setSport } = useSportContext();
   const [user, setUser] = useState<SessionUser | null>(null);
   const [checkingSession,setCheckingSession]=useState(true);
+  const [connectionLost,setConnectionLost]=useState(false);
   const ownerRef=useRef<string|null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const sidebarToggleRef = useRef<HTMLButtonElement>(null);
@@ -447,12 +448,21 @@ function AdminShellContent({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let active = true;
     let ticket=0;
+    let retryTimer:ReturnType<typeof setTimeout>|undefined;
     const verify=async()=>{
       const current=++ticket;
       // Keep a verified workspace visible during focus/minute revalidation.
       // Initial load and account-change handlers already gate unverified content.
-      try{const data=await fetchSessionUser();if(active&&current===ticket){ownerRef.current=data.id;setUser(data);setCheckingSession(false);}}
-      catch{if(active&&current===ticket){ownerRef.current=null;setUser(null);router.replace(`/login?next=${encodeURIComponent(currentPath)}`);}}
+      try{const data=await fetchSessionUser();if(active&&current===ticket){ownerRef.current=data.id;setUser(data);setCheckingSession(false);setConnectionLost(false);clearTimeout(retryTimer);}}
+      catch(error){
+        if(!active||current!==ticket)return;
+        // 2026-12-15 사고: 확인 요청 하나가 서버에 닿지 못했는데(로그인은 유효) 로그아웃 처리 →
+        // 화면이 내려가며 저장 전 태그가 사라졌다. 서버가 401 로 답했을 때만 로그인 화면으로 보낸다.
+        if(isSessionExpired(error)){ownerRef.current=null;setUser(null);setConnectionLost(false);router.replace(`/login?next=${encodeURIComponent(currentPath)}`);return;}
+        // 연결 끊김·서버 오류: 보던 화면은 그대로 두고 알림만 띄운 뒤 10초 뒤 다시 확인한다.
+        setConnectionLost(true);
+        clearTimeout(retryTimer);retryTimer=setTimeout(()=>{void verify();},10000);
+      }
     };
     const changed=(event:Event)=>{const id=(event as CustomEvent).detail?.id;if(id!==ownerRef.current){setCheckingSession(true);setUser(null);void verify();}};
     const channel=typeof BroadcastChannel!=='undefined'?new BroadcastChannel('fpc-session'):null;
@@ -460,7 +470,7 @@ function AdminShellContent({ children }: { children: React.ReactNode }) {
     const focus=()=>{if(!document.hidden)void verify();};
     window.addEventListener('focus',focus);window.addEventListener('fpc-session-changed',changed);
     const timer=setInterval(focus,60000);void verify();
-    return () => {active=false;ticket++;clearInterval(timer);channel?.close();window.removeEventListener('focus',focus);window.removeEventListener('fpc-session-changed',changed);};
+    return () => {active=false;ticket++;clearInterval(timer);clearTimeout(retryTimer);channel?.close();window.removeEventListener('focus',focus);window.removeEventListener('fpc-session-changed',changed);};
   }, [router, currentPath]);
 
   useEffect(() => {
@@ -631,6 +641,12 @@ function AdminShellContent({ children }: { children: React.ReactNode }) {
             </div>
           </div>
         </header>
+
+        {connectionLost ? (
+          <div role="status" style={{margin:'8px 16px 0',padding:'8px 12px',borderRadius:8,fontSize:13,background:'rgba(245,158,11,.12)',border:'1px solid rgba(245,158,11,.5)',color:'var(--text-primary, inherit)'}}>
+            서버와 연결이 잠깐 끊겼습니다. 로그인은 그대로이고 작업 내용도 남아 있어요. 10초마다 다시 연결합니다.
+          </div>
+        ) : null}
 
         <div className="app-content" style={checkingSession?{visibility:'hidden',pointerEvents:'none'}:undefined} aria-hidden={checkingSession}>{user?<Fragment key={user.id}>{children}</Fragment>:null}</div>
 

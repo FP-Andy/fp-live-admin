@@ -89,21 +89,39 @@ export async function apiJson<T>(input: string, init?: RequestInit): Promise<T> 
   return response.json() as Promise<T>;
 }
 
-/** Share one /session/me request between the shell and the opening page. */
+/** 서버가 로그인이 끝났다고 답했을 때(401)만 쓰는 오류. 연결 실패·서버 오류는 이 오류가 아니다. */
+export class SessionExpiredError extends Error {
+  readonly status = 401;
+  constructor() { super('로그인이 만료되었습니다. 다시 로그인해 주세요.'); this.name = 'SessionExpiredError'; }
+}
+
+/** 서버가 "로그인 끝남(401)"이라고 답한 경우인지. 연결 끊김·5xx·응답 지연은 false. */
+export function isSessionExpired(error: unknown): boolean {
+  return error instanceof SessionExpiredError;
+}
+
+/** Share one /session/me request between the shell and the opening page.
+ *  2026-12-15: 확인 요청이 서버에 닿지 못한 것(연결 끊김·5xx)을 로그아웃으로 다루지 않는다.
+ *  저장해 둔 사용자 정보는 서버가 401 로 답했을 때만 지운다. */
 export function fetchSessionUser(): Promise<SessionUser> {
   if (!sessionUserRequest) {
-    sessionUserRequest = apiJson<SessionUser>('/session/me')
-      .then((user) => {
-        primeSessionUser(user);
-        return user;
-      })
-      .catch((error) => {
+    sessionUserRequest = (async () => {
+      const response = await apiFetch('/session/me');
+      if (response.status === 401) {
         clearCachedSessionUser();
-        throw error;
-      })
-      .finally(() => {
-        sessionUserRequest = null;
-      });
+        throw new SessionExpiredError();
+      }
+      if (!response.ok) {
+        const text = await response.text().catch(() => '');
+        throw errorFromBody(response.status, text, { url: `GET ${API_BASE}/session/me` });
+      }
+      const user: unknown = await response.json();
+      if (!isSessionUser(user)) throw new Error('로그인 정보를 읽지 못했습니다.');
+      primeSessionUser(user);
+      return user;
+    })().finally(() => {
+      sessionUserRequest = null;
+    });
   }
   return sessionUserRequest;
 }
