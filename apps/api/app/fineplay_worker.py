@@ -10,7 +10,10 @@
 
 from __future__ import annotations
 
+import json
+import logging
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -51,12 +54,86 @@ from .watermark import (
 # 매니페스트를 받아 렌더할 클립 구간 목록을 정하는 함수(태깅/AI). 범위 밖이라 주입식.
 DecideClips = Callable[[Manifest], list[ClipSpec]]
 
+logger = logging.getLogger(__name__)
+
 # 동시 렌더 수 — 인코딩이 CPU 바운드라 코어 수에 맞춰 env 로 조절 (t3.medium=2vCPU 기준 2).
 RENDER_CONCURRENCY = max(1, int(os.getenv("FINEPLAY_RENDER_CONCURRENCY", "2") or "2"))
 # 원본 presigned URL 수명 — 렌더가 길어져도 만료되지 않게 태깅 화면(6시간)과 동일.
 SOURCE_URL_EXPIRES = 21600
 # 끄면 옛 방식(무조건 통짜 다운로드) — 문제 시 즉시 회귀용.
 STREAM_SOURCE = os.getenv("FINEPLAY_STREAM_SOURCE", "1").strip().lower() not in {"0", "false", "off"}
+
+
+# ── 원본 미리 판별: 오디오·비디오가 파일 안에서 멀리 떨어진 원본 ─────────────────
+# 갤러리에서 다시 저장한 삼성 HEVC 등은 오디오와 비디오 덩어리가 파일 안에서 수백 MB
+# 떨어져 있다. 이러면 ffmpeg 스트리밍이 범위 요청을 계속 새로 열어 ~260KB/s 로 느려진다
+# (2026-12-15 fp-575: 클립 6개 31분, 통째 받으면 22개 약 2분 반). 정상 파일은 같은 시점에서
+# 두 위치가 수 MB 안이다. 32MB 는 정상(≈0~수 MB)과 문제(수백 MB) 사이의 넉넉한 중간값.
+INTERLEAVE_GAP_LIMIT = 32 * 1024 * 1024
+# 판별용 ffprobe 제한 시간 — 넘으면 판별을 포기하고 스트리밍을 유지한다(렌더를 막지 않는다).
+INTERLEAVE_PROBE_TIMEOUT = 20
+# 통째 받기 전 디스크 여유 — 원본 크기의 이 배수 + 고정 여유가 있어야 받는다.
+DOWNLOAD_DISK_FACTOR = 1.2
+DOWNLOAD_DISK_MARGIN = 2 * 1024 ** 3
+
+
+def _interleave_gap_from_probe(data: dict) -> tuple[int | None, int | None]:
+    """ffprobe json(packet+stream+format) → (비디오·오디오 패킷 위치 간격 바이트, 파일 크기).
+
+    간격은 두 스트림 패킷 위치 구간 사이의 빈 거리다(겹치면 0). 오디오/비디오 패킷이
+    없으면 None — 판별 불가.
+    """
+    kinds = {}
+    for st in data.get("streams") or []:
+        try:
+            kinds[int(st.get("index"))] = st.get("codec_type")
+        except (TypeError, ValueError):
+            continue
+    pos: dict[str, list[int]] = {"video": [], "audio": []}
+    for pk in data.get("packets") or []:
+        try:
+            kind = kinds.get(int(pk.get("stream_index")))
+            p = int(pk.get("pos"))
+        except (TypeError, ValueError):
+            continue
+        if kind in pos and p >= 0:
+            pos[kind].append(p)
+    try:
+        size: int | None = int((data.get("format") or {}).get("size"))
+    except (TypeError, ValueError):
+        size = None
+    if not pos["video"] or not pos["audio"]:
+        return None, size
+    vmin, vmax = min(pos["video"]), max(pos["video"])
+    amin, amax = min(pos["audio"]), max(pos["audio"])
+    return max(0, vmin - amax, amin - vmax), size
+
+
+def probe_interleave(target: Path | str, at: float) -> tuple[int | None, int | None]:
+    """원본 at 초 근처 2초의 오디오·비디오 패킷 위치 간격과 파일 크기. 실패하면 (None, None)."""
+    try:
+        r = subprocess.run(
+            ["ffprobe", "-v", "error",
+             "-read_intervals", f"{max(0.0, at):.3f}%+2",
+             "-show_entries", "packet=stream_index,pos:stream=index,codec_type:format=size",
+             "-of", "json", str(target)],
+            check=True, capture_output=True, text=True, timeout=INTERLEAVE_PROBE_TIMEOUT,
+        )
+        return _interleave_gap_from_probe(json.loads(r.stdout or "{}"))
+    except Exception:  # 시간 초과·ffprobe 없음·깨진 출력 모두 — 판별 때문에 렌더가 실패하면 안 된다
+        return None, None
+
+
+def _decide_download(gap: int | None, size: int | None, free: int) -> tuple[bool, str]:
+    """(통째로 받을지, 사유 문구). 판단 근거를 로그·진행 메시지에 그대로 남기려고 문구까지 만든다."""
+    if gap is None:
+        return False, "판별 못 함 — 스트리밍"
+    gap_mb = gap / 1048576
+    if gap <= INTERLEAVE_GAP_LIMIT:
+        return False, f"오디오·비디오 간격 {gap_mb:.0f}MB — 스트리밍"
+    if size is None or free < size * DOWNLOAD_DISK_FACTOR + DOWNLOAD_DISK_MARGIN:
+        return False, f"오디오·비디오 간격 {gap_mb:.0f}MB지만 디스크 여유 부족 — 스트리밍"
+    return True, f"오디오·비디오 간격 {gap_mb:.0f}MB — 통째로 받음"
 
 
 @dataclass
@@ -108,6 +185,7 @@ def process_job(
     workdir: Path | None = None,
     youtube_path: Callable[[str], Path] | None = None,
     overlay: dict | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict:
     """확정된 매니페스트 + 클립 구간으로 영상을 만들어 올리고 결과 payload 를 반환한다.
 
@@ -116,14 +194,18 @@ def process_job(
 
     overlay 는 클립에 새길 점수판·로고 설정이다({"scoreboard": {...}, "watermark": {...}}).
     없으면 아무것도 얹지 않는다(종전과 같다).
+
+    on_progress(done, total, note) 는 시작 때(done=0)와 클립이 순서대로 끝날 때마다 메인 스레드에서 불린다.
+    note 는 원본별 입력 방식 판단(스트리밍/통째 받기) — 시작 때만 채워지고 나머지는 빈 문자열.
+    콜백 예외는 렌더를 막지 않도록 삼킨다.
     """
     if workdir is not None:
         workdir.mkdir(parents=True, exist_ok=True)
         return _process_in(workdir, manifest, clip_specs, storage, pipeline_version,
-                           youtube_path, overlay)
+                           youtube_path, overlay, on_progress)
     with tempfile.TemporaryDirectory(prefix="fpc_job_") as tmp:
         return _process_in(Path(tmp), manifest, clip_specs, storage, pipeline_version,
-                           youtube_path, overlay)
+                           youtube_path, overlay, on_progress)
 
 
 def _process_in(
@@ -134,6 +216,7 @@ def _process_in(
     pipeline_version: str,
     youtube_path: Callable[[str], Path] | None = None,
     overlay: dict | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict:
     if not clip_specs:
         return build_result_payload(
@@ -176,6 +259,42 @@ def _process_in(
         if src.url is None:
             src.ensure_local(storage, work / "src" / f"{spec.source_video_id}.mp4")
         sources[spec.source_video_id] = src
+
+    # 렌더 전에 원본마다 오디오·비디오 간격을 싸게 재서, 떨어진 원본만 통째로 받는다.
+    # 판별이 실패해도(시간 초과 등) 종전처럼 스트리밍 — 렌더를 막지 않는다.
+    notes: list[str] = []
+    for vid, src in sources.items():
+        if src.local is not None or src.url is None:
+            continue
+        starts = [sp.start for sp in clip_specs if sp.source_video_id == vid]
+        at = max(starts) if starts else 0.0
+        gap, size = probe_interleave(src.url, at)
+        try:
+            free = shutil.disk_usage(work).free
+        except OSError:
+            free = 0
+        go_local, why = _decide_download(gap, size, free)
+        logger.info("원본 입력 판단 %s: %s (%.0f초 지점, 크기 %s)", vid, why, at,
+                    f"{size / 1048576:.0f}MB" if size else "?")
+        notes.append(f"원본 {vid}: {why}")
+        if go_local:
+            try:
+                src.ensure_local(storage, work / "src" / f"{vid}.mp4")
+            except Exception as exc:  # 받기 실패 — URL 로 계속(렌더 실패 시 기존 폴백이 다시 시도)
+                logger.warning("원본 통째 받기 실패 %s: %s — 스트리밍 유지", vid, exc)
+                notes.append(f"원본 {vid}: 통째 받기 실패 — 스트리밍")
+
+    # 진행 콜백은 항상 이 함수를 돌리는 스레드(메인)에서만 부른다 — 콜백이 DB 세션을 쓰므로
+    # 렌더 스레드에서 부르면 세션이 스레드 사이를 오간다.
+    def _report(done: int, note: str = "") -> None:
+        if on_progress is None:
+            return
+        try:
+            on_progress(done, len(clip_specs), note)
+        except Exception:
+            logger.exception("진행률 갱신 실패 — 무시")
+
+    _report(0, " / ".join(notes))
 
     # 오디오 유무는 원본당 1회만 프로브 (URL 프로브를 클립마다 반복하지 않게).
     for src in sources.values():
@@ -345,9 +464,15 @@ def _process_in(
     # 결과는 spec 순서 유지(클립↔씬 순서 매칭이 startTime 정렬 기반이지만 안전하게).
     if RENDER_CONCURRENCY > 1 and len(clip_specs) > 1:
         with ThreadPoolExecutor(max_workers=RENDER_CONCURRENCY) as pool:
-            outputs = list(pool.map(render_one, clip_specs))
+            outputs = []
+            for out in pool.map(render_one, clip_specs):  # spec 순서대로 도착 — 진행률은 앞에서부터 센다
+                outputs.append(out)
+                _report(len(outputs))
     else:
-        outputs = [render_one(spec) for spec in clip_specs]
+        outputs = []
+        for spec in clip_specs:
+            outputs.append(render_one(spec))
+            _report(len(outputs))
 
     return build_result_payload(
         manifest.analysis_request_id, manifest.team_id, outputs,

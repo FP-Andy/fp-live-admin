@@ -284,6 +284,26 @@ def _update_progress(db: Session, job: HighlightJob, phase: str, percent: int, d
         job.job_metadata = updated.job_metadata
 
 
+def _fineplay_render_progress(db: Session, job_id: str, label: str):
+    """process_job 의 on_progress 콜백 — 클립이 끝날 때마다 30→90% 로 올리고,
+    원본별 입력 방식 판단(스트리밍/통째 받기)은 job_metadata['source_notes'] 에 남긴다."""
+
+    def _cb(done: int, total: int, note: str) -> None:
+        job = db.get(HighlightJob, job_id)
+        if not job:
+            return
+        metadata = dict(job.job_metadata or {})
+        percent = 30 + int(60 * done / max(1, total))
+        detail = f"{label} {done}/{total}" if done else label
+        if note:
+            metadata["source_notes"] = note
+            detail = f"{detail} · {note}" if len(note) < 120 else detail
+        metadata["progress"] = _progress_payload("merging", percent, detail)
+        update_job(db, job_id, job_metadata=_json_safe(metadata))
+
+    return _cb
+
+
 def _delete_upload(video_path: str) -> None:
     if not DELETE_UPLOAD_AFTER_SUCCESS:
         return
@@ -2734,6 +2754,7 @@ def _run_fineplay_append(db: Session, job_id: str, metadata: dict, manifest: Any
                 "scoreboard": metadata.get("scoreboard"),
                 "watermark": metadata.get("watermark"),
             } if (metadata.get("scoreboard") or metadata.get("watermark")) else None,
+            on_progress=_fineplay_render_progress(db, job_id, "추가 클립 만드는 중"),
         )
     except Exception as exc:
         update_job(db, job_id, status="error", error_message=f"추가 클립 렌더/업로드 실패: {exc}")
@@ -2830,6 +2851,7 @@ def run_fineplay_produce(job_id: str) -> None:
                     "scoreboard": metadata.get("scoreboard"),
                     "watermark": metadata.get("watermark"),
                 } if (metadata.get("scoreboard") or metadata.get("watermark")) else None,
+                on_progress=_fineplay_render_progress(db, job_id, "클립 만드는 중"),
             )
         except Exception as exc:
             update_job(db, job_id, status="error", error_message=f"렌더/업로드 실패: {exc}")
