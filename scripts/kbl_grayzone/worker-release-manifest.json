@@ -97,6 +97,7 @@
     "video_pose_refit",
     "video_renderer_cpu",
     "video_safety",
+    "video_smartcut",
     "wide_cache_retention",
     "wide_clock",
     "wide_court",

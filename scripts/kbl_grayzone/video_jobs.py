@@ -174,6 +174,13 @@ def submit(case,event,player_orientation='map',allow_incomplete_crew=False):
    with (path/'runner.log').open('ab') as log:subprocess.Popen([sys.executable,str(HERE/'video_jobs.py'),'--run',job],stdin=subprocess.DEVNULL,stdout=log,stderr=log,start_new_session=True,env={**os.environ,'OPENBLAS_NUM_THREADS':'2'})
   except OSError as exc:data.update(state='failed',stage='영상 작업을 시작하지 못했습니다.',error=str(exc));atomic(path/'status.json',data);raise RuntimeError('영상 작업을 시작하지 못했습니다.') from exc
   return {'job':status(job)}
+def worker_deadline(started,last_encode_progress):
+ # Preserve the existing 30-minute deadline for normal renders. Long full
+ # encodes get time while advancing, including a grace period for verification.
+ if last_encode_progress is None:return started+1800
+ return min(started+7200,max(started+1800,last_encode_progress+900))
+
+
 def run(job):
  path=folder(job);data=read(path/'status.json');spec=read(path/'inputs.json');phases=PhaseClock()
  with lease(path/'process.lock') as mine:
@@ -199,18 +206,30 @@ def run(job):
      spec.update(renderPoseFile='render-pose.json',renderMeshFile='render-meshes.json');atomic(path/'inputs.json',spec)
     with (path/'render-error.log').open('wb') as errors:
      proc=subprocess.Popen([sys.executable,str(HERE/'video_cpu_worker.py'),str(path)],stdout=subprocess.PIPE,stderr=errors,text=True,start_new_session=True,env={**os.environ,'OPENBLAS_NUM_THREADS':'1','OMP_NUM_THREADS':'1'})
+     started=time.monotonic();last_encode_progress=None;encoded=0
+     stopped=threading.Event();timed_out=threading.Event()
      def timeout():
-      if proc.poll() is None:
-       try:os.killpg(proc.pid,signal.SIGTERM)
-       except ProcessLookupError:pass
-     watchdog=threading.Timer(1800,timeout);watchdog.daemon=True;watchdog.start()
+      while not stopped.wait(10):
+       if time.monotonic()<worker_deadline(started,last_encode_progress):continue
+       if proc.poll() is None:
+        timed_out.set()
+        try:os.killpg(proc.pid,signal.SIGTERM)
+        except ProcessLookupError:pass
+       return
+     watchdog=threading.Thread(target=timeout,daemon=True);watchdog.start()
      try:
       for line in proc.stdout:
        try:
-        progress=json.loads(line);phases.move(progress['stage']);data.update(state='running',stage=progress['stage'],phaseDurationsSeconds=phases.snapshot(),progress={'completed':progress['done'],'total':progress['total']},updatedAt=now());atomic(path/'status.json',data)
+        progress=json.loads(line)
+        if progress.get('phase')=='full-reencode' and progress['done']>encoded:
+         encoded=progress['done'];last_encode_progress=time.monotonic()
+        phases.move(progress['stage']);data.update(state='running',stage=progress['stage'],phaseDurationsSeconds=phases.snapshot(),progress={'completed':progress['done'],'total':progress['total']},updatedAt=now());atomic(path/'status.json',data)
        except (ValueError,KeyError,TypeError):pass
       code=proc.wait()
-     finally:watchdog.cancel()
+     finally:stopped.set();watchdog.join()
+    if timed_out.is_set():raise RuntimeError('영상 제작 제한 시간을 초과했습니다. 작업 진행 기록을 확인하세요.')
+    if code==-signal.SIGKILL:raise RuntimeError('영상 작업이 강제 종료됐습니다. 서버의 메모리와 작업 기록을 확인하세요.')
+    if code and data.get('stage','').startswith('원본'):raise RuntimeError('원본 영상 연결 또는 검증에 실패했습니다. 인코딩 작업 기록을 확인하세요.')
     if code:raise RuntimeError('영상 생성에 실패했습니다. 입력·카메라 경로를 확인한 뒤 다시 시도하세요.')
     phases.move('결과 검증 및 저장');result=read(path/'result.json');output=path/'output.tmp.mp4'
     if not output.is_file() or sha(output)!=result.get('videoSha256'):raise RuntimeError('완성 영상 검증에 실패했습니다.')
@@ -255,7 +274,8 @@ def run(job):
    for name in ('insert.tmp.mp4','output.tmp.mp4'):
     try:(path/name).unlink(missing_ok=True)
     except OSError:pass
-   for name in ('refit-first','refit-second'):
+   # A killed child cannot run its own smart-cut cleanup.
+   for name in ('refit-first','refit-second','smartcut.tmp'):
     try:shutil.rmtree(path/name,ignore_errors=True)
     except OSError:pass
 if __name__=='__main__' and len(sys.argv)==3 and sys.argv[1]=='--run':run(sys.argv[2])

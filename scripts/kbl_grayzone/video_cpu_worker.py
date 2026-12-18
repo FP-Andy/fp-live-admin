@@ -6,9 +6,8 @@ No object detection, inference, network access, or source data mutation occurs.
 import hashlib,json,math,os,subprocess,sys,types
 from pathlib import Path
 import cv2,numpy as np
-# One core is the target: the review video is due the next morning while the API,
-# recording and analysts' saves share the app server. Encoders, filters and OpenCV
-# all honour this cap; the renderer is single-threaded already.
+# Keep rendering on one core by default on the shared server. Only the full
+# encode of a large or long clip can opt into two threads automatically.
 THREADS=max(1,int(os.environ.get('KBL_VIDEO_THREADS','1')))
 cv2.setNumThreads(THREADS)
 from PIL import Image,ImageDraw,ImageFont
@@ -18,7 +17,7 @@ from video_safety import position_only
 def sha(path):
  with Path(path).open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
 def read(path):return json.loads(Path(path).read_text())
-def emit(stage,done=0,total=0):print(json.dumps({'stage':stage,'done':done,'total':total},ensure_ascii=False),flush=True)
+def emit(stage,done=0,total=0,**detail):print(json.dumps({'stage':stage,'done':done,'total':total,**detail},ensure_ascii=False),flush=True)
 def mesh_data(scene,pose,assets,library,player_orientation='map'):
  if player_orientation not in ('map','source'):raise ValueError('선수 자세 적용 방식을 확인하세요.')
  verts=[];faces=[];colors=[];actors=[];offset=0;fallback=[]
@@ -111,8 +110,21 @@ def camera_plan(scene,pose,referees=None,allow_incomplete_crew=False):
    frames.append((R,-R@c,hide,b[4],a[2]*(1-u)+b[2]*u))
  return frames,K,R0,t0
 
+def encode_with_progress(cmd,stage,total):
+ """FFmpeg progress is a small key/value stream. Never buffer the video."""
+ last=0
+ with subprocess.Popen(cmd,stdout=subprocess.PIPE,text=True) as proc:
+  for line in proc.stdout:
+   key,_,value=line.partition('=')
+   if key!='frame' or not value.strip().isdigit():continue
+   done=min(int(value),total)
+   if done>=last+30 or (done==total and done!=last):
+    emit(stage,done,total,phase='full-reencode');last=done
+  if proc.wait():raise subprocess.CalledProcessError(proc.returncode,cmd)
+
+
 def build_video(ffmpeg,source,insert,output,job,idx,count,n_insert):
- """Step 2: original + 3D insert. Smart-cut first; any miss rebuilds with the full re-encode.
+ """Step 2: original + 3D insert. Only try smart-cut within size and memory limits.
  Returns (outputFrames, boundary frame differences, assembly record, audioPresent)."""
  cut=idx+1;duration=n_insert/30;output=Path(output);job=Path(job)
  probe=subprocess.run([ffmpeg,'-hide_banner','-i',str(source)],capture_output=True,text=True);audio='Audio:' in probe.stderr
@@ -120,8 +132,8 @@ def build_video(ffmpeg,source,insert,output,job,idx,count,n_insert):
   vf=f'[0:v]split=2[b][a];[b]trim=end_frame={cut},setpts=N/(30*TB),setsar=1[v0];[1:v]trim=end_frame={n_insert},setpts=N/(30*TB),setsar=1[v1];[a]trim=start_frame={cut},setpts=N/(30*TB),setsar=1[v2];[v0][v1][v2]concat=n=3:v=1:a=0[v]'
   if audio:
    vf+=f';[0:a]asplit=2[ab][aa];[ab]atrim=end={cut/30:.9f},asetpts=PTS-STARTPTS[a0];anullsrc=r=48000:cl=stereo,atrim=duration={duration:.9f}[a1];[aa]atrim=start={cut/30:.9f},asetpts=PTS-STARTPTS[a2];[a0][a1][a2]concat=n=3:v=0:a=1[a]'
-  cmd=[ffmpeg,'-n','-hide_banner','-loglevel','error','-filter_threads',str(THREADS),'-threads',str(THREADS),'-i',str(source),'-threads',str(THREADS),'-i',str(insert),'-filter_complex',vf,'-map','[v]']+(['-map','[a]','-c:a','aac','-b:a','128k'] if audio else ['-an'])+['-r','30','-fps_mode','cfr','-c:v','libx264','-preset','fast','-crf','17','-pix_fmt','yuv420p','-threads',str(THREADS),'-movflags','+faststart',str(output)]
-  subprocess.run(cmd,check=True)
+  cmd=[ffmpeg,'-n','-hide_banner','-loglevel','error','-filter_threads',str(encode_threads),'-filter_complex_threads',str(encode_threads),'-progress','pipe:1','-nostats','-threads',str(encode_threads),'-i',str(source),'-threads',str(encode_threads),'-i',str(insert),'-filter_complex',vf,'-map','[v]']+(['-map','[a]','-c:a','aac','-b:a','128k'] if audio else ['-an'])+['-r','30','-fps_mode','cfr','-c:v','libx264','-preset','fast','-crf','17','-pix_fmt','yuv420p','-threads',str(encode_threads),'-movflags','+faststart',str(output)]
+  encode_with_progress(cmd,stage,count+n_insert)
  def verify(copied=()):
   subprocess.run([ffmpeg,'-hide_banner','-loglevel','error','-threads',str(THREADS),'-i',str(output),'-f','null','-'],check=True);capture=cv2.VideoCapture(str(output));actual=round(capture.get(cv2.CAP_PROP_FRAME_COUNT))
   if actual!=count+n_insert:capture.release();raise ValueError('완성 영상의 프레임 수가 원본과 일치하지 않습니다.')
@@ -139,20 +151,40 @@ def build_video(ffmpeg,source,insert,output,job,idx,count,n_insert):
   finally:original.release();capture.release()
   return actual,diffs
  import shutil,video_smartcut
- assembly={'method':'smartcut','fallbackReason':None,'splice':None,'threads':THREADS};work=job/'smartcut.tmp'
+ size=Path(source).stat().st_size+Path(insert).stat().st_size
+ available=video_smartcut.memory_headroom()
+ reason=video_smartcut.full_encode_reason(size,count+n_insert,available)
+ assembly={'method':'smartcut','fallbackReason':None,'splice':None,'threads':THREADS,
+           'inputBytes':size,'headroomBytes':available,'sizeLimitBytes':video_smartcut.MAX_SMARTCUT_BYTES}
+ work=job/'smartcut.tmp'
  # Operations switch: this file (or KBL_VIDEO_SMARTCUT=0) makes every next job use the full
  # re-encode without a redeploy or restart. Workspace runtime/ is the shared Courtside store.
  switch=Path(__file__).resolve().parents[2]/'runtime/kbl-video-smartcut.off'
- try:
-  if switch.exists() or os.environ.get('KBL_VIDEO_SMARTCUT')=='0':raise video_smartcut.Fallback('smart-cut 꺼짐(운영 스위치)')
-  splice=video_smartcut.assemble(ffmpeg,source,insert,idx,count,n_insert,audio,output,work,THREADS)
-  actual,diffs=verify(video_smartcut.copied_frame_pairs(splice,count,n_insert));assembly['splice']=splice
- except (video_smartcut.Fallback,ValueError,subprocess.CalledProcessError,OSError) as exc:
-  # Fallback rule: any precondition, join or verification miss -> rebuild with the full re-encode.
-  assembly.update(method='full-reencode',fallbackReason=str(exc)[:300]);output.unlink(missing_ok=True)
-  emit('원본 영상과 연결 · 기존 방식으로 다시 만듦',0,1)
-  full_reencode();actual,diffs=verify()
- finally:shutil.rmtree(work,ignore_errors=True)
+ if switch.exists() or os.environ.get('KBL_VIDEO_SMARTCUT')=='0':reason='disabled'
+ if not reason:
+  try:
+   splice=video_smartcut.assemble(ffmpeg,source,insert,idx,count,n_insert,audio,output,work,THREADS)
+   actual,diffs=verify(video_smartcut.copied_frame_pairs(splice,count,n_insert));assembly['splice']=splice
+  except (video_smartcut.Fallback,ValueError,subprocess.CalledProcessError,OSError,MemoryError) as exc:
+   reason='smartcut-failed'
+   assembly['fallbackReason']=str(exc)[:300] or type(exc).__name__
+   output.unlink(missing_ok=True)
+  finally:shutil.rmtree(work,ignore_errors=True)
+ if reason:
+  # Leave the exception scope and release smart-cut buffers before encoding.
+  label={'large-input':'대용량','long-input':'긴 영상','low-memory':'메모리 보호',
+         'disabled':'운영 설정','smartcut-failed':'빠른 연결 실패'}[reason]
+  stage=f'원본 영상과 연결 · {label} 전체 인코딩'
+  encode_threads=THREADS
+  if (reason in ('large-input','long-input') and 'KBL_VIDEO_THREADS' not in os.environ
+      and (available is None or available>=video_smartcut.ENCODER_RESERVE)):
+   encode_threads=min(2,os.cpu_count() or 1)
+  assembly.update(method='full-reencode',reason=reason,threads=encode_threads,
+                  fallbackReason=assembly['fallbackReason'] or reason)
+  emit(stage,0,count+n_insert)
+  full_reencode()
+  emit('원본 연결 결과 검증',0,1)
+  actual,diffs=verify()
  return actual,diffs,assembly,audio
 
 def main(job_dir):
@@ -168,7 +200,9 @@ def main(job_dir):
  if not ok:raise ValueError('선택한 중계 프레임을 읽지 못했습니다.')
  orientation=data.get('playerOrientation','map');mesh,fallback=mesh_data(scene,pose,assets,library,orientation);frames,K,R,t=camera_plan(scene,pose,data.get('referees'),data.get('allowIncompleteCrew',False));context=types.ModuleType('video_scene_context');context.pose=pose;context.scene=scene;context.R=R;context.t=t;sys.modules['video_scene_context']=context
  import video_renderer_cpu as render
- render.prepare(mesh,{});font=ImageFont.truetype(data['fontPath'],34);insert=job/'insert.tmp.mp4';output=job/'output.tmp.mp4'
+ render.prepare(mesh,{})
+ del mesh,assets,library  # prepare owns the arrays needed by draw()
+ font=ImageFont.truetype(data['fontPath'],34);insert=job/'insert.tmp.mp4';output=job/'output.tmp.mp4'
  command=[ffmpeg,'-n','-hide_banner','-loglevel','error','-f','rawvideo','-pix_fmt','bgr24','-s','1920x1080','-r','30','-i','-','-an','-c:v','libx264','-preset','veryfast','-crf','17','-pix_fmt','yuv420p','-threads',str(THREADS),str(insert)]
  proc=subprocess.Popen(command,stdin=subprocess.PIPE);emit('3D 장면 생성',0,len(frames))
  try:
