@@ -386,7 +386,9 @@ def run_tick(
         state.idle_since = None
     state.last_state = "running"
     state.start_pending_reason = None
-    state.idle_stop_at = None
+    if not (state.last_stop_requested_at and now - state.last_stop_requested_at < timedelta(minutes=15)):
+        # 끈 직후 상태가 잠깐 running 으로 보여도 시간 상한 기록은 지우지 않는다(지우면 남은 경기로 다시 켜짐).
+        state.idle_stop_at = None
 
     work = collect_media_work(db, gateway, recordings)
     state.open_matches = work.open_matches
@@ -461,7 +463,7 @@ def run_tick(
                                      f"취소됩니다. ({_kst(now)})")
             else:
                 _safe_notify(notify, f"FLA 목록에 보관 안 된 경기가 없어 미디어 서버를 {settings.grace_minutes}분 뒤 끕니다. "
-                                     f"그 사이 경기를 만들거나 보관을 되돌리면 취소됩니다. ({_kst(now)})")
+                                     f"그 사이 경기를 만들거나 송출을 시작하면 취소됩니다. ({_kst(now)})")
             return outcome
         if now - state.warned_at < timedelta(minutes=settings.grace_minutes):
             return finish(TickResult("warning", state=media_state, work=work.summary()))

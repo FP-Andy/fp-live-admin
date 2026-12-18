@@ -150,6 +150,18 @@ class IdleCapTests(_Base):
         self.tick(240)
         self.assertIsNone(self.state().idle_stop_at)
 
+    def test_stale_running_right_after_cap_stop_does_not_restart(self):
+        self.decisions(range(0, 191))  # 190분에 끔
+        self.fake.state = "running"  # 끈 직후 상태가 잠깐 running 으로 보임
+        self.tick(191)
+        self.assertIsNotNone(self.state().idle_stop_at)
+        self.fake.state = "stopping"
+        self.assertEqual(self.tick(192).decision, "not_running")
+        self.fake.state = "stopped"
+        for minute in range(193, 240):
+            self.tick(minute)
+        self.assertEqual(self.fake.count("start"), 0)
+
     def test_manual_start_clears_cap_stop(self):
         self.decisions(range(0, 191))
         with SessionLocal() as db:
