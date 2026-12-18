@@ -14,6 +14,11 @@ class VideoJobTests(unittest.TestCase):
  def test_bad_id_is_rejected(self):
   for value in ('../other','a'*23,'z'*24):
    with self.assertRaises(ValueError):jobs.folder(value)
+ def test_full_encode_deadline_only_extends_on_progress_and_is_bounded(self):
+  self.assertEqual(jobs.worker_deadline(0,None),1800)
+  self.assertEqual(jobs.worker_deadline(0,10),1800)
+  self.assertEqual(jobs.worker_deadline(0,1600),2500)
+  self.assertEqual(jobs.worker_deadline(0,7000),7200)
  def test_queued_interrupted_when_runner_gone(self):
   p=jobs.folder(self.job);p.mkdir();(p/'status.json').write_text(json.dumps({'jobId':self.job,'state':'queued','_createdEpoch':0}))
   self.assertEqual(jobs.status(self.job)['state'],'interrupted')
@@ -25,6 +30,16 @@ class VideoJobTests(unittest.TestCase):
   with lease(self.root/'worker.lock') as held:
    self.assertTrue(held);jobs.run(self.job)
   data=jobs.status(self.job);self.assertEqual(data['state'],'failed');self.assertIn('다른 영상',data['error']);self.assertFalse((p/'result.json').exists())
+ def test_killed_child_drops_only_scratch_and_reports_termination(self):
+  p=jobs.folder(self.job);p.mkdir()
+  (p/'status.json').write_text(json.dumps({'jobId':self.job,'state':'queued','caseId':'case-a','eventId':'review-1'}))
+  (p/'inputs.json').write_text('{"fingerprint":"matched"}')
+  (p/'smartcut.tmp').mkdir();(p/'smartcut.tmp'/'all.h264').write_bytes(b'partial')
+  with patch.object(jobs,'inputs',return_value={'fingerprint':'matched'}),patch.object(jobs.subprocess,'Popen') as launch:
+   launch.return_value.stdout=[];launch.return_value.wait.return_value=-jobs.signal.SIGKILL
+   jobs.run(self.job)
+  self.assertFalse((p/'smartcut.tmp').exists());self.assertTrue((p/'inputs.json').exists())
+  self.assertIn('강제 종료',jobs.status(self.job)['error'])
  def test_disabled_blocks_before_any_input(self):
   with patch.dict(jobs.os.environ,{'KBL_VIDEO_RENDER_ENABLED':'0'}),patch.object(jobs,'inputs') as inputs:
    with self.assertRaises(RuntimeError):jobs.submit('case-a','review-1')
