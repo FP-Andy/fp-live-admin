@@ -28,6 +28,17 @@
 
 판단 상태는 ``media_auto_stop_state`` 한 행. 새 표라 시작 때 ``create_all`` 이 만든다(손 DDL 없음).
 기본 꺼짐(``MEDIA_AUTO_STOP_ENABLED=1`` 일 때만 돈다) — 되돌리기는 이 값을 0 으로.
+
+12-18 추가(승준):
+
+- **시간 상한**: 보관 안 된 경기가 남아 있어도 스트림·녹화가 ``idle_cap_minutes``(기본 3시간) 동안 없으면
+  같은 순서(예고 → 유예 → 끔)로 끈다. 경기 뒤 보관을 잊어 서버가 며칠 켜져 있던 일(12-15~17) 방지.
+  HLS 는 ``delete_segments`` 실시간 전용이라 경기 뒤 다시 보기는 미디어 서버를 거치지 않는다.
+  시계는 마지막 스트림·녹화, 켜진 시각, 가장 최근에 만든 보관 안 된 경기 중 늦은 쪽부터 잰다.
+  이렇게 끈 뒤에는 남아 있던 경기로 다시 켜지 않는다(그 뒤 새로 만든 경기만 켜는 이유).
+- **경기 전후 보호**: 일정 표(``schedule_entries``)에 경기 ``schedule_lead_minutes``(60분) 전부터
+  시작 ``schedule_after_minutes``(30분) 뒤 사이인 경기가 있으면 끄지 않는다. 일정 60분 전 알림 때
+  꺼져 있으면 켜는 일(``main._schedule_media_auto_start_if_due``)과 짝 — FLA 경기를 만들기 전에 꺼지지 않게.
 """
 from __future__ import annotations
 
@@ -46,7 +57,7 @@ from sqlalchemy.orm import Mapped, Session, mapped_column
 from .db import Base
 from .gpu_auto_stop import (HOLD_MAX_CHOSEN_MINUTES, HOLD_MAX_MINUTES, KST_OFFSET, STOPPED_STATES,
                             STOPPING_STATES, next_kst_midnight, slack_notifier)
-from .models import AuditLog, Match
+from .models import AuditLog, Match, ScheduleEntry
 
 logger = logging.getLogger("media_auto_stop")
 
@@ -56,6 +67,9 @@ SPORT_LABELS = {"FOOTBALL": "축구", "FUTSAL": "풋살", "BASKETBALL": "농구"
 # 게이트웨이 status.sh 가 내는 상태 중 "스트림을 받는 중·받으려는 중"
 GATEWAY_LIVE = ("RUNNING", "RETRYING")
 DEFAULT_RECORDING_URL = "http://recording:8010"
+# 시간 상한으로 끌 때 감사 로그·결과에 남기는 이유 값
+STOP_REASON_EMPTY = "list_empty"
+STOP_REASON_IDLE = "idle_cap"
 
 
 def _flag(name: str, default: str) -> bool:
@@ -85,6 +99,13 @@ class Settings:
     slack_webhook_url: str = ""
     # 빈 값이면 녹화 확인을 건너뛴다(녹화 컨테이너가 없는 환경).
     recording_url: str = DEFAULT_RECORDING_URL
+    # 보관 안 된 경기가 있어도 스트림·녹화가 이만큼 없으면 끈다. 0 이면 쓰지 않는다.
+    idle_cap_minutes: int = 180
+    # 일정 경기 시작 몇 분 전부터 끄지 않는지(일정 알림과 같은 값) / 시작 몇 분 뒤까지.
+    schedule_lead_minutes: int = 60
+    schedule_after_minutes: int = 30
+    # 일정 60분 전 알림 때 꺼져 있으면 켠다.
+    schedule_start: bool = True
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -101,7 +122,15 @@ class Settings:
                 or os.getenv("SYSTEM_MONITOR_SLACK_WEBHOOK_URL", "").strip()
             ),
             recording_url=os.getenv("MEDIA_AUTO_STOP_RECORDING_URL", DEFAULT_RECORDING_URL).strip().rstrip("/"),
+            idle_cap_minutes=_int("MEDIA_AUTO_STOP_IDLE_CAP_MINUTES", 180, 0),
+            schedule_lead_minutes=_int("SCHEDULE_SLACK_REMINDER_MINUTES", 60, 1),
+            schedule_after_minutes=_int("MEDIA_AUTO_STOP_SCHEDULE_AFTER_MINUTES", 30, 0),
+            schedule_start=_flag("MEDIA_SCHEDULE_START_ENABLED", "1"),
         )
+
+    @property
+    def schedule_start_active(self) -> bool:
+        return self.enabled and self.schedule_start
 
 
 class MediaAutoStopState(Base):
@@ -122,6 +151,10 @@ class MediaAutoStopState(Base):
     last_start_requested_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_manual_stop_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     start_pending_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 스트림·녹화가 마지막으로 없어진 시각(시간 상한 시계). 스트림이 있으면 비운다.
+    idle_since: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # 시간 상한으로 끈 시각. 다시 켜질 때까지 남아 있던 경기로는 켜지 않는다.
+    idle_stop_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     hold_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     hold_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     hold_by: Mapped[str | None] = mapped_column(String, nullable=True)
@@ -183,6 +216,47 @@ def count_open_matches(db: Session) -> dict[str, int]:
     rows = (fla_open_query(db).with_entities(Match.sport, func.count(Match.id))
             .group_by(Match.sport).order_by(None).all())
     return {sport: int(count) for sport, count in rows}
+
+
+def newest_open_created_at(db: Session) -> datetime | None:
+    return fla_open_query(db).with_entities(func.max(Match.created_at)).order_by(None).scalar()
+
+
+def schedule_leagues() -> set[str]:
+    """일정 알림에 미디어 서버를 붙이는 리그(main.SCHEDULE_MEDIA_SERVER_LEAGUES 와 같은 env)."""
+    return {item.strip().upper() for item in os.getenv("SCHEDULE_MEDIA_SERVER_LEAGUES", "*").split(",") if item.strip()}
+
+
+def schedule_needs_media(row: ScheduleEntry, leagues: set[str] | None = None) -> bool:
+    leagues = schedule_leagues() if leagues is None else leagues
+    return "*" in leagues or (row.league or "").strip().upper() in leagues
+
+
+def schedule_kickoff_utc(row: ScheduleEntry) -> datetime | None:
+    """일정의 날짜·시각(한국 시간 문자열)을 UTC naive 로."""
+    try:
+        kst = datetime.strptime(f"{row.match_date} {row.kickoff_time}", "%Y-%m-%d %H:%M")
+    except (TypeError, ValueError):
+        return None
+    return kst - KST_OFFSET
+
+
+def schedule_rows_near(db: Session, now: datetime, *, before_minutes: int,
+                       after_minutes: int) -> list[tuple[ScheduleEntry, datetime]]:
+    """시작 ``before_minutes`` 전 ≤ 지금 < 시작 ``after_minutes`` 뒤인 일정(미디어 서버가 필요한 리그만)."""
+    kst_today = (now + KST_OFFSET).date()
+    dates = [(kst_today + timedelta(days=offset)).strftime("%Y-%m-%d") for offset in (-1, 0, 1)]
+    leagues = schedule_leagues()
+    found = []
+    rows = (db.query(ScheduleEntry).filter(ScheduleEntry.match_date.in_(dates))
+            .order_by(ScheduleEntry.match_date.asc(), ScheduleEntry.kickoff_time.asc()).all())
+    for row in rows:
+        kickoff = schedule_kickoff_utc(row)
+        if kickoff is None or not schedule_needs_media(row, leagues):
+            continue
+        if kickoff - timedelta(minutes=before_minutes) <= now < kickoff + timedelta(minutes=after_minutes):
+            found.append((row, kickoff))
+    return found
 
 
 def gateway_live_count(status: dict) -> int:
@@ -301,8 +375,10 @@ def run_tick(
             or now - previous_check > timedelta(minutes=20)):
         # 처음 보았거나(녹화 sidecar·사람이 켬) 관측이 오래 끊김 → 지금 막 켜진 것으로 본다(늦게 끄는 쪽).
         state.running_since = now
+        state.idle_since = None
     state.last_state = "running"
     state.start_pending_reason = None
+    state.idle_stop_at = None
 
     work = collect_media_work(db, gateway, recordings)
     state.open_matches = work.open_matches
@@ -310,6 +386,10 @@ def run_tick(
     state.streams = work.streams
     state.stream_detail = work.stream_text()
     state.stream_unknown_since = (state.stream_unknown_since or now) if work.stream_unknown else None
+    if work.streams:
+        state.idle_since = None
+    elif not work.stream_unknown:
+        state.idle_since = state.idle_since or now
 
     def cancel_warning() -> bool:
         if state.warned_at is None:
@@ -317,9 +397,18 @@ def run_tick(
         state.warned_at = None
         return True
 
+    stop_reason = STOP_REASON_EMPTY
     if work.open_matches:
-        cancelled = cancel_warning()
-        return finish(TickResult("warn_cancelled" if cancelled else "matches_open", state=media_state, work=work.summary()))
+        idle_from = None
+        if not work.streams and state.idle_since is not None and settings.idle_cap_minutes > 0:
+            newest = newest_open_created_at(db)
+            idle_from = max(value for value in (state.idle_since, state.running_since, newest) if value is not None)
+        if idle_from is None or now - idle_from < timedelta(minutes=settings.idle_cap_minutes):
+            cancelled = cancel_warning()
+            return finish(TickResult("warn_cancelled" if cancelled else "matches_open", state=media_state,
+                                     work=work.summary()))
+        # 경기는 남아 있지만 스트림·녹화가 상한 넘게 없음 → 아래 끄기 순서로.
+        stop_reason = STOP_REASON_IDLE
 
     if work.streams:
         cancelled = cancel_warning()
@@ -330,6 +419,11 @@ def run_tick(
         return finish(TickResult("stream_unknown", state=media_state, work=work.summary(),
                                  error=f"스트림 확인 실패: {work.stream_text()}"))
     # (unknown_minutes 넘게 계속 확인이 안 되면 받는 스트림 없음으로 보고 아래로 진행한다.)
+
+    if schedule_rows_near(db, now, before_minutes=settings.schedule_lead_minutes,
+                          after_minutes=settings.schedule_after_minutes):
+        cancel_warning()
+        return finish(TickResult("schedule_window", state=media_state, work=work.summary()))
 
     if hold_active(state, now):
         cancel_warning()
@@ -346,14 +440,24 @@ def run_tick(
         if state.warned_at is None:
             state.warned_at = now
             outcome = finish(TickResult("warned", warned=True, state=media_state, work=work.summary()))
-            _safe_notify(notify, f"FLA 목록에 보관 안 된 경기가 없어 미디어 서버를 {settings.grace_minutes}분 뒤 끕니다. "
-                                 f"그 사이 경기를 만들거나 보관을 되돌리면 취소됩니다. ({_kst(now)})")
+            if stop_reason == STOP_REASON_IDLE:
+                _safe_notify(notify, f"보관 안 된 경기가 {work.open_matches}개 있지만 "
+                                     f"{_hours_text(settings.idle_cap_minutes)} 동안 스트림·녹화가 없어 미디어 서버를 "
+                                     f"{settings.grace_minutes}분 뒤 끕니다. 그 사이 송출을 시작하거나 경기를 만들면 "
+                                     f"취소됩니다. ({_kst(now)})")
+            else:
+                _safe_notify(notify, f"FLA 목록에 보관 안 된 경기가 없어 미디어 서버를 {settings.grace_minutes}분 뒤 끕니다. "
+                                     f"그 사이 경기를 만들거나 보관을 되돌리면 취소됩니다. ({_kst(now)})")
             return outcome
         if now - state.warned_at < timedelta(minutes=settings.grace_minutes):
             return finish(TickResult("warning", state=media_state, work=work.summary()))
 
     # stop 직전에 목록을 한 번 더 센다(판단과 stop 사이에 생긴 경기를 놓치지 않게).
-    if fla_open_query(db).order_by(None).count():
+    # 시간 상한으로 끄는 중이면 남은 경기는 이미 알고 있으니 이 판단에서 새로 생긴 경기만 본다.
+    recheck = fla_open_query(db)
+    if stop_reason == STOP_REASON_IDLE:
+        recheck = recheck.filter(Match.created_at > state.idle_since)
+    if recheck.order_by(None).count():
         cancel_warning()
         return finish(TickResult("warn_cancelled", state=media_state, work=work.summary()))
 
@@ -367,6 +471,7 @@ def run_tick(
     state.last_stop_requested_at = now
     state.running_since = None
     state.warned_at = None
+    state.idle_stop_at = now if stop_reason == STOP_REASON_IDLE else None
     state.last_state = str(result.get("state") or "stopping").lower() if isinstance(result, dict) else "stopping"
     db.add(AuditLog(
         action="MEDIA_EC2_AUTO_STOP",
@@ -375,6 +480,9 @@ def run_tick(
         actor_name="미디어 서버 자동 끄기",
         severity="WARN",
         details={
+            "reason": stop_reason,
+            "idle_cap_minutes": settings.idle_cap_minutes if stop_reason == STOP_REASON_IDLE else None,
+            "idle_since": state.idle_since.isoformat() if state.idle_since else None,
             "grace_minutes": settings.grace_minutes,
             "work": work.summary(),
             "stream_unknown_since": state.stream_unknown_since.isoformat() if state.stream_unknown_since else None,
@@ -383,18 +491,31 @@ def run_tick(
         },
         created_at=now,
     ))
-    outcome = finish(TickResult("stopped", stopped=True, state=media_state, work=work.summary()))
-    _safe_notify(notify, f"FLA 목록이 비어 미디어 서버를 껐습니다. 경기를 만들면 다시 켜집니다(약 2분). ({_kst(now)})")
+    outcome = finish(TickResult("stopped", stopped=True, state=media_state, work=work.summary(), reason=stop_reason))
+    if stop_reason == STOP_REASON_IDLE:
+        _safe_notify(notify, f"{_hours_text(settings.idle_cap_minutes)} 동안 스트림·녹화가 없어 미디어 서버를 껐습니다"
+                             f"(보관 안 된 경기 {work.open_matches}개는 그대로). 새 경기를 만들거나 System Control 에서 "
+                             f"켜면 다시 켜집니다. ({_kst(now)})")
+    else:
+        _safe_notify(notify, f"FLA 목록이 비어 미디어 서버를 껐습니다. 경기를 만들면 다시 켜집니다(약 2분). ({_kst(now)})")
     return outcome
+
+
+def _hours_text(minutes: int) -> str:
+    return f"{minutes // 60}시간" if minutes % 60 == 0 else f"{minutes}분"
 
 
 def _start_reason(db: Session, state: MediaAutoStopState, recordings_active: int) -> str | None:
     manual_last = bool(state.last_manual_stop_at and (state.last_stop_requested_at is None
                                                       or state.last_manual_stop_at >= state.last_stop_requested_at))
     query = fla_open_query(db)
-    if manual_last:
+    cutoff = state.last_manual_stop_at if manual_last else None
+    if state.idle_stop_at and (cutoff is None or state.idle_stop_at > cutoff):
+        # 시간 상한으로 끈 뒤에도 남아 있던 경기로는 다시 켜지 않는다.
+        cutoff = state.idle_stop_at
+    if cutoff is not None:
         # 손으로 끈 뒤에는 그 뒤에 새로 만든 경기만 켜는 이유가 된다.
-        query = query.filter(Match.created_at > state.last_manual_stop_at)
+        query = query.filter(Match.created_at > cutoff)
     row = query.order_by(Match.created_at.desc()).first()
     if row is not None:
         return f"보관 안 된 경기({row.name or row.id})"
@@ -467,6 +588,19 @@ def note_manual_start(db: Session, now: datetime) -> None:
     state.last_start_requested_at = now
     state.last_stop_requested_at = None
     state.last_manual_stop_at = None
+    state.idle_stop_at = None
+    state.idle_since = None
+    state.warned_at = None
+    state.start_pending_reason = None
+    state.updated_at = now
+
+
+def note_schedule_start(db: Session, now: datetime) -> None:
+    """일정 60분 전 알림이 켰을 때. 켠 직후 유지 시간·시간 상한 시계를 여기서부터 잰다."""
+    state = load_state(db)
+    state.last_start_requested_at = now
+    state.idle_stop_at = None
+    state.idle_since = None
     state.warned_at = None
     state.start_pending_reason = None
     state.updated_at = now
@@ -510,13 +644,23 @@ def status_line(state: MediaAutoStopState | None, now: datetime, settings: Setti
         return "아직 확인 전"
     last = (state.last_state or "").lower()
     if last in STOPPED_STATES:
-        return "꺼짐 — 경기를 만들면 자동으로 켜짐" if settings.auto_start else "꺼짐"
+        if not settings.auto_start:
+            return "꺼짐"
+        if settings.schedule_start:
+            return "꺼짐 — 경기를 만들거나 일정 1시간 전이면 자동으로 켜짐"
+        return "꺼짐 — 경기를 만들면 자동으로 켜짐"
     if last in STOPPING_STATES:
         return "끄는 중" + (" — 꺼지면 다시 켬" if state.start_pending_reason else "")
     if last == "pending":
         return "켜는 중 (약 2분)"
     if last != "running":
         return "상태 확인 안 됨"
+    if state.last_decision == "schedule_window" and not state.streams:
+        return "경기 일정 전후 — 켜 둠"
+    if state.open_matches and state.warned_at:
+        left = max(0, int(((state.warned_at + timedelta(minutes=settings.grace_minutes)) - now).total_seconds()))
+        return (f"보관 안 된 경기 {state.open_matches}개, 스트림·녹화 {_hours_text(settings.idle_cap_minutes)} 없음"
+                f" — {max(1, -(-left // 60))}분 뒤 끔")
     if state.open_matches:
         return f"보관 안 된 경기 {state.open_matches}개 — 켜 둠" + (f" ({state.open_detail})" if state.open_detail else "")
     if state.streams:
@@ -545,6 +689,9 @@ def status_payload(db: Session, now: datetime, settings: Settings) -> dict[str, 
         "enabled": settings.enabled,
         "auto_start": settings.enabled and settings.auto_start,
         "grace_minutes": settings.grace_minutes,
+        "idle_cap_minutes": settings.idle_cap_minutes,
+        "schedule_start": settings.schedule_start_active,
+        "idle_since": iso(state.idle_since) if state else None,
         "check_seconds": settings.check_seconds,
         "slack_configured": bool(settings.slack_webhook_url),
         "line": status_line(state, now, settings),
