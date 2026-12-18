@@ -96,6 +96,34 @@ class IdleCapTests(_Base):
         decisions = self.decisions(range(184, 380))
         self.assertTrue(all(decisions[m] == "matches_open" for m in range(184, 363)))
         self.assertEqual(decisions[363], "warned")
+        self.assertEqual(decisions[373], "stopped")  # 예고 전에 만든 경기는 재확인에서 취소 사유가 아니다
+
+    def test_match_made_while_idle_still_stops_once(self):
+        # 12-18 검증 결함: 쉬는 중에 만든 경기가 재확인 때마다 취소를 일으켜 끝없이 예고만 반복.
+        self.add_match(10)
+        decisions = self.decisions(range(0, 400))
+        self.assertEqual(decisions[190], "warned")
+        self.assertEqual(decisions[200], "stopped")
+        self.assertEqual(self.fake.count("stop"), 1)
+        self.assertEqual(len(self.notices), 2)
+
+    def test_match_made_during_grace_cancels(self):
+        decisions = self.decisions(range(0, 185))
+        self.assertEqual(decisions[180], "warned")
+        self.add_match(185)
+        self.assertEqual(self.tick(185).decision, "warn_cancelled")
+        self.assertEqual(self.fake.count("stop"), 0)
+
+    def test_legacy_recording_container_keeps_server_on(self):
+        def legacy():
+            raise mas.LegacyRecordingHealth("녹화 컨테이너가 옛 버전(active 없음) — 다시 빌드 필요")
+        self.recordings = legacy
+        self.archive_all()
+        decisions = self.decisions(range(0, 300))
+        self.assertTrue(all(decisions[m] == "recording_legacy" for m in range(0, 300)), set(decisions.values()))
+        self.assertEqual(self.fake.count("stop"), 0)
+        self.assertIsNone(self.state().idle_since)
+        self.assertIn("옛 버전", mas.status_line(self.state(), T0, self.settings))
 
     def test_unknown_stream_does_not_start_clock(self):
         self.gateway_fail = True
@@ -208,6 +236,7 @@ class ScheduleStartTests(_Base):
             patch.object(main, "SCHEDULE_SLACK_WEBHOOK_URL", "https://hooks.test/x"),
             patch.object(main, "SCHEDULE_MEDIA_SERVER_LEAGUES", {"*"}),
             patch.object(main, "_send_schedule_slack", side_effect=self._fake_send),
+            patch.object(main, "_schedule_media_start_failed_at", None),
         ):
             item.start()
             self.addCleanup(item.stop)
@@ -279,12 +308,23 @@ class ScheduleStartTests(_Base):
         self.cycle(60)
         self.assertIn("자동으로 켜려 했지만 실패했습니다", self.sent[0])
         self.fake.fail.clear()
-        self.cycle(59)
+        self.cycle(59)  # 5분 안에는 다시 부르지 않는다
+        self.assertEqual(self.fake.count("start"), 1)
+        self.cycle(55)
         self.assertEqual(self.fake.count("start"), 2)
         self.assertEqual(len(self.sent), 2)
         self.assertIn("다시 시도해 켰습니다", self.sent[1])
-        self.cycle(58)
+        self.cycle(54)
         self.assertEqual(self.fake.count("start"), 2)
+
+    def test_failed_start_calls_once_for_many_entries(self):
+        with SessionLocal() as db:
+            schedule(db, kst=self.KICKOFF.replace(tzinfo=None), home="B")
+            schedule(db, kst=self.KICKOFF.replace(tzinfo=None), home="C")
+        self.fake.fail.add("start")
+        outcomes = self.cycle(60)
+        self.assertEqual(self.fake.count("start"), 1)
+        self.assertEqual(set(outcomes.values()), {main.SCHEDULE_MEDIA_START_FAILED})
 
     def test_disabled_feature_does_nothing(self):
         with patch.dict(os.environ, {"MEDIA_AUTO_STOP_ENABLED": "0"}):
@@ -324,6 +364,41 @@ class ScheduleStartTests(_Base):
             result = mas.run_tick(db, now=now, settings=settings, control=main._media_control_request,
                                   gateway=self.gateway, recordings=self.recordings, notify=self.notices.append)
         self.assertEqual(result.decision, "schedule_window")
+
+
+class AutoStartFailureBackoff(_Base):
+    def test_failed_auto_start_retries_after_five_minutes(self):
+        self.fake.state = "stopped"
+        self.fake.fail.add("start")
+        decisions = [self.tick(m).decision for m in range(0, 12)]
+        self.assertEqual(decisions[0], "start_failed")
+        self.assertEqual(decisions[1:5], ["start_pending"] * 4)
+        self.assertEqual(decisions[5], "start_failed")
+        self.assertEqual(self.fake.count("start"), 3)  # 0·5·10분
+
+
+class LegacyHealthParsing(unittest.TestCase):
+    def test_old_health_without_active_is_legacy(self):
+        transport = base.httpx.MockTransport(lambda request: base.httpx.Response(200, json={"ok": True}))
+        with patch.object(mas.httpx, "Client", lambda **kw: base.REAL_CLIENT(transport=transport, **kw)):
+            with self.assertRaises(mas.LegacyRecordingHealth):
+                mas.fetch_recording_activity("http://recording.test")
+
+    def test_new_health_returns_active(self):
+        transport = base.httpx.MockTransport(lambda request: base.httpx.Response(200, json={"ok": True, "active": 2}))
+        with patch.object(mas.httpx, "Client", lambda **kw: base.REAL_CLIENT(transport=transport, **kw)):
+            self.assertEqual(mas.fetch_recording_activity("http://recording.test")["active"], 2)
+
+
+class ComposePassesSettings(unittest.TestCase):
+    """운영 compose 는 env_file 을 쓰지 않아 여기 적힌 키만 넘어간다(12-18 검증 결함)."""
+
+    def test_compose_lists_media_settings_and_minute_interval(self):
+        compose = (Path(__file__).resolve().parents[3] / "infra/app/docker-compose.yml").read_text()
+        for key in ("MEDIA_AUTO_STOP_ENABLED", "MEDIA_SCHEDULE_START_ENABLED", "MEDIA_AUTO_STOP_IDLE_CAP_MINUTES",
+                    "MEDIA_AUTO_STOP_SCHEDULE_AFTER_MINUTES", "MEDIA_AUTO_STOP_RECORDING_URL"):
+            self.assertIn(f"{key}: ${{{key}:-", compose)
+        self.assertIn("SCHEDULE_SLACK_CHECK_SECONDS: ${SCHEDULE_SLACK_CHECK_SECONDS:-60}", compose)
 
 
 class CheckIntervalDefault(unittest.TestCase):

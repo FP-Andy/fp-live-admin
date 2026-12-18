@@ -120,6 +120,8 @@ type MediaAutoStop = {
   enabled: boolean;
   auto_start?: boolean;
   grace_minutes: number;
+  idle_cap_minutes?: number;
+  schedule_start?: boolean;
   line: string;
   hold_until?: string | null;
   hold_reason?: string | null;
@@ -659,7 +661,9 @@ export default function SystemPage() {
                     <>
                       <div className="muted">
                         FLA 목록의 경기를 모두 보관하고 들어오는 스트림이 없으면 {mediaAuto.grace_minutes}분 뒤 끕니다
-                        {mediaAuto.auto_start ? ' · 경기를 만들면 다시 켭니다' : ''} · 마지막 확인 {formatKst(mediaAuto.last_checked_at)}
+                        {mediaAuto.idle_cap_minutes ? ` · 보관 안 된 경기가 있어도 스트림·녹화가 ${mediaAuto.idle_cap_minutes / 60}시간 없으면 끕니다` : ''}
+                        {mediaAuto.auto_start ? ' · 경기를 만들면 다시 켭니다' : ''}
+                        {mediaAuto.schedule_start ? ' · 일정 1시간 전에 꺼져 있으면 켭니다' : ''} · 마지막 확인 {formatKst(mediaAuto.last_checked_at)}
                       </div>
                       {mediaAuto.last_error ? <div className="muted">확인 필요: {mediaAuto.last_error}</div> : null}
                       {mediaAuto.hold_until ? (

@@ -1124,6 +1124,9 @@ def _schedule_entry_needs_media_server(row: ScheduleEntry) -> bool:
 SCHEDULE_MEDIA_START_STARTED = "started"
 SCHEDULE_MEDIA_START_ALREADY_ON = "already_on"
 SCHEDULE_MEDIA_START_FAILED = "failed"
+# 일정 켜기가 실패한 마지막 시각(UTC). 5분 안에는 다시 부르지 않는다(Lambda 장애 때 매분·일정마다 부르지 않게).
+SCHEDULE_MEDIA_START_RETRY = timedelta(minutes=5)
+_schedule_media_start_failed_at: datetime | None = None
 
 
 def _schedule_media_server_line(media_status: dict | None, start_outcome: str | None = None, *, daily: bool = False) -> str:
@@ -1303,9 +1306,11 @@ async def _schedule_media_auto_start_if_due(db: Session, now_kst: datetime) -> d
     켜지 않고 "already_on" 으로 남긴다. 끄는 중·상태 모름·켜기 실패는 남기지 않고 다음 차례에 다시 본다.
     반환: {일정 id: 결과} — 알림 문구가 쓴다.
     """
+    global _schedule_media_start_failed_at
     settings = media_auto_stop.Settings.from_env()
     if not settings.schedule_start_active or not MEDIA_CONTROL_URL:
         return {}
+    now_utc = now_kst.astimezone(timezone.utc).replace(tzinfo=None)
     outcomes: dict[str, str] = {}
     media_status: dict | None = None
     started_now = False
@@ -1325,15 +1330,20 @@ async def _schedule_media_auto_start_if_due(db: Session, now_kst: datetime) -> d
             if state in {"running", "pending"}:
                 outcome = SCHEDULE_MEDIA_START_ALREADY_ON
             elif state == "stopped":
+                if (_schedule_media_start_failed_at is not None
+                        and now_utc - _schedule_media_start_failed_at < SCHEDULE_MEDIA_START_RETRY):
+                    outcomes[str(row.id)] = SCHEDULE_MEDIA_START_FAILED
+                    continue
                 try:
                     data = await asyncio.to_thread(_media_control_request, "start")
                 except Exception as ex:
                     print(f"schedule media auto-start failed: {getattr(ex, 'detail', ex)}")
+                    _schedule_media_start_failed_at = now_utc
                     outcomes[str(row.id)] = SCHEDULE_MEDIA_START_FAILED
                     continue
+                _schedule_media_start_failed_at = None
                 started_now = True
                 outcome = SCHEDULE_MEDIA_START_STARTED
-                now_utc = now_kst.astimezone(timezone.utc).replace(tzinfo=None)
                 media_auto_stop.note_schedule_start(db, now_utc)
                 _audit(
                     db,

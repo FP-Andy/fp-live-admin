@@ -171,6 +171,7 @@ class MediaWork:
     gateway_error: str | None = None
     recordings: int | None = None
     recording_error: str | None = None
+    recording_legacy: bool = False
 
     @property
     def streams(self) -> int:
@@ -270,14 +271,20 @@ def gateway_live_count(status: dict) -> int:
     return count
 
 
+class LegacyRecordingHealth(ValueError):
+    """녹화 컨테이너가 살아 있지만 옛 버전이라 녹화 중인지 알 수 없음(/health 에 active 없음)."""
+
+
 def fetch_recording_activity(base_url: str) -> dict:
     with httpx.Client(timeout=httpx.Timeout(5.0, connect=3.0)) as client:
         response = client.get(base_url + "/health")
         response.raise_for_status()
         value = response.json()
     if not isinstance(value, dict) or not isinstance(value.get("active"), int):
-        # 예전 녹화 컨테이너(active 없음)는 녹화 중인지 알 수 없다 → 보류 쪽으로.
-        raise ValueError("녹화 상태 응답에 active 가 없음")
+        # 예전 녹화 컨테이너(active 없음)는 녹화 중인지 알 수 없다. 살아는 있으므로 "죽어서 녹화도 없다"로
+        # 볼 수 없다 → 시간이 지나도 끄지 않는다(run_tick). 배포 워크플로가 recording 을 다시 만들지 않으므로
+        # 기능을 켜기 전에 녹화 없는 시간에 손으로 다시 빌드한다.
+        raise LegacyRecordingHealth("녹화 컨테이너가 옛 버전(active 없음) — 다시 빌드 필요")
     return value
 
 
@@ -298,6 +305,7 @@ def collect_media_work(db: Session, gateway: Callable[[], dict] | None,
             work.recordings = int(recordings().get("active") or 0)
         except Exception as exc:
             work.recording_error = str(exc)[:300] or exc.__class__.__name__
+            work.recording_legacy = isinstance(exc, LegacyRecordingHealth)
     return work
 
 
@@ -414,6 +422,12 @@ def run_tick(
         cancelled = cancel_warning()
         return finish(TickResult("warn_cancelled" if cancelled else "streaming", state=media_state, work=work.summary()))
 
+    if work.recording_legacy:
+        # 옛 녹화 컨테이너: 녹화 중인지 끝내 알 수 없으니 시간이 지나도 끄지 않는다.
+        cancel_warning()
+        return finish(TickResult("recording_legacy", state=media_state, work=work.summary(),
+                                 error="녹화 컨테이너가 옛 버전이라 녹화 중인지 알 수 없어 끄지 않음 — recording 다시 빌드 필요"))
+
     if work.stream_unknown and now - state.stream_unknown_since < timedelta(minutes=settings.unknown_minutes):
         cancel_warning()
         return finish(TickResult("stream_unknown", state=media_state, work=work.summary(),
@@ -453,10 +467,12 @@ def run_tick(
             return finish(TickResult("warning", state=media_state, work=work.summary()))
 
     # stop 직전에 목록을 한 번 더 센다(판단과 stop 사이에 생긴 경기를 놓치지 않게).
-    # 시간 상한으로 끄는 중이면 남은 경기는 이미 알고 있으니 이 판단에서 새로 생긴 경기만 본다.
+    # 시간 상한으로 끄는 중이면 남은 경기는 이미 알고 있으니 예고 뒤에 새로 만든 경기만 본다
+    # (예고 전에 만든 경기는 시간 상한 시계에 이미 들어가 있다 — idle_since 기준이면 쉬는 중 만든 경기가
+    # 끝없이 취소를 일으킨다, 12-18 검증).
     recheck = fla_open_query(db)
     if stop_reason == STOP_REASON_IDLE:
-        recheck = recheck.filter(Match.created_at > state.idle_since)
+        recheck = recheck.filter(Match.created_at > (state.warned_at or now))
     if recheck.order_by(None).count():
         cancel_warning()
         return finish(TickResult("warn_cancelled", state=media_state, work=work.summary()))
@@ -561,6 +577,8 @@ def _tick_not_running(db, state, now, settings, control, recordings, notify, med
         result = control("start")
     except Exception as exc:
         logger.warning("media auto on/off: start request failed: %s", exc)
+        # 실패도 요청 시각으로 남겨 5분 뒤에 다시 시도한다(Lambda 장애 때 매분 부르지 않게).
+        state.last_start_requested_at = now
         return finish(TickResult("start_failed", state=media_state, reason=reason,
                                  error=f"켜기 요청 실패: {str(getattr(exc, 'detail', '') or exc)[:300]}"))
 
@@ -665,6 +683,8 @@ def status_line(state: MediaAutoStopState | None, now: datetime, settings: Setti
         return f"보관 안 된 경기 {state.open_matches}개 — 켜 둠" + (f" ({state.open_detail})" if state.open_detail else "")
     if state.streams:
         return f"스트림 수신 중 — 켜 둠 ({state.stream_detail})"
+    if state.last_decision == "recording_legacy":
+        return "녹화 컨테이너가 옛 버전 — 녹화 확인이 안 돼 켜 둠"
     if state.last_decision == "stream_unknown":
         return f"스트림 확인 안 됨 — 켜 둠 ({state.stream_detail})"
     if hold_active(state, now):
