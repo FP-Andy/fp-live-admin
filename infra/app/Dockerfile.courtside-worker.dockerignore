@@ -236,6 +236,7 @@
 !scripts/kbl_grayzone/test_task_duration.mjs
 !scripts/kbl_grayzone/test_video_depth.py
 !scripts/kbl_grayzone/test_video_jobs.py
+!scripts/kbl_grayzone/test_video_smartcut.py
 !scripts/kbl_grayzone/test_worker_release_manifest.py
 !scripts/kbl_grayzone/tracking_proxy.py
 !scripts/kbl_grayzone/train_broadcast_roles.py
@@ -252,6 +253,7 @@
 !scripts/kbl_grayzone/video_pose_refit.py
 !scripts/kbl_grayzone/video_renderer_cpu.py
 !scripts/kbl_grayzone/video_safety.py
+!scripts/kbl_grayzone/video_smartcut.py
 !scripts/kbl_grayzone/wide_cache_retention.py
 !scripts/kbl_grayzone/wide_clock.py
 !scripts/kbl_grayzone/wide_court.py
