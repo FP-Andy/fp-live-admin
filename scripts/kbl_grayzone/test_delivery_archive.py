@@ -1,6 +1,8 @@
 import io
 import json
 import tempfile
+import threading
+import time
 import unittest
 import zipfile
 from pathlib import Path
@@ -37,8 +39,14 @@ class DeliveryArchiveTests(unittest.TestCase):
                         patch.object(archive.report_versions,'latest_file',return_value=self.pdf),
                         patch.object(archive.report_jobs,'ROOT',self.root/'jobs'),
                         patch.object(archive.review_videos,'folder',side_effect=lambda c,e:self.folders[e]),
-                        patch.object(archive.review_videos,'inspect',side_effect=lambda c,e,j:({'poseMode':'map'},self.folders[e]/(j+'.mp4')))]
+                        patch.object(archive.review_videos,'inspect',side_effect=self.inspect),
+                        patch.object(archive,'_JOBS',{})]
         for p in self.patches: p.start(); self.addCleanup(p.stop)
+
+    def inspect(self, case, event, job, *, media_sha=None):
+        video=self.folders[event]/(job+'.mp4')
+        if media_sha:media_sha(video)
+        return {'poseMode':'map'}, video
 
     def test_streamed_zip_contains_named_folder_pdf_and_all_scenes(self):
         result=archive.plan('game066-test'); stream=Unseekable();archive.write(result,stream)
@@ -69,15 +77,17 @@ class DeliveryArchiveTests(unittest.TestCase):
         with patch.object(archive.report_jobs,'stamp',return_value='current'):
             with self.assertRaisesRegex(RuntimeError,'현재 코멘트 또는 장면'):archive.plan('game066-test')
 
-    def test_http_download_streams_zip_without_a_temporary_archive(self):
-        import threading
+    def endpoint(self):
         from http.server import ThreadingHTTPServer
-        from urllib.request import urlopen
         from serve import Handler
         server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
         thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
         self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
-        base=f'http://127.0.0.1:{server.server_port}/api/cases/game066-test/delivery-package'
+        return f'http://127.0.0.1:{server.server_port}/api/cases/game066-test/delivery-package'
+
+    def test_http_download_streams_zip_without_a_temporary_archive(self):
+        from urllib.request import urlopen
+        base=self.endpoint()
         with urlopen(base) as response:
             self.assertEqual(json.load(response)['videoCount'],2)
         with urlopen(base+'.zip') as response:
@@ -89,6 +99,74 @@ class DeliveryArchiveTests(unittest.TestCase):
             self.assertEqual(len(z.namelist()),3)
             self.assertIsNone(z.testzip())
         self.assertFalse(list(self.root.glob('*.zip')))
+
+    def test_slow_validation_returns_immediately_and_zip_does_not_rehash(self):
+        from urllib.request import urlopen
+        base=self.endpoint()
+        started=threading.Event();release=threading.Event()
+        sha=archive.review_videos.sha
+        def slow(path):
+            started.set()
+            if not release.wait(5):raise RuntimeError('blocked verification')
+            return sha(path)
+        with patch.object(archive.review_videos,'sha',side_effect=slow) as digest:
+            try:
+                with urlopen(base+'?prepare=1',timeout=2) as response:
+                    self.assertEqual(response.status,202)
+                    ticket=json.load(response)['ticket']
+                self.assertTrue(started.wait(2))
+                with urlopen(base+'?prepare=1',timeout=2) as response:
+                    self.assertEqual(json.load(response)['ticket'],ticket)
+                self.assertEqual(digest.call_count,1)
+                with self.assertRaisesRegex(RuntimeError,'만료'):
+                    archive.preparation('other-case',ticket)
+                with self.assertRaisesRegex(RuntimeError,'확인하고'):
+                    archive.preparation('game066-test',ticket).download()
+            finally:
+                release.set()
+            for _ in range(50):
+                with urlopen(base+'?ticket='+ticket,timeout=2) as response:
+                    status=json.load(response)
+                if status['ready']:break
+                time.sleep(.02)
+            self.assertTrue(status['ready'])
+            with urlopen(base+'.zip?ticket='+ticket,timeout=2) as response:
+                with zipfile.ZipFile(io.BytesIO(response.read())) as z:
+                    self.assertEqual(len(z.namelist()),3)
+                    self.assertIsNone(z.testzip())
+            self.assertEqual(digest.call_count,2)
+            with patch.object(archive,'_TTL',0),self.assertRaisesRegex(RuntimeError,'만료'):
+                archive.preparation('game066-test',ticket)
+        self.assertFalse(list(self.root.glob('*.zip')))
+
+    def test_replaced_video_or_changed_review_is_rejected_after_preparation(self):
+        job=archive._Preparation('game066-test')
+        job.run()
+        self.assertIsNone(job.error)
+        with patch.object(archive.review_videos,'inspect',side_effect=RuntimeError('changed scene')):
+            with self.assertRaisesRegex(RuntimeError,'1, 2번'):job.download()
+        old=self.folders['review-1']/('1'*24+'.mp4')
+        replacement=old.with_suffix('.new')
+        replacement.write_bytes(b'changed')
+        self.assertEqual(old.stat().st_size,replacement.stat().st_size)
+        replacement.replace(old)
+        with self.assertRaisesRegex(RuntimeError,'1번'):job.download()
+
+    def test_failed_task_does_not_start_download(self):
+        job=archive._Preparation('game066-test')
+        with patch.object(archive.report_versions,'latest_file',side_effect=ValueError('missing')):
+            job.run()
+        self.assertIn('PDF',job.error)
+        with self.assertRaisesRegex(RuntimeError,'PDF'):job.download()
+
+    def test_change_between_download_and_stream_is_detected(self):
+        job=archive._Preparation('game066-test')
+        job.run()
+        package=job.download()
+        (self.folders['review-1']/('1'*24+'.mp4')).write_bytes(b'updated')
+        stream=Unseekable()
+        with self.assertRaisesRegex(OSError,'변경'):archive.write(package,stream)
+        self.assertFalse(zipfile.is_zipfile(stream.buffer))
 
 
 if __name__=='__main__':unittest.main()

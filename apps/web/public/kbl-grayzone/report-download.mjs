@@ -10,6 +10,20 @@ export function reportFilename(match) {
   return `KBL 경기${number} ${home} vs ${away} - 경기 판독 리포트.pdf`;
 }
 
+// Poll a small status response. The browser streams the ZIP directly to disk.
+export async function prepareDelivery(caseId, api, onProgress, wait = ms => new Promise(resolve => setTimeout(resolve, ms))) {
+  const path = `/api/cases/${encodeURIComponent(caseId)}/delivery-package`;
+  let result = await api(path + '?prepare=1');
+  while (result.ready === false) {
+    if (!result.ticket) throw Error('ZIP 검증 정보를 확인할 수 없습니다.');
+    onProgress(result.completed, result.total);
+    await wait(2000);
+    result = await api(path + '?ticket=' + encodeURIComponent(result.ticket));
+  }
+  if (!result.ready || !result.folder || !result.videoCount) throw Error('전달 자료가 준비되지 않았습니다.');
+  return {...result, href: path + '.zip' + (result.ticket ? '?ticket=' + encodeURIComponent(result.ticket) : '')};
+}
+
 // Blob downloads also work with local servers started before the filename-header change.
 export function bindReportDownload(link, caseId, onError) {
   link.addEventListener('click', async event => {

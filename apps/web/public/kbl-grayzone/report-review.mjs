@@ -1,5 +1,5 @@
 import {mountFlow,flowUrl} from './review-flow.mjs';
-import {bindReportDownload} from './report-download.mjs';
+import {bindReportDownload,prepareDelivery} from './report-download.mjs';
 import {mountReportVideoBox} from './report-video-box.mjs';
 import {planCommentImport,FIELD_LABELS} from './comment-csv.mjs';
 const $=id=>document.getElementById(id),caseId=new URLSearchParams(location.search).get('id')||'';
@@ -35,8 +35,10 @@ $('saveAll').onclick=async()=>{busy=true;buttonState();try{await persist();}catc
 $('downloadDelivery').onclick=async()=>{
  const button=$('downloadDelivery'),note=$('deliveryDownloadNote');button.disabled=true;note.textContent='PDF와 장면별 영상을 확인하고 있습니다.';
  try{
-  const result=await api(`/api/cases/${encodeURIComponent(caseId)}/delivery-package`);
-  const a=document.createElement('a');a.href=`/api/cases/${encodeURIComponent(caseId)}/delivery-package.zip`;a.download=`${result.folder}.zip`;document.body.append(a);a.click();a.remove();
+  const result=await prepareDelivery(caseId,api,(done,total)=>{
+   note.textContent=total?'판독 영상 확인 중 · '+done+'/'+total+'개':'전달 자료를 확인하고 있습니다. 완료되면 다운로드가 시작됩니다.';
+  });
+  const a=document.createElement('a');a.href=result.href;a.download=`${result.folder}.zip`;document.body.append(a);a.click();a.remove();
   note.textContent=`${result.folder} 폴더에 PDF와 영상 ${result.videoCount}개를 묶어 다운로드합니다.`;
  }catch(e){note.textContent=e.message;}
  finally{button.disabled=false;}

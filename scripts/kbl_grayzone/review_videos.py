@@ -18,7 +18,10 @@ def folder(key,event):
  root=case_store.CASES[key].resolve();p=root/'review-videos'/event
  if p.is_symlink() or p.parent.is_symlink() or not p.resolve().is_relative_to(root):raise ValueError('영상 저장 위치를 확인하세요.')
  return p
-def inspect(key,event,job):
+def inspect(key,event,job,*,media_sha=None):
+ # Only delivery preparation may supply digests for unchanged media. The
+ # scene, provenance, pose and referee checks always use the latest data.
+ media_sha=media_sha or sha
  if not ID.fullmatch(job):raise ValueError('영상 ID를 확인하세요.')
  root=case_store.CASES[key].resolve();p=folder(key,event);meta=p/(job+'.json');video=p/(job+'.mp4')
  if meta.is_symlink() or video.is_symlink() or not meta.is_file() or not video.is_file():raise ValueError('저장된 영상을 찾을 수 없습니다.')
@@ -37,7 +40,7 @@ def inspect(key,event,job):
  if not isinstance(name,str) or Path(name).name!=name:raise ValueError('원본 영상 경로를 확인하세요.')
  source=root/'broadcast'/name
  if source.is_symlink() or not source.is_file() or not source.resolve().is_relative_to(root):raise ValueError('원본 영상을 찾을 수 없습니다.')
- expected=(data.get('schema') in ('courtside-review-video/v1','courtside-review-video/v2','courtside-review-video/v3') and data.get('caseId')==key and data.get('eventId')==event and data.get('videoId')==job and data.get('sceneSha256')==sha(scene) and data.get('captureId')==current.get('captureId') and data.get('frameIndex')==record.get('selectedBroadcastFrame') and data.get('sourceSha256')==broadcast.get('sha256')==sha(source))
+ expected=(data.get('schema') in ('courtside-review-video/v1','courtside-review-video/v2','courtside-review-video/v3') and data.get('caseId')==key and data.get('eventId')==event and data.get('videoId')==job and data.get('sceneSha256')==sha(scene) and data.get('captureId')==current.get('captureId') and data.get('frameIndex')==record.get('selectedBroadcastFrame') and data.get('sourceSha256')==broadcast.get('sha256')==media_sha(source))
  if not expected:raise RuntimeError('저장된 장면이나 원본이 바뀌어 영상을 다시 만들어야 합니다.')
  if current.get('poseVariantId') and data.get('poseMode')!='refit':
   if data.get('poseVariantId')!=current['poseVariantId'] or data.get('poseMeshSha256')!=current.get('poseMeshSha256'):raise RuntimeError('영상과 리포트의 보정 자세가 달라 다시 제작해야 합니다.')
@@ -45,7 +48,7 @@ def inspect(key,event,job):
   import video_jobs
   from job_store import digest
   if data['refereeDigest']!=digest(video_jobs.referee_labels(key,event,current)):raise RuntimeError('심판 배정이 바뀌어 영상을 다시 만들어야 합니다.')
- if data.get('videoSha256')!=sha(video):raise ValueError('영상 파일이 변경됐습니다.')
+ if data.get('videoSha256')!=media_sha(video):raise ValueError('영상 파일이 변경됐습니다.')
  return data,video
 def catalog(key):
  import video_jobs

@@ -1,5 +1,21 @@
 import assert from 'node:assert/strict';
 import {mountReportVideoBox} from '../../apps/web/public/kbl-grayzone/report-video-box.mjs';
+import {prepareDelivery} from '../../apps/web/public/kbl-grayzone/report-download.mjs';
+
+{
+ const base='/api/cases/game-test/delivery-package',calls=[],progress=[];
+ const responses=[{ready:false,ticket:'test',completed:0,total:0},
+  {ready:false,ticket:'test',completed:4,total:8},{ready:true,ticket:'test',folder:'test',videoCount:8}];
+ const result=await prepareDelivery('game-test',async path=>{calls.push(path);return responses.shift();},
+  (n,total)=>progress.push([n,total]),async ms=>assert.equal(ms,2000));
+ assert.deepEqual(calls,[base+'?prepare=1',base+'?ticket=test',base+'?ticket=test']);
+ assert.deepEqual(progress,[[0,0],[4,8]]);
+ assert.equal(result.href,base+'.zip?ticket=test');
+ const legacy=await prepareDelivery('game-test',async()=>({ready:true,folder:'test',videoCount:8}));
+ assert.equal(legacy.href,base+'.zip');
+ await assert.rejects(prepareDelivery('game-test',async()=>({ready:false})),/검증 정보/);
+ await assert.rejects(prepareDelivery('game-test',async()=>{throw Error('만료');}),/만료/);
+}
 
 class Element {
  constructor(tag='div'){this.tagName=tag;this.children=[];this.disabled=false;this.checked=false;this.textContent='';}

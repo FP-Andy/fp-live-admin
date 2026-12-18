@@ -544,7 +544,25 @@ class Handler(BaseHTTPRequestHandler):
         if match:
             try:
                 import delivery_archive
-                package=delivery_archive.plan(match[1])
+                query=parse_qs(urlparse(self.path).query,keep_blank_values=True)
+                if 'ticket' in query or 'prepare' in query:
+                    if set(query)=={'ticket'} and len(query['ticket'])==1:
+                        job=delivery_archive.preparation(match[1],query['ticket'][0])
+                    elif query=={'prepare':['1']} and not match[2] and not head:
+                        job=delivery_archive.preparation(match[1])
+                    else:
+                        raise ValueError('ZIP 검증 요청을 확인하세요.')
+                    if not match[2]:
+                        if job.finished is None:
+                            done,total=job.progress
+                            return self.json({'ready':False,'ticket':job.ticket,'completed':done,'total':total},head,202)
+                        if job.error:raise RuntimeError(job.error)
+                        return self.json({'ready':True,'ticket':job.ticket,'folder':job.package['folder'],
+                                          'videoCount':job.package['videoCount']},head)
+                    package=job.download()
+                else:
+                    # Older clients can still use the synchronous endpoint.
+                    package=delivery_archive.plan(match[1])
             except (ValueError,KeyError,OSError,RuntimeError,StopIteration) as e:
                 return self.json({'error':str(e)},head,409)
             if not match[2]:
