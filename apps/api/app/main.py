@@ -295,6 +295,27 @@ SCHEDULE_SLACK_REMINDER_MINUTES = int(os.getenv("SCHEDULE_SLACK_REMINDER_MINUTES
 SCHEDULE_SLACK_CHECK_SECONDS = int(os.getenv("SCHEDULE_SLACK_CHECK_SECONDS", "60"))
 SCHEDULE_SLACK_POST_EMPTY_DAILY = os.getenv("SCHEDULE_SLACK_POST_EMPTY_DAILY", "0").strip().lower() in {"1", "true", "yes", "on"}
 SCHEDULE_SLACK_MENTION_MAP_JSON = os.getenv("SCHEDULE_SLACK_MENTION_MAP_JSON", "").strip()
+# 경기 일정 알림을 Google Chat(경기 일정 공간 수신 웹훅)에도 보낸다(2026-12-21, 슬랙 → Chat 전환).
+# 슬랙은 NOTIFY_SLACK_UNTIL(기본 2027-01-01 00:00 KST) 전까지만 같이 보내고, 그 뒤엔 Chat 에만 보낸다.
+# 미루려면 .env 에 NOTIFY_SLACK_UNTIL=<ISO 시각>, 끝없이 보내려면 NOTIFY_SLACK_UNTIL=never 후 api 재생성.
+GOOGLE_CHAT_SCHEDULE_WEBHOOK_URL = os.getenv("GOOGLE_CHAT_SCHEDULE_WEBHOOK_URL", "").strip()
+NOTIFY_SLACK_UNTIL_DEFAULT = "2027-01-01T00:00:00+09:00"
+
+
+def _parse_notify_slack_until(raw: str | None) -> datetime | None:
+    value = (raw or "").strip()
+    if value.lower() in {"never", "none", "off"}:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value or NOTIFY_SLACK_UNTIL_DEFAULT)
+    except ValueError:
+        parsed = datetime.fromisoformat(NOTIFY_SLACK_UNTIL_DEFAULT)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone(timedelta(hours=9)))
+    return parsed
+
+
+NOTIFY_SLACK_UNTIL = _parse_notify_slack_until(os.getenv("NOTIFY_SLACK_UNTIL"))
 # FinePlay 예약 전송을 확인하는 주기(초). 예약은 분 단위라 30초면 늦어도 1분 안에 나간다.
 SCHEDULED_SEND_ENABLED = os.getenv("SCHEDULED_SEND_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
 SCHEDULED_SEND_CHECK_SECONDS = int(os.getenv("SCHEDULED_SEND_CHECK_SECONDS", "30"))
@@ -1207,6 +1228,95 @@ async def _send_schedule_slack(message: str) -> bool:
     return True
 
 
+async def _send_schedule_google_chat(message: str, thread_key: str | None = None) -> bool:
+    if not GOOGLE_CHAT_SCHEDULE_WEBHOOK_URL:
+        return False
+    body: dict = {"text": message}
+    params: dict[str, str] = {}
+    if thread_key:
+        # 같은 날 알림(9시 요약 + 60분 전)을 한 스레드에 모은다. 스레드가 없으면 새로 연다.
+        body["thread"] = {"threadKey": thread_key}
+        params["messageReplyOption"] = "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        response = await client.post(GOOGLE_CHAT_SCHEDULE_WEBHOOK_URL, params=params, json=body)
+        response.raise_for_status()
+    return True
+
+
+SCHEDULE_CHANNEL_SLACK = "slack"
+SCHEDULE_CHANNEL_GCHAT = "gchat"
+
+
+def _schedule_slack_active(now: datetime) -> bool:
+    """슬랙 웹훅이 있고 아직 종료 시각(NOTIFY_SLACK_UNTIL) 전인가."""
+    return bool(SCHEDULE_SLACK_WEBHOOK_URL) and (NOTIFY_SLACK_UNTIL is None or now < NOTIFY_SLACK_UNTIL)
+
+
+def _schedule_channels(now: datetime) -> list[str]:
+    channels = []
+    if _schedule_slack_active(now):
+        channels.append(SCHEDULE_CHANNEL_SLACK)
+    if GOOGLE_CHAT_SCHEDULE_WEBHOOK_URL:
+        channels.append(SCHEDULE_CHANNEL_GCHAT)
+    return channels
+
+
+def _schedule_channel_key(dedupe_key: str, channel: str) -> str:
+    # 슬랙은 예전 키 그대로 — 배포 전에 슬랙으로 보낸 알림을 다시 보내지 않게.
+    return dedupe_key if channel == SCHEDULE_CHANNEL_SLACK else f"{dedupe_key}|{channel}"
+
+
+def _schedule_chat_text(message: str) -> str:
+    """슬랙 멘션(<@U…>)은 Chat 에서 안 읽히므로 뺀다. 이름은 본문(FLA·FPA 줄)에 이미 있다. <!here> 류는 전체 멘션으로."""
+    text = re.sub(r"<!(here|channel|everyone)(\|[^>]*)?>", "<users/all>", message)
+    text = re.sub(r"<@[A-Z0-9]+(\|[^>]*)?>", "", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"[ \t]*/[ \t]*(?=\n|$)", "", text)  # 요약 줄 끝 " / <@U…>" 가 남긴 " /"
+    text = re.sub(r"\n담당자 멘션:[ \t]*(?=\n|$)", "", text)
+    return re.sub(r"[ \t]+\n", "\n", text)
+
+
+def _schedule_pending_channels(db: Session, dedupe_key: str, now: datetime) -> list[str]:
+    return [ch for ch in _schedule_channels(now) if not _schedule_notification_sent(db, _schedule_channel_key(dedupe_key, ch))]
+
+
+async def _deliver_schedule_notice(
+    db: Session,
+    channels: list[str],
+    message: str,
+    *,
+    kind: str,
+    dedupe_key: str | None,
+    target_date: str | None,
+    schedule_entry_id: str | None,
+    thread_key: str | None,
+) -> bool:
+    """채널마다 따로 보내고 따로 기록한다. 한쪽이 실패해도 다른 쪽은 보낸다(실패한 쪽은 다음 차례에 다시)."""
+    any_sent = False
+    for channel in channels:
+        try:
+            if channel == SCHEDULE_CHANNEL_SLACK:
+                sent = await _send_schedule_slack(message)
+            else:
+                sent = await _send_schedule_google_chat(_schedule_chat_text(message), thread_key)
+        except Exception as ex:
+            print(f"schedule notice {channel} failed: {getattr(ex, 'detail', ex)}")
+            sent = False
+        if not sent:
+            continue
+        any_sent = True
+        if dedupe_key:
+            _record_schedule_notification(
+                db,
+                kind=kind if channel == SCHEDULE_CHANNEL_SLACK else f"{kind}_GCHAT",
+                dedupe_key=_schedule_channel_key(dedupe_key, channel),
+                target_date=target_date,
+                schedule_entry_id=schedule_entry_id,
+                message=message,
+            )
+    return any_sent
+
+
 def _schedule_notification_sent(db: Session, dedupe_key: str) -> bool:
     return db.query(ScheduleNotificationLog.id).filter(ScheduleNotificationLog.dedupe_key == dedupe_key).first() is not None
 
@@ -1250,7 +1360,8 @@ async def _send_schedule_daily_if_due(db: Session, now_kst: datetime, *, force: 
     if not force and now_kst < due_at:
         return False
     dedupe_key = f"schedule-daily:{target_date}"
-    if not force and _schedule_notification_sent(db, dedupe_key):
+    channels = _schedule_channels(now_kst) if force else _schedule_pending_channels(db, dedupe_key, now_kst)
+    if not channels:
         return False
 
     rows = _schedule_entries_for_date(db, target_date)
@@ -1258,17 +1369,10 @@ async def _send_schedule_daily_if_due(db: Session, now_kst: datetime, *, force: 
         return False
     media_status = await _schedule_media_server_status() if any(_schedule_entry_needs_media_server(row) for row in rows) else None
     message = _build_schedule_daily_message(target_date, rows, now_kst, media_status)
-    sent = await _send_schedule_slack(message)
-    if sent:
-        _record_schedule_notification(
-            db,
-            kind="DAILY",
-            dedupe_key=dedupe_key,
-            target_date=target_date,
-            schedule_entry_id=None,
-            message=message,
-        )
-    return sent
+    return await _deliver_schedule_notice(
+        db, channels, message, kind="DAILY", dedupe_key=dedupe_key, target_date=target_date,
+        schedule_entry_id=None, thread_key=f"schedule-{target_date}",
+    )
 
 
 def _schedule_reminder_due_rows(db: Session, now_kst: datetime) -> list[tuple[ScheduleEntry, datetime]]:
@@ -1371,12 +1475,18 @@ async def _schedule_media_auto_start_if_due(db: Session, now_kst: datetime) -> d
             message=outcome,
         )
         reminder_key = f"schedule-reminder:{row.id}:{row.match_date}:{row.kickoff_time}:{SCHEDULE_SLACK_REMINDER_MINUTES}"
-        if (outcome == SCHEDULE_MEDIA_START_STARTED and SCHEDULE_SLACK_ENABLED and SCHEDULE_SLACK_WEBHOOK_URL
-                and _schedule_notification_sent(db, reminder_key)):
-            # 앞서 켜기에 실패했다고 알린 뒤 다시 시도해 켠 경우 — 한 줄로 알려 준다.
-            await _send_schedule_slack(
+        # 앞서 켜기에 실패했다고 알린 채널에만, 다시 시도해 켰다고 한 줄로 알려 준다.
+        retry_channels = [
+            ch for ch in _schedule_channels(now_kst)
+            if _schedule_notification_sent(db, _schedule_channel_key(reminder_key, ch))
+        ] if outcome == SCHEDULE_MEDIA_START_STARTED and SCHEDULE_SLACK_ENABLED else []
+        if retry_channels:
+            await _deliver_schedule_notice(
+                db, retry_channels,
                 f"미디어 서버를 다시 시도해 켰습니다 (2~3분 뒤 사용 가능) | "
-                f"{row.match_date} {row.kickoff_time} {row.home_team} vs {row.away_team}"
+                f"{row.match_date} {row.kickoff_time} {row.home_team} vs {row.away_team}",
+                kind="MEDIA_RETRY", dedupe_key=None, target_date=row.match_date,
+                schedule_entry_id=str(row.id), thread_key=f"schedule-{row.match_date}",
             )
     return outcomes
 
@@ -1404,22 +1514,17 @@ async def _send_schedule_reminders_if_due(db: Session, now_kst: datetime,
         if now_kst < reminder_at or now_kst >= kickoff:
             continue
         dedupe_key = f"schedule-reminder:{row.id}:{row.match_date}:{row.kickoff_time}:{SCHEDULE_SLACK_REMINDER_MINUTES}"
-        if _schedule_notification_sent(db, dedupe_key):
+        channels = _schedule_pending_channels(db, dedupe_key, now_kst)
+        if not channels:
             continue
         if media_status is None and _schedule_entry_needs_media_server(row):
             media_status = await _schedule_media_server_status()
         start_outcome = (media_start or {}).get(str(row.id))
         message = _build_schedule_reminder_message(row, kickoff, now_kst, media_status, start_outcome)
-        sent = await _send_schedule_slack(message)
-        if sent:
-            _record_schedule_notification(
-                db,
-                kind="REMINDER",
-                dedupe_key=dedupe_key,
-                target_date=row.match_date,
-                schedule_entry_id=str(row.id),
-                message=message,
-            )
+        if await _deliver_schedule_notice(
+            db, channels, message, kind="REMINDER", dedupe_key=dedupe_key, target_date=row.match_date,
+            schedule_entry_id=str(row.id), thread_key=f"schedule-{row.match_date}",
+        ):
             sent_count += 1
     return sent_count
 
@@ -1433,7 +1538,7 @@ async def schedule_slack_worker(stop_event: asyncio.Event) -> None:
                 now_kst = datetime.now(KST)
                 # 미디어 서버 켜기는 슬랙 설정과 상관없이 먼저 — 알림은 그 결과를 적는다.
                 media_start = await _schedule_media_auto_start_if_due(db, now_kst)
-                if SCHEDULE_SLACK_ENABLED and SCHEDULE_SLACK_WEBHOOK_URL:
+                if SCHEDULE_SLACK_ENABLED and _schedule_channels(now_kst):
                     await _send_schedule_daily_if_due(db, now_kst)
                     await _send_schedule_reminders_if_due(db, now_kst, media_start)
             finally:
@@ -7905,6 +8010,9 @@ def get_schedule_slack_status(db: Session = Depends(get_db), _user: User = Depen
     return {
         "enabled": SCHEDULE_SLACK_ENABLED,
         "webhook_configured": bool(SCHEDULE_SLACK_WEBHOOK_URL),
+        "google_chat_configured": bool(GOOGLE_CHAT_SCHEDULE_WEBHOOK_URL),
+        "slack_until": NOTIFY_SLACK_UNTIL.isoformat() if NOTIFY_SLACK_UNTIL else None,
+        "slack_active": _schedule_slack_active(datetime.now(KST)),
         "daily_time_kst": f"{SCHEDULE_SLACK_DAILY_HOUR:02d}:{SCHEDULE_SLACK_DAILY_MINUTE:02d}",
         "reminder_minutes": SCHEDULE_SLACK_REMINDER_MINUTES,
         "check_seconds": SCHEDULE_SLACK_CHECK_SECONDS,
@@ -7932,8 +8040,9 @@ async def send_schedule_slack_daily_now(
     db: Session = Depends(get_db),
     _user: User = Depends(_require_superuser),
 ):
-    if not SCHEDULE_SLACK_WEBHOOK_URL:
-        raise HTTPException(status_code=400, detail="SCHEDULE_SLACK_WEBHOOK_URL is not configured")
+    channels = _schedule_channels(datetime.now(KST))
+    if not channels:
+        raise HTTPException(status_code=400, detail="SCHEDULE_SLACK_WEBHOOK_URL / GOOGLE_CHAT_SCHEDULE_WEBHOOK_URL is not configured")
     date_key = _validate_schedule_date(target_date or datetime.now(KST).strftime("%Y-%m-%d"))
     rows = _schedule_entries_for_date(db, date_key)
     if not rows and not SCHEDULE_SLACK_POST_EMPTY_DAILY and not force:
@@ -7942,19 +8051,15 @@ async def send_schedule_slack_daily_now(
     now_kst = datetime.now(KST)
     message = _build_schedule_daily_message(date_key, rows, now_kst)
     dedupe_key = f"schedule-daily-manual:{date_key}:{uuid.uuid4()}" if force else f"schedule-daily:{date_key}"
-    if not force and _schedule_notification_sent(db, dedupe_key):
-        return {"ok": True, "sent": False, "reason": "already sent", "target_date": date_key, "match_count": len(rows)}
+    if not force:
+        channels = _schedule_pending_channels(db, dedupe_key, now_kst)
+        if not channels:
+            return {"ok": True, "sent": False, "reason": "already sent", "target_date": date_key, "match_count": len(rows)}
 
-    sent = await _send_schedule_slack(message)
-    if sent:
-        _record_schedule_notification(
-            db,
-            kind="DAILY_MANUAL" if force else "DAILY",
-            dedupe_key=dedupe_key,
-            target_date=date_key,
-            schedule_entry_id=None,
-            message=message,
-        )
+    sent = await _deliver_schedule_notice(
+        db, channels, message, kind="DAILY_MANUAL" if force else "DAILY", dedupe_key=dedupe_key,
+        target_date=date_key, schedule_entry_id=None, thread_key=f"schedule-{date_key}",
+    )
     return {"ok": True, "sent": sent, "target_date": date_key, "match_count": len(rows)}
 
 
@@ -8018,6 +8123,8 @@ def get_admin_system(db: Session = Depends(get_db), _user: User = Depends(_requi
         "schedule_slack": {
             "enabled": SCHEDULE_SLACK_ENABLED,
             "webhook_configured": bool(SCHEDULE_SLACK_WEBHOOK_URL),
+            "google_chat_configured": bool(GOOGLE_CHAT_SCHEDULE_WEBHOOK_URL),
+            "slack_until": NOTIFY_SLACK_UNTIL.isoformat() if NOTIFY_SLACK_UNTIL else None,
             "daily_time_kst": f"{SCHEDULE_SLACK_DAILY_HOUR:02d}:{SCHEDULE_SLACK_DAILY_MINUTE:02d}",
             "reminder_minutes": SCHEDULE_SLACK_REMINDER_MINUTES,
             "check_seconds": SCHEDULE_SLACK_CHECK_SECONDS,

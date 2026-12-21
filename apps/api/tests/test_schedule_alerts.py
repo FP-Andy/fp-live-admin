@@ -7,7 +7,7 @@ import asyncio
 import io
 import sys
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -73,9 +73,13 @@ class MediaServerLine(unittest.TestCase):
 
 class SchedulerFlow(unittest.TestCase):
     def setUp(self):
-        leagues = patch.object(main, "SCHEDULE_MEDIA_SERVER_LEAGUES", {"KBL"})
-        leagues.start()
-        self.addCleanup(leagues.stop)
+        for item in (
+            patch.object(main, "SCHEDULE_MEDIA_SERVER_LEAGUES", {"KBL"}),
+            patch.object(main, "SCHEDULE_SLACK_WEBHOOK_URL", "https://hooks.test/x"),
+            patch.object(main, "GOOGLE_CHAT_SCHEDULE_WEBHOOK_URL", ""),
+        ):
+            item.start()
+            self.addCleanup(item.stop)
         Base.metadata.drop_all(engine)
         Base.metadata.create_all(engine)
         self.sent = []
@@ -117,6 +121,101 @@ class SchedulerFlow(unittest.TestCase):
                 asyncio.run(main._send_schedule_daily_if_due(db, datetime(2026, 12, 3, 9, 5, tzinfo=KST)))
         self.assertEqual(len(self.sent), 1)
         self.assertIn("미디어 서버: 꺼짐 ⚠️", self.sent[0])
+
+
+class GoogleChatParallel(unittest.TestCase):
+    """경기 일정 알림을 슬랙과 Google Chat 에 함께 보내고, NOTIFY_SLACK_UNTIL 뒤엔 Chat 에만(2026-12-21)."""
+
+    def setUp(self):
+        self.slack, self.chat = [], []
+        self.chat_fail = False
+        for item in (
+            patch.object(main, "SCHEDULE_MEDIA_SERVER_LEAGUES", {"KBL"}),
+            patch.object(main, "SCHEDULE_SLACK_WEBHOOK_URL", "https://hooks.test/slack"),
+            patch.object(main, "GOOGLE_CHAT_SCHEDULE_WEBHOOK_URL", "https://chat.test/hook"),
+            patch.object(main, "NOTIFY_SLACK_UNTIL", datetime(2027, 1, 1, 0, 0, tzinfo=KST)),
+            patch.object(main, "_send_schedule_slack", side_effect=self._slack),
+            patch.object(main, "_send_schedule_google_chat", side_effect=self._chat),
+            patch.object(main, "_media_control_status", return_value={"state": "running"}),
+        ):
+            item.start()
+            self.addCleanup(item.stop)
+        Base.metadata.drop_all(engine)
+        Base.metadata.create_all(engine)
+
+    async def _slack(self, message):
+        self.slack.append(message)
+        return True
+
+    async def _chat(self, message, thread_key=None):
+        if self.chat_fail:
+            raise RuntimeError("chat down")
+        self.chat.append((message, thread_key))
+        return True
+
+    def _reminders(self, now):
+        with SessionLocal() as db:
+            return asyncio.run(main._send_schedule_reminders_if_due(db, now))
+
+    def _seed(self, day="2026-12-31"):
+        with SessionLocal() as db:
+            db.add(entry("K3", date=day, time="19:00"))
+            db.commit()
+
+    def test_before_cutoff_sends_both_once(self):
+        self._seed()
+        now = datetime(2026, 12, 31, 18, 10, tzinfo=KST)
+        self.assertEqual(self._reminders(now), 1)
+        self.assertEqual(self._reminders(now + timedelta(minutes=1)), 0)
+        self.assertEqual(len(self.slack), 1)
+        self.assertEqual(len(self.chat), 1)
+        self.assertEqual(self.chat[0][1], "schedule-2026-12-31")
+
+    def test_after_cutoff_chat_only(self):
+        self._seed("2027-01-01")
+        self._reminders(datetime(2027, 1, 1, 18, 10, tzinfo=KST))
+        self.assertEqual(self.slack, [])
+        self.assertEqual(len(self.chat), 1)
+
+    def test_chat_failure_does_not_block_slack_and_retries_chat_only(self):
+        self._seed()
+        now = datetime(2026, 12, 31, 18, 10, tzinfo=KST)
+        self.chat_fail = True
+        self._reminders(now)
+        self.assertEqual((len(self.slack), len(self.chat)), (1, 0))
+        self.chat_fail = False
+        self._reminders(now + timedelta(minutes=1))
+        self.assertEqual((len(self.slack), len(self.chat)), (1, 1))
+
+    def test_slack_sent_before_deploy_is_not_resent(self):
+        self._seed()
+        with SessionLocal() as db:
+            row = db.query(main.ScheduleEntry).first()
+            key = f"schedule-reminder:{row.id}:{row.match_date}:{row.kickoff_time}:{main.SCHEDULE_SLACK_REMINDER_MINUTES}"
+            main._record_schedule_notification(db, kind="REMINDER", dedupe_key=key, target_date=row.match_date,
+                                               schedule_entry_id=str(row.id), message="old")
+        self._reminders(datetime(2026, 12, 31, 18, 10, tzinfo=KST))
+        self.assertEqual((len(self.slack), len(self.chat)), (0, 1))
+
+    def test_daily_shares_thread_with_reminders(self):
+        self._seed()
+        with SessionLocal() as db:
+            asyncio.run(main._send_schedule_daily_if_due(db, datetime(2026, 12, 31, 9, 1, tzinfo=KST)))
+        self.assertEqual(self.chat[0][1], "schedule-2026-12-31")
+        self.assertEqual(len(self.slack), 1)
+
+    def test_chat_text_drops_slack_mentions(self):
+        text = main._schedule_chat_text("- 19:00 | K3 | A vs B / 홍길동 / <@U123ABC>\n담당자 멘션: <@U123ABC> <@W9>\n<!here> 확인")
+        self.assertNotIn("<@", text)
+        self.assertNotIn("담당자 멘션", text)
+        self.assertIn("- 19:00 | K3 | A vs B / 홍길동\n", text)
+        self.assertIn("<users/all> 확인", text)
+
+    def test_parse_cutoff(self):
+        self.assertIsNone(main._parse_notify_slack_until("never"))
+        self.assertEqual(main._parse_notify_slack_until(""), datetime(2027, 1, 1, tzinfo=KST))
+        self.assertEqual(main._parse_notify_slack_until("2027-01-15T00:00"), datetime(2027, 1, 15, tzinfo=KST))
+        self.assertEqual(main._parse_notify_slack_until("garbage"), datetime(2027, 1, 1, tzinfo=KST))
 
 
 class CsvReplaceScope(unittest.TestCase):
