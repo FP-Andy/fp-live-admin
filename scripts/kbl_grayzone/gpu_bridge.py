@@ -251,6 +251,16 @@ def _execute(operation,payload,media,output,stage,job_id):
         metrics['readySeconds']=round(time.monotonic()-clock,3)
         if not ticket.get('dispatchedAt'):
             stage('T4로 원본 연결 · 기존 업로드 재사용')
+            # Free disk first: a full T4 root otherwise fails the transfer
+            # and looks like a lost connection. Never block the job on it.
+            try:
+                import gpu_retention
+                clock=time.monotonic();pruned=gpu_retention.prune_media(c,keep=[sha])
+                metrics['mediaPruneSeconds']=round(time.monotonic()-clock,3)
+                metrics['mediaPruned']=pruned.get('mediaRemoved',0);metrics['t4FreeBytes']=pruned.get('freeBytes')
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception('T4 media cache prune skipped')
             source=upload(c,media,sha,metrics);clock=time.monotonic();ssh(c,'mkdir -p '+shlex.quote(remote))
             metrics['remoteDirectorySeconds']=round(time.monotonic()-clock,3);clock=time.monotonic()
             # Pin code before dispatch, so a reconnect never changes a running job.

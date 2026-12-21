@@ -70,6 +70,55 @@ if root.is_dir() and not root.is_symlink():
 print(json.dumps(jobs))
 '''
 
+# T4 keeps one sha256-named copy of every source it has seen. Nothing else
+# removes them, so the root disk fills (2026-12-03, 12-06, 12-22 incidents).
+# Copies are reproducible: a missing one is re-sent by gpu_bridge.upload().
+# Keep the current source, sources of unfinished jobs and anything used in the
+# last 48h (relatime refreshes atime at most daily). Never follow symlinks.
+MEDIA_MAX_IDLE_SECONDS = 14 * 24 * 60 * 60
+MEDIA_MIN_IDLE_SECONDS = 48 * 60 * 60
+MEDIA_FREE_TARGET_BYTES = 25 * 1024 ** 3
+REMOTE_MEDIA = r"""import json,os,pathlib,re,shutil,sys,time
+root=pathlib.Path(sys.argv[1]); keep=set(json.loads(sys.argv[2])); policy=json.loads(sys.argv[3])
+now=policy.get('now') or time.time(); media=root/'media'; jobs=root/'jobs'
+out={'mediaRemoved':0,'mediaFreedBytes':0}
+def free(): return shutil.disk_usage(root).free
+if media.is_symlink() or not media.is_dir():
+ out['freeBytes']=free(); print(json.dumps(out)); sys.exit(0)
+if jobs.is_dir() and not jobs.is_symlink():
+ for folder in jobs.iterdir():
+  try:
+   if folder.is_symlink() or not folder.is_dir(): continue
+   if now-folder.stat().st_mtime>policy['maxIdle']: continue
+   phase=folder/'phase'
+   if phase.is_file() and not phase.is_symlink() and phase.read_text().strip()=='complete': continue
+   sha=json.loads((folder/'request.json').read_text()).get('sha256')
+   if isinstance(sha,str): keep.add(sha)
+  except (OSError,ValueError,AttributeError): pass
+files=[]
+for p in media.iterdir():
+ try:
+  if p.is_symlink() or not p.is_file(): continue
+  st=p.stat(); idle=now-max(st.st_mtime,st.st_atime)
+  m=re.fullmatch(r'([a-f0-9]{64})\.mp4',p.name)
+  if m:
+   if m.group(1) in keep: continue
+  elif not re.fullmatch(r'[a-f0-9]{64}\.mp4\.upload-[a-f0-9]{32}',p.name): continue
+  elif idle<24*60*60: continue
+  files.append((idle,st.st_size,p))
+ except OSError: pass
+files.sort(key=lambda f:-f[0])
+def remove(size,p):
+ try: p.unlink()
+ except OSError: return
+ out['mediaRemoved']+=1; out['mediaFreedBytes']+=size
+for idle,size,p in files:
+ if idle>=policy['maxIdle'] or (idle>=policy['minIdle'] and free()<policy['freeTarget']): remove(size,p)
+out['freeBytes']=free()
+print(json.dumps(out))
+"""
+
+
 def remote_command(code, *args):
     encoded=base64.b64encode(code.encode()).decode('ascii')
     return shlex.join(['python3','-c',f'import base64;exec(base64.b64decode({encoded!r}))',*args])
@@ -145,3 +194,18 @@ def request_cleanup(config):
         finally:
             with _LOCK:_running=False
     threading.Thread(target=run,name='kbl-t4-retention',daemon=True).start()
+
+
+def prune_media(config, keep=(), clock=None):
+    """Free T4 disk before a source upload; returns remote counts."""
+    import gpu_bridge
+    if not isinstance(config.get('workspace'),str) or not config['workspace'].startswith('/') or '..' in Path(config['workspace']).parts:
+        raise ValueError('T4 작업 경로가 올바르지 않습니다.')
+    keep=[sha for sha in keep if isinstance(sha,str) and re.fullmatch('[a-f0-9]{64}',sha)]
+    policy={'maxIdle':MEDIA_MAX_IDLE_SECONDS,'minIdle':MEDIA_MIN_IDLE_SECONDS,'freeTarget':MEDIA_FREE_TARGET_BYTES}
+    if clock is not None:policy['now']=clock
+    result=gpu_bridge.ssh(config,remote_command(REMOTE_MEDIA,config['workspace'],json.dumps(keep),json.dumps(policy)),timeout=60)
+    data=json.loads(result)
+    if data.get('mediaRemoved'):
+        logging.getLogger(__name__).info('T4 media cache pruned: %s',data)
+    return data
