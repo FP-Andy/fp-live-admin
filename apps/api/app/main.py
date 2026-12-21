@@ -36,6 +36,7 @@ from .lineup_pdf import parse_lineup_pdf
 from .highlight_render_queue import HighlightRenderTask
 from . import gpu_auto_stop
 from . import gpu_cost
+from . import media_auto_stop
 from . import gpu_notice, gpu_slack
 from .scene_motion_queue import SceneMotionTask, enqueue as enqueue_scene_motion, find_task as find_scene_motion_task
 from .manual_highlight_log import router as manual_highlight_log_router
@@ -257,6 +258,7 @@ schedule_slack_task: asyncio.Task | None = None
 broadcast_asset_task: asyncio.Task | None = None
 gpu_auto_stop_task: asyncio.Task | None = None
 scheduled_send_task: asyncio.Task | None = None
+media_auto_stop_task: asyncio.Task | None = None
 PUBLIC_HLS_BASE = os.getenv("PUBLIC_HLS_BASE", "https://console.fineludens.kr").rstrip("/")
 # Console 대시보드는 운영 화면을 열 때마다 gateway 상태를 확인한다. 미디어 서버가 꺼진
 # 상태에서는 이 확인이 전체 화면을 기다리게 해서는 안 된다.
@@ -289,7 +291,8 @@ SCHEDULE_SLACK_WEBHOOK_URL = os.getenv("SCHEDULE_SLACK_WEBHOOK_URL", "").strip()
 SCHEDULE_SLACK_DAILY_HOUR = int(os.getenv("SCHEDULE_SLACK_DAILY_HOUR", "9"))
 SCHEDULE_SLACK_DAILY_MINUTE = int(os.getenv("SCHEDULE_SLACK_DAILY_MINUTE", "0"))
 SCHEDULE_SLACK_REMINDER_MINUTES = int(os.getenv("SCHEDULE_SLACK_REMINDER_MINUTES", "60"))
-SCHEDULE_SLACK_CHECK_SECONDS = int(os.getenv("SCHEDULE_SLACK_CHECK_SECONDS", "1800"))
+# 1분마다 본다 — 60분 전 알림과 미디어 서버 자동 켜기가 제시각(1분 안)에 나가게(12-18, 예전 30분은 30~60분 전 사이로 흩어짐).
+SCHEDULE_SLACK_CHECK_SECONDS = int(os.getenv("SCHEDULE_SLACK_CHECK_SECONDS", "60"))
 SCHEDULE_SLACK_POST_EMPTY_DAILY = os.getenv("SCHEDULE_SLACK_POST_EMPTY_DAILY", "0").strip().lower() in {"1", "true", "yes", "on"}
 SCHEDULE_SLACK_MENTION_MAP_JSON = os.getenv("SCHEDULE_SLACK_MENTION_MAP_JSON", "").strip()
 # FinePlay 예약 전송을 확인하는 주기(초). 예약은 분 단위라 30초면 늦어도 1분 안에 나간다.
@@ -1117,8 +1120,23 @@ def _schedule_entry_needs_media_server(row: ScheduleEntry) -> bool:
     return (row.league or "").strip().upper() in SCHEDULE_MEDIA_SERVER_LEAGUES
 
 
-def _schedule_media_server_line(media_status: dict | None) -> str:
+# 일정 60분 전에 미디어 서버를 켠 결과(_schedule_media_auto_start_if_due). 알림 문구와 기록에 쓴다.
+SCHEDULE_MEDIA_START_STARTED = "started"
+SCHEDULE_MEDIA_START_ALREADY_ON = "already_on"
+SCHEDULE_MEDIA_START_FAILED = "failed"
+# 일정 켜기가 실패한 마지막 시각(UTC). 5분 안에는 다시 부르지 않는다(Lambda 장애 때 매분·일정마다 부르지 않게).
+SCHEDULE_MEDIA_START_RETRY = timedelta(minutes=5)
+_schedule_media_start_failed_at: datetime | None = None
+
+
+def _schedule_media_server_line(media_status: dict | None, start_outcome: str | None = None, *, daily: bool = False) -> str:
+    if start_outcome == SCHEDULE_MEDIA_START_STARTED:
+        return "미디어 서버: 꺼져 있어 자동으로 켰습니다 (2~3분 뒤 사용 가능)"
+    if start_outcome == SCHEDULE_MEDIA_START_FAILED:
+        return "미디어 서버: 꺼져 있어 자동으로 켜려 했지만 실패했습니다 ⚠️ System Control에서 켜 주세요"
     state = str((media_status or {}).get("state") or "unknown").lower()
+    if daily and state in {"stopped", "stopping"} and media_auto_stop.Settings.from_env().schedule_start_active:
+        return f"미디어 서버: 꺼짐 — 경기 {SCHEDULE_SLACK_REMINDER_MINUTES}분 전에 자동으로 켭니다"
     if state == "running":
         return "미디어 서버: 켜짐"
     if state == "pending":
@@ -1145,7 +1163,7 @@ def _build_schedule_daily_message(
             "오늘 등록된 경기는 없습니다."
         )
     lines = [_format_schedule_entry_line(row) for row in rows]
-    media_lines = [_schedule_media_server_line(media_status)] if any(_schedule_entry_needs_media_server(row) for row in rows) else []
+    media_lines = [_schedule_media_server_line(media_status, daily=True)] if any(_schedule_entry_needs_media_server(row) for row in rows) else []
     return "\n".join(
         [
             f"경기 일정 알림 | {target_date} KST",
@@ -1162,11 +1180,13 @@ def _build_schedule_reminder_message(
     kickoff: datetime,
     now_kst: datetime,
     media_status: dict | None = None,
+    start_outcome: str | None = None,
 ) -> str:
     staff = _schedule_entry_staff_text(row) or "-"
     mentions = " ".join(_schedule_entry_mentions(row))
     mention_line = f"\n담당자 멘션: {mentions}" if mentions else ""
-    media_line = f"\n- {_schedule_media_server_line(media_status)}" if _schedule_entry_needs_media_server(row) else ""
+    media_line = (f"\n- {_schedule_media_server_line(media_status, start_outcome)}"
+                  if _schedule_entry_needs_media_server(row) else "")
     return (
         f"경기 시작 {SCHEDULE_SLACK_REMINDER_MINUTES}분 전 알림 | {kickoff:%Y-%m-%d %H:%M} KST\n"
         f"- 대회: {_schedule_entry_competition(row)}\n"
@@ -1251,7 +1271,118 @@ async def _send_schedule_daily_if_due(db: Session, now_kst: datetime, *, force: 
     return sent
 
 
-async def _send_schedule_reminders_if_due(db: Session, now_kst: datetime) -> int:
+def _schedule_reminder_due_rows(db: Session, now_kst: datetime) -> list[tuple[ScheduleEntry, datetime]]:
+    """경기 시작 SCHEDULE_SLACK_REMINDER_MINUTES 전 ≤ 지금 < 시작 인 일정."""
+    reminder_delta = timedelta(minutes=SCHEDULE_SLACK_REMINDER_MINUTES)
+    target_dates = {now_kst.strftime("%Y-%m-%d"), (now_kst + timedelta(days=1)).strftime("%Y-%m-%d")}
+    rows = (
+        db.query(ScheduleEntry)
+        .filter(ScheduleEntry.match_date.in_(target_dates))
+        .order_by(ScheduleEntry.match_date.asc(), ScheduleEntry.kickoff_time.asc(), ScheduleEntry.home_team.asc())
+        .all()
+    )
+    due = []
+    for row in rows:
+        kickoff = _schedule_entry_kickoff_kst(row)
+        if kickoff and kickoff - reminder_delta <= now_kst < kickoff:
+            due.append((row, kickoff))
+    return due
+
+
+def _schedule_media_start_key(row: ScheduleEntry) -> str:
+    return f"schedule-media-start:{row.id}:{row.match_date}:{row.kickoff_time}"
+
+
+def _schedule_media_start_outcome(db: Session, row: ScheduleEntry) -> str | None:
+    log = db.query(ScheduleNotificationLog).filter(ScheduleNotificationLog.dedupe_key == _schedule_media_start_key(row)).first()
+    return log.message_preview if log else None
+
+
+async def _schedule_media_auto_start_if_due(db: Session, now_kst: datetime) -> dict[str, str]:
+    """일정 60분 전(알림과 같은 때)에 미디어 서버가 꺼져 있으면 켠다. 슬랙 설정과 상관없이 돈다.
+
+    한 일정에 한 번만 판단한다(schedule_notification_logs, kind=MEDIA_START, message_preview=결과).
+    그래서 켠 뒤 사람이 일부러 끄면 같은 일정 때문에 다시 켜지 않는다. 이미 켜져 있거나 켜는 중이면
+    켜지 않고 "already_on" 으로 남긴다. 끄는 중·상태 모름·켜기 실패는 남기지 않고 다음 차례에 다시 본다.
+    반환: {일정 id: 결과} — 알림 문구가 쓴다.
+    """
+    global _schedule_media_start_failed_at
+    settings = media_auto_stop.Settings.from_env()
+    if not settings.schedule_start_active or not MEDIA_CONTROL_URL:
+        return {}
+    now_utc = now_kst.astimezone(timezone.utc).replace(tzinfo=None)
+    outcomes: dict[str, str] = {}
+    media_status: dict | None = None
+    started_now = False
+    for row, _kickoff in _schedule_reminder_due_rows(db, now_kst):
+        if not _schedule_entry_needs_media_server(row):
+            continue
+        recorded = _schedule_media_start_outcome(db, row)
+        if recorded:
+            outcomes[str(row.id)] = recorded
+            continue
+        if started_now:
+            outcome = SCHEDULE_MEDIA_START_STARTED  # 같은 차례에 앞 일정이 켰다
+        else:
+            if media_status is None:
+                media_status = await _schedule_media_server_status()
+            state = str(media_status.get("state") or "unknown").lower()
+            if state in {"running", "pending"}:
+                outcome = SCHEDULE_MEDIA_START_ALREADY_ON
+            elif state == "stopped":
+                if (_schedule_media_start_failed_at is not None
+                        and now_utc - _schedule_media_start_failed_at < SCHEDULE_MEDIA_START_RETRY):
+                    outcomes[str(row.id)] = SCHEDULE_MEDIA_START_FAILED
+                    continue
+                try:
+                    data = await asyncio.to_thread(_media_control_request, "start")
+                except Exception as ex:
+                    print(f"schedule media auto-start failed: {getattr(ex, 'detail', ex)}")
+                    _schedule_media_start_failed_at = now_utc
+                    outcomes[str(row.id)] = SCHEDULE_MEDIA_START_FAILED
+                    continue
+                _schedule_media_start_failed_at = None
+                started_now = True
+                outcome = SCHEDULE_MEDIA_START_STARTED
+                media_auto_stop.note_schedule_start(db, now_utc)
+                _audit(
+                    db,
+                    "MEDIA_EC2_SCHEDULE_START",
+                    "system",
+                    actor=None,
+                    target_id=MEDIA_INSTANCE_ID or MEDIA_INSTANCE_NAME,
+                    severity="WARN",
+                    details={
+                        "schedule_entry_id": str(row.id),
+                        "kickoff": f"{row.match_date} {row.kickoff_time}",
+                        "league": row.league,
+                        "result": data,
+                    },
+                )
+            else:
+                continue  # 끄는 중·상태 모름 → 다음 차례(1분 뒤)에 다시
+        outcomes[str(row.id)] = outcome
+        _record_schedule_notification(
+            db,
+            kind="MEDIA_START",
+            dedupe_key=_schedule_media_start_key(row),
+            target_date=row.match_date,
+            schedule_entry_id=str(row.id),
+            message=outcome,
+        )
+        reminder_key = f"schedule-reminder:{row.id}:{row.match_date}:{row.kickoff_time}:{SCHEDULE_SLACK_REMINDER_MINUTES}"
+        if (outcome == SCHEDULE_MEDIA_START_STARTED and SCHEDULE_SLACK_ENABLED and SCHEDULE_SLACK_WEBHOOK_URL
+                and _schedule_notification_sent(db, reminder_key)):
+            # 앞서 켜기에 실패했다고 알린 뒤 다시 시도해 켠 경우 — 한 줄로 알려 준다.
+            await _send_schedule_slack(
+                f"미디어 서버를 다시 시도해 켰습니다 (2~3분 뒤 사용 가능) | "
+                f"{row.match_date} {row.kickoff_time} {row.home_team} vs {row.away_team}"
+            )
+    return outcomes
+
+
+async def _send_schedule_reminders_if_due(db: Session, now_kst: datetime,
+                                          media_start: dict[str, str] | None = None) -> int:
     reminder_delta = timedelta(minutes=SCHEDULE_SLACK_REMINDER_MINUTES)
     target_dates = {
         now_kst.strftime("%Y-%m-%d"),
@@ -1277,7 +1408,8 @@ async def _send_schedule_reminders_if_due(db: Session, now_kst: datetime) -> int
             continue
         if media_status is None and _schedule_entry_needs_media_server(row):
             media_status = await _schedule_media_server_status()
-        message = _build_schedule_reminder_message(row, kickoff, now_kst, media_status)
+        start_outcome = (media_start or {}).get(str(row.id))
+        message = _build_schedule_reminder_message(row, kickoff, now_kst, media_status, start_outcome)
         sent = await _send_schedule_slack(message)
         if sent:
             _record_schedule_notification(
@@ -1296,14 +1428,16 @@ async def schedule_slack_worker(stop_event: asyncio.Event) -> None:
     while not stop_event.is_set():
         sleep_seconds = max(60, SCHEDULE_SLACK_CHECK_SECONDS)
         try:
-            if SCHEDULE_SLACK_ENABLED and SCHEDULE_SLACK_WEBHOOK_URL:
-                db = SessionLocal()
-                try:
-                    now_kst = datetime.now(KST)
+            db = SessionLocal()
+            try:
+                now_kst = datetime.now(KST)
+                # 미디어 서버 켜기는 슬랙 설정과 상관없이 먼저 — 알림은 그 결과를 적는다.
+                media_start = await _schedule_media_auto_start_if_due(db, now_kst)
+                if SCHEDULE_SLACK_ENABLED and SCHEDULE_SLACK_WEBHOOK_URL:
                     await _send_schedule_daily_if_due(db, now_kst)
-                    await _send_schedule_reminders_if_due(db, now_kst)
-                finally:
-                    db.close()
+                    await _send_schedule_reminders_if_due(db, now_kst, media_start)
+            finally:
+                db.close()
         except Exception as ex:
             print(f"schedule slack worker failed: {ex}")
 
@@ -1921,6 +2055,7 @@ def _probe_hls_url(hls_url: str | None) -> dict:
 @app.on_event("startup")
 async def startup() -> None:
     global worker_task, system_monitor_task, schedule_slack_task, broadcast_asset_task, competition_send_worker, gpu_auto_stop_task, scheduled_send_task
+    global media_auto_stop_task
     Base.metadata.create_all(bind=engine)
     _ensure_runtime_schema()
     gpu_auto_stop.ensure_schema(engine)  # gpu_auto_stop_state 새 컬럼(모두 NULL 허용)
@@ -1948,6 +2083,10 @@ async def startup() -> None:
     broadcast_asset_task = asyncio.create_task(broadcast_asset_worker(worker_stop_event))
     gpu_auto_stop_task = asyncio.create_task(gpu_auto_stop_worker(worker_stop_event))
     scheduled_send_task = asyncio.create_task(scheduled_send_worker(worker_stop_event))
+    # 미디어 서버 자동 끄기(기본 꺼짐, MEDIA_AUTO_STOP_ENABLED=1). FLA 목록이 비고 스트림이 없을 때만 끈다.
+    media_auto_stop_task = asyncio.create_task(media_auto_stop.worker(
+        worker_stop_event, SessionLocal, _media_control_request, _gateway_status,
+        control_configured=bool(MEDIA_CONTROL_URL)))
 
 
 @app.on_event("shutdown")
@@ -1967,6 +2106,8 @@ async def shutdown() -> None:
         await gpu_auto_stop_task
     if scheduled_send_task:
         await scheduled_send_task
+    if media_auto_stop_task:
+        await media_auto_stop_task
 
 
 def _require_write_lock(match_obj: Match, user: User | None) -> None:
@@ -7890,6 +8031,7 @@ def get_admin_system(db: Session = Depends(get_db), _user: User = Depends(_requi
         },
         "gpu_auto_stop": gpu_auto_stop.status_payload(db, datetime.utcnow(), gpu_auto_stop.Settings.from_env()),
         "gpu_cost": gpu_cost.summary_or_none(db, datetime.utcnow()),
+        "media_auto_stop": media_auto_stop.status_payload(db, datetime.utcnow(), media_auto_stop.Settings.from_env()),
         "health": {
             "gateway_ok": bool(gateway_status.get("ok")),
             "running_streams": len(gateway_status.get("running_match_ids") or []),
@@ -7919,6 +8061,9 @@ def get_admin_system(db: Session = Depends(get_db), _user: User = Depends(_requi
     }
 
 
+app.include_router(media_auto_stop.build_router(_require_superuser, get_db))
+
+
 @app.get("/api/admin/ec2/media-status")
 def get_media_server_status(_user: User = Depends(_require_superuser)):
     return {
@@ -7930,6 +8075,7 @@ def get_media_server_status(_user: User = Depends(_require_superuser)):
 @app.post("/api/admin/ec2/media-start")
 def start_media_server(db: Session = Depends(get_db), user: User = Depends(_require_superuser)):
     data = _media_control_request("start")
+    media_auto_stop.note_manual_start(db, datetime.utcnow())
     _audit(
         db,
         "MEDIA_EC2_START",
@@ -7968,6 +8114,7 @@ def stop_media_server(confirm_live_action: bool = Query(default=False), db: Sess
         )
 
     data = _media_control_request("stop", confirmed_live_action=confirm_live_action)
+    media_auto_stop.note_manual_stop(db, datetime.utcnow())
     _audit(
         db,
         "MEDIA_EC2_STOP",
