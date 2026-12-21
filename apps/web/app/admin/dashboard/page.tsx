@@ -95,6 +95,13 @@ type CompetitionClass = {
   created_at: string;
 };
 
+// 일정표는 종목 구분 없이 한 테이블에 쌓인다(축구 리그 + KBL). 종목은 리그 이름으로 가른다.
+function scheduleSportOf(league: string): Sport {
+  const normalized = (league || '').trim().toUpperCase();
+  if (normalized.startsWith('KBL') || normalized.startsWith('WKBL') || normalized.includes('농구')) return 'BASKETBALL';
+  return 'FOOTBALL';
+}
+
 type ScheduleEntry = {
   id: string;
   league: string;
@@ -761,7 +768,7 @@ export default function Dashboard() {
   const resetScheduleForm = (date = selectedDate) => {
     setEditingScheduleId(null);
     setScheduleForm({
-      league: competitionClass || 'K3',
+      league: sport === 'BASKETBALL' ? 'KBL' : competitionClass || 'K3',
       round_label: String(roundNumber || ''),
       match_date: date,
       kickoff_time: '19:00',
@@ -983,7 +990,7 @@ export default function Dashboard() {
   const startWeekday = firstDay.getDay();
   const dayCount = lastDay.getDate();
 
-  const visibleScheduleItems = sport === 'FOOTBALL' ? scheduleEntries : [];
+  const visibleScheduleItems = scheduleEntries.filter((item) => scheduleSportOf(item.league) === sport);
 
   const countByDate = visibleScheduleItems.reduce<Record<string, number>>((acc, item) => {
     if (!item.match_date) return acc;
