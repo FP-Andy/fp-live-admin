@@ -37,6 +37,7 @@ from .highlight_render_queue import HighlightRenderTask
 from . import gpu_auto_stop
 from . import gpu_cost
 from . import media_auto_stop
+from . import notify_channels
 from . import gpu_notice, gpu_slack
 from .scene_motion_queue import SceneMotionTask, enqueue as enqueue_scene_motion, find_task as find_scene_motion_task
 from .manual_highlight_log import router as manual_highlight_log_router
@@ -299,22 +300,7 @@ SCHEDULE_SLACK_MENTION_MAP_JSON = os.getenv("SCHEDULE_SLACK_MENTION_MAP_JSON", "
 # 슬랙은 NOTIFY_SLACK_UNTIL(기본 2027-01-01 00:00 KST) 전까지만 같이 보내고, 그 뒤엔 Chat 에만 보낸다.
 # 미루려면 .env 에 NOTIFY_SLACK_UNTIL=<ISO 시각>, 끝없이 보내려면 NOTIFY_SLACK_UNTIL=never 후 api 재생성.
 GOOGLE_CHAT_SCHEDULE_WEBHOOK_URL = os.getenv("GOOGLE_CHAT_SCHEDULE_WEBHOOK_URL", "").strip()
-NOTIFY_SLACK_UNTIL_DEFAULT = "2027-01-01T00:00:00+09:00"
-
-
-def _parse_notify_slack_until(raw: str | None) -> datetime | None:
-    value = (raw or "").strip()
-    if value.lower() in {"never", "none", "off"}:
-        return None
-    try:
-        parsed = datetime.fromisoformat(value or NOTIFY_SLACK_UNTIL_DEFAULT)
-    except ValueError:
-        parsed = datetime.fromisoformat(NOTIFY_SLACK_UNTIL_DEFAULT)
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone(timedelta(hours=9)))
-    return parsed
-
-
+_parse_notify_slack_until = notify_channels.parse_slack_until
 NOTIFY_SLACK_UNTIL = _parse_notify_slack_until(os.getenv("NOTIFY_SLACK_UNTIL"))
 # FinePlay 예약 전송을 확인하는 주기(초). 예약은 분 단위라 30초면 늦어도 1분 안에 나간다.
 SCHEDULED_SEND_ENABLED = os.getenv("SCHEDULED_SEND_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}

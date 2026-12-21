@@ -54,9 +54,10 @@ from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy import DateTime, Integer, String, Text, func
 from sqlalchemy.orm import Mapped, Session, mapped_column
 
+from . import notify_channels
 from .db import Base
 from .gpu_auto_stop import (HOLD_MAX_CHOSEN_MINUTES, HOLD_MAX_MINUTES, KST_OFFSET, STOPPED_STATES,
-                            STOPPING_STATES, next_kst_midnight, slack_notifier)
+                            STOPPING_STATES, next_kst_midnight)
 from .models import AuditLog, Match, ScheduleEntry
 
 logger = logging.getLogger("media_auto_stop")
@@ -97,6 +98,9 @@ class Settings:
     unknown_minutes: int = 30
     auto_start: bool = True
     slack_webhook_url: str = ""
+    # 경기 일정 공간(Google Chat). 슬랙은 slack_until 전까지만 같이 보낸다(2026-12-21, notify_channels).
+    chat_webhook_url: str = ""
+    slack_until: datetime | None = None
     # 빈 값이면 녹화 확인을 건너뛴다(녹화 컨테이너가 없는 환경).
     recording_url: str = DEFAULT_RECORDING_URL
     # 보관 안 된 경기가 있어도 스트림·녹화가 이만큼 없으면 끈다. 0 이면 쓰지 않는다.
@@ -121,6 +125,8 @@ class Settings:
                 os.getenv("MEDIA_AUTO_STOP_SLACK_WEBHOOK_URL", "").strip()
                 or os.getenv("SYSTEM_MONITOR_SLACK_WEBHOOK_URL", "").strip()
             ),
+            chat_webhook_url=notify_channels.schedule_chat_webhook_from_env(),
+            slack_until=notify_channels.slack_until_from_env(),
             recording_url=os.getenv("MEDIA_AUTO_STOP_RECORDING_URL", DEFAULT_RECORDING_URL).strip().rstrip("/"),
             idle_cap_minutes=_int("MEDIA_AUTO_STOP_IDLE_CAP_MINUTES", 180, 0),
             schedule_lead_minutes=_int("SCHEDULE_SLACK_REMINDER_MINUTES", 60, 1),
@@ -344,7 +350,7 @@ def _safe_notify(notify: Callable[[str], None] | None, message: str) -> None:
     try:
         notify(message)
     except Exception as exc:  # 알림 실패가 켜기·끄기 기록을 되돌리면 안 된다.
-        logger.warning("media auto on/off: Slack notice failed: %s", exc)
+        logger.warning("media auto on/off: notice failed: %s", exc)
 
 
 def run_tick(
@@ -716,6 +722,7 @@ def status_payload(db: Session, now: datetime, settings: Settings) -> dict[str, 
         "idle_since": iso(state.idle_since) if state else None,
         "check_seconds": settings.check_seconds,
         "slack_configured": bool(settings.slack_webhook_url),
+        "google_chat_configured": bool(settings.chat_webhook_url),
         "line": status_line(state, now, settings),
         "open_matches": state.open_matches if state else None,
         "open_detail": state.open_detail if state else None,
@@ -784,7 +791,8 @@ def _tick(session_factory, settings: Settings, control, gateway, recordings) -> 
     db = session_factory()
     try:
         return run_tick(db, now=datetime.utcnow(), settings=settings, control=control, gateway=gateway,
-                        recordings=recordings, notify=slack_notifier(settings.slack_webhook_url))
+                        recordings=recordings, notify=notify_channels.slack_and_chat_notifier(
+                            settings.slack_webhook_url, settings.chat_webhook_url, settings.slack_until))
     finally:
         db.close()
 
