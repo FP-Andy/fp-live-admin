@@ -134,4 +134,29 @@ class MeshProxyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d,patch.dict(os.environ,{'KBL_MESH_PROXY_URL':'http://example.com/mesh','KBL_MESH_PROXY_TOKEN':'t'}):
             with self.assertRaises(RuntimeError):mesh_proxy.build_remote('a'*24,d,'c-1')
 
+class CourtProxyTests(unittest.TestCase):
+    """서버에 코트 모델 키가 없으면 멈추지 않고 '코트 보정 필요'로, 다른 오류는 그대로 멈춘다."""
+    def ask(self,code,detail):
+        import http.server,json,os,threading
+        import numpy as np,broadcast_frame_processing as b
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self,*a):pass
+            def do_POST(self):
+                self.rfile.read(int(self.headers['Content-Length']));data=json.dumps({'detail':detail}).encode()
+                self.send_response(code);self.send_header('Content-Length',str(len(data)));self.end_headers();self.wfile.write(data)
+        server=http.server.HTTPServer(('127.0.0.1',0),H);threading.Thread(target=server.serve_forever,daemon=True).start()
+        self.addCleanup(server.server_close);self.addCleanup(server.shutdown)
+        image=np.zeros((1080,1920,3),np.uint8)
+        with unittest.mock.patch.dict(os.environ,{'KBL_COURT_PROXY_URL':f'http://127.0.0.1:{server.server_port}/court','KBL_COURT_PROXY_TOKEN':'t'}):
+            raw=b.court_prediction(image)
+            from broadcast_court import infer
+            return raw,infer(image,b.court_prediction)[0]
+    def test_missing_server_key_leaves_court_for_manual_calibration(self):
+        raw,court=self.ask(503,'서버의 코트 모델 설정이 없습니다.')
+        self.assertEqual(raw,{'predictions':[]});self.assertFalse(court.get('imageToCourt'));self.assertNotEqual(court['status'],'provisional')
+    def test_other_errors_still_stop(self):
+        for code,detail in ((503,'점검 중'),(502,'코트 모델 응답 형식 오류.')):
+            with self.assertRaises(RuntimeError):self.ask(code,detail)
+
+
 if __name__=='__main__':unittest.main()
