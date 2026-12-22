@@ -30,7 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
-from .courtside_gpu_agent import AgentPrincipal, _audit, _match_owner, _write_json, agent_principal, data_root
+from .courtside_gpu_agent import AgentPrincipal, _audit, _match_owner, _write_json, agent_principal, data_root, own_dir
 from .db import get_db
 from .models import Match
 
@@ -61,7 +61,7 @@ def _now() -> str:
 def _sync_root(root: Path) -> Path:
     path = root / SYNC_REL
     for sub in ("blobs", "matches", "incoming"):
-        (path / sub).mkdir(parents=True, exist_ok=True)
+        own_dir(root, path / sub)
     return path
 
 
@@ -248,7 +248,7 @@ async def put_blob(mid: UUID, sha: str, request: Request, principal: AgentPrinci
                 handle.write(chunk)
         if digest.hexdigest() != sha:
             raise HTTPException(400, "받은 파일이 손상되었습니다. 다시 시도하세요.")
-        target.parent.mkdir(parents=True, exist_ok=True)
+        own_dir(root, target.parent)
         os.chmod(tmp, 0o664)
         _match_owner(root, tmp)
         tmp.replace(target)
