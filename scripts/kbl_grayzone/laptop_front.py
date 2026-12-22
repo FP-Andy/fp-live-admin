@@ -8,7 +8,7 @@
   · 판독 작업은 이 노트북의 serve.py(같은 프로세스, 내부 포트)로 보낸다. 중계 경로·주소 바꿔 쓰기는
     courtside_bridge 와 같다 → 화면 코드는 한 줄도 다르지 않다.
 쓰기(접수·작업 저장)는 서버가 준 canEdit 로만 허용한다. 서버 토큰은 이 프로세스 밖으로 나가지 않는다.
-녹화 원본 받기(광각)는 다음 단계 — 지금은 '준비 중'으로 답한다.
+광각 녹화는 laptop_wide — 판독 주변 조각은 경기를 열면 뒤에서 받고, 나머지는 목록에서 고를 때 받는다.
 단계별 서버 백업·이어받기·경기 잠금은 workbench_sync — 경기를 열 때 서버 판이 더 새로우면 먼저 받아 오고,
 쓰기는 서버 잠금을 가진 노트북만(비어 있으면 처음 쓸 때 맡는다). FHL 은 /api/laptop/* 로 상태와 버튼을 쓴다.
 """
@@ -17,6 +17,7 @@ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path,PurePosixPath
 from urllib.parse import parse_qsl,unquote,urlencode,urlsplit
 
+import laptop_wide
 import serve
 import workbench_sync
 ROOT=serve.ROOT
@@ -27,7 +28,6 @@ URL_PREFIXES=('api/','case-assets/','case-reconstruction/','case-object-frame/',
 DATA_DIRS=tuple(p.rstrip('/') for p in URL_PREFIXES if p.endswith('/') and p!='api/')
 PAGE_KEYS=('archived','q','limit','offset','compact')
 MATCH_TTL=30
-RECORDING_LATER='녹화 원본 받기는 아직 노트북에서 준비 중입니다. 중계 영상을 직접 올려 주세요.'
 RESTORING='서버에 저장된 작업을 받아오는 중입니다. 끝나면 화면이 다시 열립니다.'
 
 
@@ -171,7 +171,7 @@ def in_scope(scope,path,method,role):
 
 class Front(BaseHTTPRequestHandler):
     protocol_version='HTTP/1.1'
-    fpc:Fpc=None;inner:tuple=None;sync:workbench_sync.Sync=None
+    fpc:Fpc=None;inner:tuple=None;sync:workbench_sync.Sync=None;wide:laptop_wide.Wide=None
     def log_message(self,fmt,*args):
         if args and str(args[1])[:1] not in ('2','3'):super().log_message(fmt,*args)
     def reply(self,code,data,head=False):
@@ -213,6 +213,8 @@ class Front(BaseHTTPRequestHandler):
             if m and UUID.fullmatch(m[1]) and not post:return self.reply(*self.fpc.match(m[1]),head)
             m=re.fullmatch(r'/api/courtside/matches/([0-9a-f-]{36})/(.+)',path)
             if m and UUID.fullmatch(m[1]):return self.courtside(m[1],m[2],split.query,head)
+            m=re.fullmatch(r'/api/recordings/matches/([0-9a-f-]{36})/([0-9a-f-]{36})/files/(\d{1,6})',path)
+            if m and UUID.fullmatch(m[1]) and UUID.fullmatch(m[2]) and not post:return self.preview(m[1],m[2],int(m[3])+1,head)
             if path.startswith('/api/'):return self.reply(404,{'detail':'노트북 작업대에는 없는 기능입니다.'},head)
             # 화면 파일 — 판독 자료(case-*·intake-assets 등)는 중계 경로로만.
             if post or path[1:].startswith(URL_PREFIXES):return self.send_error(404)
@@ -226,7 +228,36 @@ class Front(BaseHTTPRequestHandler):
         if opened.get('restoring'):
             return None,(503,{'detail':'서버에 저장된 작업을 받지 못했습니다: '+opened['error'] if opened.get('error') else RESTORING})
         info['canEdit']=bool(info.get('canEdit')) and bool(opened.get('writable'))
+        if info['canEdit']:self.wide.start(mid)  # 판독 주변 광각 조각(뒤에서, 이미 있으면 바로 끝)
         return info,None
+    def preview(self,mid,sid,number,head):
+        """아직 안 받은 조각 미리보기 — 웹처럼 짧은 S3 주소로 보낸다."""
+        info,error=self.access(mid)
+        if error:return self.reply(*error,head)
+        if not info.get('canEdit'):return self.reply(403,{'detail':'이 경기를 지금 이 노트북에서 고칠 수 없습니다. 위쪽 안내를 확인하세요.'},head)
+        try:
+            name=self.wide.part(mid,sid,number)
+            if not name:return self.reply(404,{'detail':'광각 조각을 찾을 수 없습니다.'},head)
+            url,_=self.wide.link(mid,sid,name)
+        except laptop_wide.WideError as exc:return self.reply(exc.status,{'detail':str(exc)},head)
+        self.send_response(307);self.send_header('Location',url);self.send_header('Cache-Control','private, no-store')
+        self.send_header('Content-Length','0');self.end_headers()
+    def recording_parts(self,mid,head):
+        info,error=self.access(mid)
+        if error:return self.reply(*error,head)
+        try:rows=self.wide.recordings(mid,asked=True)
+        except laptop_wide.WideError as exc:return self.reply(exc.status,{'detail':str(exc)},head)
+        return self.reply(200,{'recordings':rows},head)
+    def prepare_part(self,mid,intake,sid,name):
+        """화면에서 고른 조각 하나 받기 — 웹의 prepare 와 같은 답."""
+        info,error=self.access(mid)
+        if error:return self.reply(*error)
+        if not info.get('canEdit'):return self.reply(403,{'detail':'이 경기를 지금 이 노트북에서 고칠 수 없습니다. 위쪽 안내를 확인하세요.'})
+        try:
+            intake_scope(mid,intake);path,digest=self.wide.fetch(mid,intake,sid,name)
+        except (LookupError,AttributeError):return self.reply(404,{'detail':'자료를 찾을 수 없습니다.'})
+        except laptop_wide.WideError as exc:return self.reply(exc.status,{'detail':str(exc)})
+        return self.reply(200,{'status':'stored-unpaired','matchId':mid,'intakeId':intake,'sessionId':sid,'partName':name,'bytes':path.stat().st_size,'sha256':digest})
     def claim(self,mid):
         """쓰기 직전 경기 잠금. 남이 잡고 있으면 (409, 이유)."""
         reason=self.sync.claim(mid)
@@ -234,7 +265,13 @@ class Front(BaseHTTPRequestHandler):
     def laptop(self,rest,head):
         """FHL 코트사이드 탭이 iframe 위에 보이는 한 줄(누가·언제부터·서버 저장)과 버튼."""
         post=self.command=='POST'
-        if rest=='state' and not post:return self.reply(200,self.sync.state(),head)
+        if rest=='state' and not post:
+            state=self.sync.state();mid=state.get('matchId')
+            if mid and self.wide.state(mid):
+                # 열어 둔 동안 새 판독·새로 저장된 조각(경기 중)과 끊겼던 받기를 이어서 한다. 열 때 권한을 확인한 경기만.
+                if not (state.get('lock') and not state.get('mine')) and not state.get('offline') and not state.get('busy'):self.wide.start(mid)
+                state['wide']=self.wide.state(mid)
+            return self.reply(200,state,head)
         if rest in ('takeover','handover') and post:
             mid=self.sync.current
             if not mid:return self.reply(409,{'detail':'먼저 경기를 여세요.'})
@@ -259,8 +296,9 @@ class Front(BaseHTTPRequestHandler):
                 out.append({'id':row['caseId'],'home':row.get('home',''),'away':row.get('away',''),'date':row.get('date','')})
             return self.reply(200,{'cases':out},head)
         if rest=='intakes':return self.create_intake(mid) if post else self.list_intakes(mid,head)
-        if rest=='recording-parts' or rest.startswith('intakes/') and '/recording-sessions/' in rest:
-            return self.reply(503,{'detail':RECORDING_LATER},head)
+        if rest=='recording-parts' and not post:return self.recording_parts(mid,head)
+        m=re.fullmatch(r'intakes/([a-f0-9]{24})/recording-sessions/([0-9a-f-]{36})/parts/([a-z0-9.-]{1,80})/prepare',rest)
+        if m and post:return self.prepare_part(mid,m[1],m[2],m[3])
         m=re.fullmatch(r'(cases|intakes)/([a-z0-9-]+)/bridge/(.*)',rest)
         if m:return self.bridge(mid,m[1],m[2],m[3],query,head)
         return self.reply(404,{'detail':'자료를 찾을 수 없습니다.'},head)
@@ -388,7 +426,7 @@ def main():
     import match_library
     match_library.initialize()
     Front.fpc=Fpc(os.environ.get('KBL_FPC_SERVER'),os.environ.get('KBL_FPC_TOKEN'))
-    Front.sync=workbench_sync.Sync(Front.fpc,ROOT)
+    Front.sync=workbench_sync.Sync(Front.fpc,ROOT);Front.wide=laptop_wide.Wide(Front.fpc,ROOT)
     threading.Thread(target=Front.sync.loop,daemon=True,name='workbench-sync').start()
     inner=start_inner();Front.inner=inner.server_address
     os.environ['KBL_LOCAL_PORT']=str(inner.server_address[1])  # 자동 자세 보정 브라우저가 붙는 곳

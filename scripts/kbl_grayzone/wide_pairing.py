@@ -44,13 +44,17 @@ def sources(data,eid):
     # API-relayed parts are scoped to this exact FPC match and intake. Their
     # local time begins at the selected file, not the recording's elapsed time;
     # do not infer neighboring files or automatic time alignment from them.
+    # On a laptop, laptop_wide leaves nearby.json: the segments around each
+    # review's entry time. It only suggests where to start looking.
     intake=data.get('id','')
     if mid and re.fullmatch(r'[a-f0-9]{24}',str(intake)):
         root=case_store.ROOT.resolve();relay=root/'outputs'/'kbl-fpc-relay'/str(mid)/intake
         if relay.is_dir() and storage_policy.allowed_relay(relay):
             count=0
+            try:near={(p['sessionId'],p['partName']) for p in json.loads((relay/'nearby.json').read_text()).get(eid,[])}
+            except (OSError,ValueError,KeyError,TypeError,AttributeError):near=set()
             for path in sorted(relay.glob('*/*.mp4')):
-                if count>=128:break
+                if count>=512:break
                 try:
                     session=str(uuid.UUID(path.parent.name))
                     match=re.fullmatch(r'(take-[0-9]{5,}-part-[0-9]{6,})-([a-f0-9]{64})\.mp4',path.name)
@@ -60,7 +64,8 @@ def sources(data,eid):
                     actual=match.group(2)
                     name=match.group(1)+'.mp4';source_id='relay-'+session+'-'+hashlib.sha256((name+actual).encode()).hexdigest()[:24]
                     rows.append({'id':source_id,'label':f'FPC 선택 조각 {name} · 조각 내 시간',
-                        'path':str(path),'sourceSha256':actual,'suggestedSeconds':0,'candidate':False,'basis':None,
+                        'path':str(path),'sourceSha256':actual,'suggestedSeconds':0,'candidate':(session,name) in near,
+                        'basis':'기록 시각으로 계산한 구간 · 동시점 직접 확인' if (session,name) in near else None,
                         'relayOrigin':{'matchId':str(mid),'sessionId':session,'partName':name,'timing':'part-relative-unverified'}})
                     count+=1
                 except (OSError,ValueError,OverflowError):continue
