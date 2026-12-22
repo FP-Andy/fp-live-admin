@@ -19,6 +19,7 @@ class RecordingCatalogueTests(unittest.TestCase):
    rows=parts_for_match(root,mid)
    self.assertEqual(len(rows),1);self.assertEqual(rows[0]['id'],sid)
    self.assertEqual([p['number'] for p in rows[0]['parts']],[1,3]);self.assertEqual(rows[0]['parts'][0]['sourcePartName'],name)
+   self.assertNotIn('saved_at',rows[0]['parts'][0])  # the web list is unchanged
    serialized=json.dumps(rows);self.assertNotIn('PRIVATE-STREAM-KEY',serialized);self.assertNotIn(key,serialized);self.assertNotIn('secret',serialized)
  def test_symlinks_and_mismatched_session_ids_are_ignored(self):
   with tempfile.TemporaryDirectory() as folder,tempfile.TemporaryDirectory() as outside:
