@@ -135,16 +135,25 @@ def server_sync(root=ROOT,**hooks):
 
 def server_restore(mid,root=ROOT,**hooks):
     """웹(서버 작업대)이 이어받기: 마지막 저장본을 서버 판독 자료로 풀어 놓는다(FPC API 가 잠금을 잡은 뒤 부름)."""
-    sync=server_sync(root,**hooks);sync.restore(mid)
+    sync=server_sync(root,**hooks);local=sync.local(mid)
+    # 넘기며 만든 저장본이 확정됐고(server.seq 가 올라감) 그 뒤 바뀐 게 없으면 이미 저장된 작업 — 사본을 또 만들지 않는다.
+    if local.get('snap') and local['snap']==Scope(sync.root,mid).marker() and _server_seq(sync,mid)>local.get('snapSeq',0):
+        sync._save_local(mid,marker=local['snap'])
+    sync.restore(mid)
     return {'seq':sync.local(mid).get('seq',0)}
+
+
+def _server_seq(sync,mid):
+    return ((_json(sync.fpc.sync/'matches'/f'{mid}.json') or {}).get('server') or {}).get('seq',0)
 
 
 def server_snapshot(mid,root=ROOT):
     """웹에서 한 작업을 저장본으로: 이 경기 파일 목록을 만들고 없는 내용은 저장소에 넣는다. manifest 확정은 FPC API."""
     sync=server_sync(root);scope=Scope(sync.root,mid)
     if not scope.rows:raise RuntimeError('서버에 이 경기의 판독 작업이 없습니다.')
-    files=sync._hashes(mid,scope.files());store=sync.fpc
+    snap=scope.marker();files=sync._hashes(mid,scope.files());store=sync.fpc
     for rel,(digest,_) in files.items():store.put(sync.root/rel,digest)
+    sync._save_local(mid,snap=snap,snapSeq=_server_seq(sync,mid))
     return {'files':files,'library':scope.rows,'base':sync.base}
 
 

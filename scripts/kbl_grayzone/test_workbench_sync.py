@@ -242,6 +242,18 @@ class ServerSideTest(WorkbenchSyncTest):
         self.assertTrue(store.blob(digest).is_file())
         self.assertIn('outputs/kbl-cases/game67-web/case.json',snap['files'])
         self.assertFalse(any(k.startswith('runtime/') for k in snap['files']))
+        # 넘기며 저장이 확정된 작업은 다음 이어받기에서 사본을 만들지 않는다. 확정 전이거나 그 뒤 바뀌었으면 만든다.
+        home=s_root/'runtime/kbl-workbench-sync/server/unsaved'/MID;copies=lambda:len(list(home.iterdir())) if home.is_dir() else 0
+        before=copies()
+        def commit(seq,confirmed):
+            body=workbench_sync.server_snapshot(MID,s_root)
+            put(s_root,f'runtime/kbl-workbench-sync/matches/{MID}.manifest.json',{'seq':seq,**body})
+            if confirmed:put(s_root,f'runtime/kbl-workbench-sync/matches/{MID}.json',{'server':{'seq':seq}})
+        restore=lambda:workbench_sync.server_restore(MID,s_root,merge_library=lambda rows:None,register=lambda c:None)
+        commit(5,True);restore();self.assertEqual(copies(),before)
+        with unittest.mock.patch.object(workbench_sync.time,'strftime',lambda f:'20260101-000001'):
+            put(s_root,f'outputs/kbl-cases/{CASE}/review-flow.json',{'events':{'확정 전':{}}});commit(6,False);restore()
+        self.assertEqual(copies(),before+1)
 
     def test_merge_row_keeps_local_cases(self):
         self.assertEqual(workbench_sync.merge_row({'id':'x','caseIds':['a'],'note':1},{'id':'x','caseIds':['b'],'caseId':'b'}),
