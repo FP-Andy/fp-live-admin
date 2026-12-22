@@ -1,10 +1,14 @@
-"""One immutable private T4 job; stage artifacts then export without credentials."""
+"""One immutable private GPU job (T4 or a staff laptop); stage artifacts then export without credentials."""
 import os
 for k in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS'):os.environ.setdefault(k,'2')
 import collections,hashlib,json,sys,tarfile,time,traceback
 from pathlib import Path
 import cv2,numpy as np,torch
-ROOT=Path.cwd();cv2.setNumThreads(2);torch.set_num_threads(2)
+import gpu_device
+ROOT=Path.cwd()
+# T4 container: 2 threads under --cpus 3. A laptop agent may allow more.
+THREADS=max(1,min(8,int(os.environ.get('KBL_WORKER_THREADS','2'))))
+cv2.setNumThreads(THREADS);torch.set_num_threads(THREADS)
 
 def track(request,folder):
     from basketball_detector import BasketballDetector
@@ -12,12 +16,13 @@ def track(request,folder):
     from broadcast_frame_processing import classify,court_prediction
     from broadcast_geometry import estimate_court
     event=request['payload']['event'];index=request['payload']['selectedFrame'];source=Path(request['source'])
-    detector=BasketballDetector(threads=2,device='cuda',profile_dir=folder/'profiles')
+    device=gpu_device.current()
+    detector=BasketballDetector(threads=THREADS,device=device,profile_dir=folder/'profiles')
     probe=cv2.VideoCapture(str(source));probe.set(cv2.CAP_PROP_POS_FRAMES,index);ok,image=probe.read();probe.release()
-    if not ok:raise RuntimeError('CUDA 검증 프레임을 읽지 못했습니다.')
+    if not ok:raise RuntimeError('장치 검증 프레임을 읽지 못했습니다.')
     detector.predict(image)
-    profile=detector.session.end_profiling();counts=collections.Counter(e.get('args',{}).get('provider') for e in json.loads(Path(profile).read_text()) if e.get('cat')=='Node')
-    if not counts['CUDAExecutionProvider']:raise RuntimeError('CUDA 커널 실행을 확인할 수 없습니다.')
+    counts=gpu_device.kernel_counts(detector.session);gpu_device.check_kernels(counts,device)
+    role_device=gpu_device.torch_device(device)
     from work_progress import update
     video(detector,source,folder/'tracks.json',event,index,end_seconds=event.get('broadcastSelection',{}).get('actionWindowSeconds',12),processing=request['payload'].get('processing'),selected_is_broadcast=True,progress=lambda done,total:update('객체·공 추적',done,total,'프레임',folder/'progress.json'))
     packet=json.loads((folder/'tracks.json').read_text());cap=cv2.VideoCapture(str(source));start=time.monotonic()
@@ -30,7 +35,7 @@ def track(request,folder):
         if not ok:raise RuntimeError('역할 분류용 원본 프레임을 읽지 못했습니다.')
         if at not in by_frame:continue
         f=by_frame[at]
-        role_sha=classify(image,f['boxes'],device='cuda');role_done+=1
+        role_sha=classify(image,f['boxes'],device=role_device);role_done+=1
         update('선수·심판·운영 인력 분류',role_done,len(by_frame),'프레임',folder/'progress.json')
         if at%90==0:print(f'roles {at-first}/{last-first}',flush=True)
     role_seconds=time.monotonic()-start
@@ -56,10 +61,16 @@ def track(request,folder):
             if y>=.97*h or x<3 or x>w-3 or (.2*w<x<.85*w and y>.86*h):continue
             pos=cv2.perspectiveTransform(np.array([[[x,y]]],np.float64),H)[0,0]
             if np.isfinite(pos).all() and -2<pos[0]<30 and -2<pos[1]<17:f['floorPositions'].append({'id':b['id'],'role':b['roleHint'],'xy':pos.tolist(),'status':'bbox-footpoint-proxy','source':'broadcast','approvedForOcclusion':False})
-    packet['roleClassifier']={'modelSha256':role_sha,'device':'cuda'};packet['staffClassSupported']=True
+    packet['roleClassifier']={'modelSha256':role_sha,'device':role_device};packet['staffClassSupported']=True
     packet['roleProcessing']={'wallSeconds':role_seconds}
-    packet['courtSummary']={'wallSeconds':time.monotonic()-start,'execution':'roboflow-serverless','selectedFrame':index,'status':court['status']}
-    packet['executionAudit']={'device':torch.cuda.get_device_name(0),'detectorKernels':dict(counts),'profilingScope':'one real selected frame, same fail-closed CUDA session used for all tracking','roleDevice':'cuda','courtDevice':'roboflow-serverless'}
+    court_execution='roboflow-serverless-proxy' if os.environ.get('KBL_COURT_PROXY_URL') else 'roboflow-serverless'
+    packet['courtSummary']={'wallSeconds':time.monotonic()-start,'execution':court_execution,'selectedFrame':index,'status':court['status']}
+    runtime=gpu_device.describe(device)
+    packet['executionAudit']={'device':runtime.get('gpuName',runtime['label']),'runtime':runtime,'detectorKernels':dict(counts),
+        'profilingScope':'one real selected frame, same fail-closed '+gpu_device.PROVIDER[device]+' session used for all tracking',
+        'roleDevice':role_device,'courtDevice':court_execution}
+    # Dataset id is the existing contract (T4 and laptop results are measured
+    # equivalent: boxes <=0.2px, same classes); the runtime is in the audit.
     packet['datasetId']+='-role-'+role_sha[:12]+f'-f{index}-gpu-v1'
     atomic(folder/'tracks.json',packet)
     return {'trackingSeconds':packet['summary']['wallSeconds'],'roleSeconds':role_seconds,'courtSeconds':packet['courtSummary']['wallSeconds'],'videoSeconds':packet['summary']['videoSeconds'],'sampledFrames':len(packet['frames']),'selectedPeople':len(f['boxes']),'courtStatus':court['status'],'executionAudit':packet['executionAudit']}
@@ -77,17 +88,24 @@ def pose(request,folder):
     s=pose_jobs.status(job)
     if s['state']!='complete':raise RuntimeError(s.get('error','GPU 자세 처리 실패'))
     import shutil
-    for name in ['result.json','meshes.json','frame.jpg','fitted.json']:shutil.copyfile(path/name,folder/name)
-    r=s['result'];return {'poseSeconds':sum(r['poseSeconds']),'meshSeconds':r['meshBuildSeconds'],'people':len(r['people']),'device':r['device'],'executionAudit':r.get('executionAudit')}
+    for name in ['result.json','meshes.json','frame.jpg','fitted.json']:
+        # A laptop without Blender leaves the CPU mesh step to the server.
+        if name=='meshes.json' and s['result'].get('meshPending'):continue
+        shutil.copyfile(path/name,folder/name)
+    r=s['result']
+    return {'poseSeconds':sum(r['poseSeconds']),'meshSeconds':r.get('meshBuildSeconds'),'people':len(r['people']),'device':r['device'],
+            'executionAudit':r.get('executionAudit'),'meshPending':bool(r.get('meshPending'))}
 
 def main():
     p=Path(sys.argv[1]);r=json.loads(p.read_text());folder=p.parent;start=time.monotonic()
     os.environ['KBL_PROGRESS_FILE']=str(folder/'progress.json')
     from work_progress import update
-    update('T4 원본 검증')
+    update('원본 검증')
     result={'jobId':r['jobId'],'inputSha256':r['sha256'],'workerCodeSha256':r['workerCodeSha256'],'state':'failed'}
     try:
-        if not torch.cuda.is_available():raise RuntimeError('T4 CUDA 사용 불가')
+        device=gpu_device.current()
+        if device=='cuda' and not torch.cuda.is_available():raise RuntimeError('T4 CUDA 사용 불가')
+        result['runtime']=gpu_device.describe(device)
         with Path(r['source']).open('rb') as f:
             if hashlib.file_digest(f,'sha256').hexdigest()!=r['sha256']:raise RuntimeError('전송된 원본 해시 불일치')
         from wide_worker import run as wide_assist

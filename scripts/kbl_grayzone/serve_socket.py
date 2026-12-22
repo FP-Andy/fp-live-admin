@@ -22,6 +22,11 @@ def main():
         # Initialize a new store before advertising the socket as ready.
         import match_library
         match_library.initialize()
+        # Laptop (FHL) workbenches download exactly this release's code.
+        try:
+            import workbench_bundle
+            print('Workbench bundle',workbench_bundle.publish()['sha256'][:12],flush=True)
+        except Exception as exc:print('Workbench bundle skipped:',type(exc).__name__,flush=True)
         if path.exists():
             if not stat.S_ISSOCK(path.stat().st_mode):raise RuntimeError('socket path is occupied by a non-socket file')
             with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as probe:

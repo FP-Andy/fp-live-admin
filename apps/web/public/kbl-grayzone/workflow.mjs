@@ -90,7 +90,7 @@ async function processingState(){
  }
  $('resultPanel').hidden=true;$('download').hidden=true;
  if(job.state==='failed'||job.state==='interrupted'){lock(false);$('continue').textContent=job.state==='interrupted'?'중단된 작업 이어받기 →':'남은 작업 다시 처리 →';$('processingStage').textContent=job.stage+' · 확인 필요';msg((job.error||'저장된 작업을 이어받을 수 있습니다.')+' 선택한 프레임과 완료 결과는 저장되어 있습니다.');return;}
- lock(true);$('continue').textContent='새 프레임 처리 중…';msg(job.stage+' · 창을 닫아도 서버가 실행 중이면 처리가 계속됩니다.');
+ lock(true);$('continue').textContent='새 프레임 처리 중…';msg(job.stage+(String(job.stage).includes('이 노트북')?' · 끝날 때까지 FHL을 닫지 마세요.':' · 창을 닫아도 서버가 실행 중이면 처리가 계속됩니다.'));
  setTimeout(()=>pollProcessing().catch(e=>{lock(false);msg('처리 상태 연결이 끊겼습니다. 새로고침하면 저장된 상태를 다시 확인합니다. '+e.message);}),1500);
 }
 async function pollProcessing(){data=await api(`/api/intake/${data.id}`);await processingState();}

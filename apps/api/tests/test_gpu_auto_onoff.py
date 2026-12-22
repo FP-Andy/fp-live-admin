@@ -708,5 +708,32 @@ class SlackTests(Base):
         self.assertIn("계속 사용으로 바꿨습니다(owner)", reply["text"])
 
 
+
+class LocalAgentTests(Base):
+    """노트북(FHL) 작업자 — 노트북이 맡은 작업은 T4 사용이 아니다."""
+
+    def local(self, name, state, minute):
+        path = self.transport(name, state, minute)
+        data = json.loads((path / "transport.json").read_text())
+        (path / "transport.json").write_text(json.dumps({**data, "executor": "local-agent"}))
+        (path / "transport.lock").write_text("")
+        return path
+
+    def test_laptop_job_does_not_keep_t4_on(self):
+        self.local("job1", "agent-running", 0)
+        work = gas.collect_courtside_work(str(self.root), self.at(0), self.settings, lock_check=lambda p: True)
+        self.assertEqual((work.local_agent, work.transports, work.locked, work.busy), (1, 0, 0, False))
+
+    def test_fallback_to_t4_starts_it_like_any_inference_request(self):
+        self.fake.state = "stopped"
+        path = self.local("job1", "agent-running", 3)
+        self.assertFalse(self.tick(3).started)          # 노트북이 맡은 동안은 켜지 않는다
+        ticket = path / "transport.json"
+        data = json.loads(ticket.read_text())
+        ticket.write_text(json.dumps({**data, "executor": "t4", "state": "preparing", "lastSeenAt": iso(self.at(4)),
+                                      "wakeRequestedAt": iso(self.at(4))}))
+        self.assertTrue(self.tick(4).started)
+
+
 if __name__ == "__main__":
     unittest.main()

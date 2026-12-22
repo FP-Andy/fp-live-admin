@@ -33,6 +33,9 @@ GPU 서버에 따로 설치할 것이 없고, 새 AWS 권한도 없다.
      (``lastSeenAt``·``dispatchedAt``·``createdAt`` 중 가장 늦은 것)이 최근이면 사용 중. 폴링 중에는
      lastSeenAt 이 1.5초마다 갱신되므로 GPU 쪽 phase(queued/running/receiving)는 10분, 아직 폴링 전인
      preparing/submitted(원본 올리는 중)는 30분 넘게 멈춰 있으면 버려진 것으로 본다.
+   → 노트북(FHL) 작업자가 맡은 작업(``executor=local-agent``, awaiting-agent/agent-running/agent-receiving)은
+     T4 사용이 아니다(lock 도 세지 않음). 노트북이 못 받으면 gpu_bridge 가 T4 작업으로 바꾸며
+     ``wakeRequestedAt`` 을 적어 다른 추론 요청과 똑같이 켠다.
    → ``interrupted`` 는 사용 중이 아니다. GPU 가 꺼지거나 연결이 끊긴 작업이 그대로 남는 상태라,
      세면 끊긴 작업 하나가 GPU 를 켜 둔다. 사람이 이어받기를 누르면 다시 진행 상태가 되고 lock 이 잡힌다.
 5. 열린 화면의 마지막 조작 — 콘솔·코트사이드 화면(``gpu-notice``)이 1분마다 마지막 조작 시각
@@ -90,6 +93,8 @@ COURTSIDE_TRANSPORT_GLOBS = (
 COURTSIDE_LOCK_GLOBS = tuple(pattern.replace("transport.json", "transport.lock") for pattern in COURTSIDE_TRANSPORT_GLOBS)
 # interrupted 도 "끝남"으로 본다 — 위 설명 4 참고.
 TRANSPORT_IDLE = ("complete", "failed", "interrupted")
+# 노트북 작업자가 맡은 상태(scripts/kbl_grayzone/local_agent.py AGENT_STATES). T4 를 켜 두거나 켤 이유가 아니다.
+TRANSPORT_LOCAL_AGENT = ("awaiting-agent", "agent-running", "agent-receiving")
 TRANSPORT_PRE_POLL = ("preparing", "submitted")
 SCREEN_SURFACES = ("console", "courtside")
 # 코트사이드에서 GPU 작업을 넣지 않는 화면 — 이 화면의 신호로는 GPU 를 켜 두지 않는다(2026-12-09 승준:
@@ -275,6 +280,7 @@ class CourtsideWork:
     abandoned: int = 0
     wake_requests: int = 0
     error: str | None = None
+    local_agent: int = 0  # 노트북(FHL) 작업자가 맡은 작업 — T4 사용이 아니다
 
     @property
     def busy(self) -> bool:
@@ -329,6 +335,7 @@ class GpuWork:
             "courtside_transports": self.courtside.transports,
             "courtside_locked": self.courtside.locked,
             "courtside_abandoned": self.courtside.abandoned,
+            "courtside_local_agent": self.courtside.local_agent,
             "courtside_error": self.courtside.error,
             "courtside_presence_at": self.presence_at.isoformat() if self.presence_at else None,
             "screen_at": self.screen_at.isoformat() if self.screen_at else None,
@@ -418,6 +425,7 @@ def collect_courtside_work(root: str, now: datetime, settings: Settings,
         if not (base / "outputs").is_dir():
             return work
         seen: set[Path] = set()
+        local_locks: set[Path] = set()
         for pattern in COURTSIDE_TRANSPORT_GLOBS:
             for ticket in base.glob(pattern):
                 if ticket in seen or ticket.is_symlink():
@@ -429,6 +437,10 @@ def collect_courtside_work(root: str, now: datetime, settings: Settings,
                 except (OSError, ValueError):
                     continue
                 if not isinstance(data, dict) or data.get("state") in TRANSPORT_IDLE:
+                    continue
+                if data.get("executor") == "local-agent" and data.get("state") in TRANSPORT_LOCAL_AGENT:
+                    work.local_agent += 1
+                    local_locks.add(ticket.with_name("transport.lock"))
                     continue
                 stamps = [_parse_utc(data.get(key)) for key in ("lastSeenAt", "dispatchedAt", "createdAt")]
                 stamps = [value for value in stamps if value is not None]
@@ -448,7 +460,7 @@ def collect_courtside_work(root: str, now: datetime, settings: Settings,
         checked: set[Path] = set()
         for pattern in COURTSIDE_LOCK_GLOBS:
             for lock in base.glob(pattern):
-                if lock in checked or lock.is_symlink():
+                if lock in checked or lock.is_symlink() or lock in local_locks:
                     continue
                 checked.add(lock)
                 try:

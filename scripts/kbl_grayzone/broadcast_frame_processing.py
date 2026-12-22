@@ -25,6 +25,8 @@ def atomic(path,data):
     tmp=path.with_suffix('.tmp');tmp.write_text(json.dumps(data,ensure_ascii=False,allow_nan=False));tmp.replace(path)
 
 def court_prediction(image,confidence=30):
+    proxy=os.environ.get('KBL_COURT_PROXY_URL')
+    if proxy:return court_prediction_proxy(image,confidence,proxy)
     import certifi
     env=ROOT/'runtime/kbl-cv/roboflow.env'
     key=next((s.split('=',1)[1].strip().strip('\"\'') for s in env.read_text().splitlines() if s.startswith('ROBOFLOW_API_KEY=')),'') if env.exists() else ''
@@ -39,6 +41,26 @@ def court_prediction(image,confidence=30):
     except Exception:
         # Never expose URLs, keys, response bodies or request exceptions.
         raise RuntimeError('코트 모델 연결이 중단됐습니다. 인터넷 연결을 확인한 뒤 재시도하세요.') from None
+
+def court_prediction_proxy(image,confidence,url):
+    """Laptop agent: the FPC server calls Roboflow; no key leaves the server."""
+    token=os.environ.get('KBL_COURT_PROXY_TOKEN','')
+    if not url.startswith(('https://','http://127.0.0.1','http://localhost')) or not token:
+        raise RuntimeError('코트 기준점 대리 호출 설정을 확인하세요.')
+    body=cv2.imencode('.jpg',image,[cv2.IMWRITE_JPEG_QUALITY,95])[1].tobytes()
+    request=urllib.request.Request(url+('&' if '?' in url else '?')+urllib.parse.urlencode({'confidence':int(confidence)}),data=body,
+        headers={'Content-Type':'image/jpeg','Authorization':'Bearer '+token},method='POST')
+    try:
+        context=None
+        if url.startswith('https://'):
+            try:
+                import certifi;context=ssl.create_default_context(cafile=certifi.where())
+            except ImportError:context=ssl.create_default_context()
+        with urllib.request.urlopen(request,context=context,timeout=120) as response:return json.load(response)
+    except urllib.error.HTTPError as exc:
+        raise RuntimeError(f'코트 모델 대리 호출 오류 ({exc.code}). 잠시 뒤 다시 시도하세요.') from None
+    except Exception:
+        raise RuntimeError('코트 모델 대리 호출이 중단됐습니다. 인터넷 연결을 확인한 뒤 재시도하세요.') from None
 
 def classify(image,boxes,device='cpu'):
     global ROLE_MODEL
@@ -96,13 +118,13 @@ def prepare(case_id,event_id,index,stage=lambda message:None):
         raise CourtCalibrationRequired('선택 프레임의 코트 기준점을 찾지 못했습니다. 객체 추적은 저장됐으며 코트 수동 보정 또는 프레임 재선택이 필요합니다.')
     if existing:return {'frameIndex':index,'reusedExactFrame':fresh is None,'people':len(existing['boxes']),
         'refereeCandidates':sum(p['role']=='referee' for p in existing['floorPositions']),
-        **({'seconds':fresh['transferAndWorkerSeconds'],'execution':'T4'} if fresh else {})}
+        **({'seconds':fresh['transferAndWorkerSeconds'],'execution':'노트북' if fresh.get('executor') in ('local-agent','laptop') else 'T4'} if fresh else {})}
     if fresh:raise CourtCalibrationRequired('선택 프레임의 코트 보정이 부족합니다. 코트가 보이는 프레임을 선택하세요. 객체 추적 결과는 저장됐습니다.')
     if gpu_bridge.enabled():
         result=gpu_bridge.tracking(case_id,event_id,index,stage)
         packet=case_store.broadcast_packet(case_id,event_id);f=next(f for f in packet['frames'] if f['frameIndex']==index)
         if not f.get('floorPositions'):raise CourtCalibrationRequired('선택 프레임의 코트 보정이 부족합니다. 코트가 보이는 프레임을 선택하세요. 객체 추적 결과는 저장됐습니다.')
-        return {'frameIndex':index,'reusedExactFrame':False,'people':len(f['boxes']),'floorPeople':len(f['floorPositions']),'seconds':result['transferAndWorkerSeconds'],'execution':'T4'}
+        return {'frameIndex':index,'reusedExactFrame':False,'people':len(f['boxes']),'floorPeople':len(f['floorPositions']),'seconds':result['transferAndWorkerSeconds'],'execution':'노트북' if result.get('executor') in ('local-agent','laptop') else 'T4'}
     if os.environ.get('KBL_GPU_WORKER')!='1' and os.environ.get('KBL_ALLOW_LOCAL_INFERENCE')!='1':
         raise RuntimeError('T4 연결이 필요합니다. 로컬 고부하 추론은 실행하지 않으며 저장된 결과는 유지됩니다.')
     started=time.monotonic();source=case_store.CASES[case_id]/'broadcast'/event['broadcast']['file']

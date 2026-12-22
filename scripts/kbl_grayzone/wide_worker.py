@@ -1,4 +1,4 @@
-"""Bounded secondary-camera detector/pose job. Runs only inside the T4 worker."""
+"""Bounded secondary-camera detector/pose job. Runs only inside a GPU worker (T4 or laptop agent)."""
 import json,time
 import cv2,numpy as np
 from pathlib import Path
@@ -15,7 +15,8 @@ def run(request,folder):
     payload=request['payload'];index=payload['frameIndex'];cap=cv2.VideoCapture(request['source'])
     fps=cap.get(cv2.CAP_PROP_FPS);total=round(cap.get(cv2.CAP_PROP_FRAME_COUNT));start=time.monotonic()
     manifest=Path('runtime/kbl-cv/models/kbl-refree-v1/manifest.json') if payload.get('wideModel') else None
-    detector=BasketballDetector(threads=2,device='cuda',model_manifest=manifest);frames=[];audits=[]
+    import gpu_device;device=gpu_device.current();role_device=gpu_device.torch_device(device)
+    detector=BasketballDetector(threads=2,device=device,model_manifest=manifest);frames=[];audits=[]
     if payload.get('wideModel') and detector.execution['modelSha256']!=payload['wideModel']['sha256']:raise ValueError('요청한 광각 모델과 실행 모델이 다릅니다.')
     sweeping=bool(payload.get('searchFrames'))
     if sweeping and len(payload['searchFrames'])>150:raise ValueError('광각 탐색 프레임 수 제한')
@@ -47,7 +48,7 @@ def run(request,folder):
             boxes.append({'id':f'f{at}-p{i}','box':[x1/1920,y1/1080,x2/1920,y2/1080],
                 'confidence':p['confidence'],'footpointPixels':[(x1+x2)/2,y2],
                 'roleHint':p['class'],'roleConfidence':p['confidence']})
-        if not manifest:classify(im,boxes,device='cuda')
+        if not manifest:classify(im,boxes,device=role_device)
         positions=[]
         for b in boxes:
             if b['roleHint'] not in ('player','referee') or b['roleConfidence']<(.45 if manifest else .65):continue
@@ -86,6 +87,6 @@ def run(request,folder):
     update('광각 관절 추정',len(people),len(people),'명')
     result={'state':'matched','frameIndex':best['frameIndex'],'fps':fps,'people':people,'positions':best['positions'],
         'match':best['match'],'court':court,'camera':camera,'modelSha256':pose_jobs.MODEL_SHA,
-        'inputSha256':request['sha256'],'pixelSize':[1920,1080],'depthMeasured':False,'device':'T4-CUDA'}
+        'inputSha256':request['sha256'],'pixelSize':[1920,1080],'depthMeasured':False,'device':gpu_device.LABEL[device]}
     atomic(folder/'wide-result.json',result);cv2.imwrite(str(folder/'wide-frame.jpg'),image)
     return {'wideState':'matched','people':len(people),'workerSeconds':time.monotonic()-start}

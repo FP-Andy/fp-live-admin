@@ -1,7 +1,9 @@
-"""Private SSH job transport to the existing T4; no public inference endpoint.
+"""GPU job transport: a laptop workbench runs it itself (``laptop_gpu``); otherwise a
+staff-laptop agent first (``local_agent``), else the T4.
 
-Local code uploads registered media/requests only. The remote single-worker lock
-serializes tracking and pose jobs. Failures never fall back to laptop inference.
+T4: private SSH; local code uploads registered media/requests only. The remote
+single-worker lock serializes tracking and pose jobs. A T4 failure never falls
+back to laptop inference; a missing or silent laptop falls back to the T4.
 """
 import copy,hashlib,json,os,shlex,subprocess,time,uuid
 from pathlib import Path
@@ -225,6 +227,14 @@ def _execute(operation,payload,media,output,stage,job_id):
         atomic(output/'gpu-result.json',result)
         stage('저장된 T4 결과 재사용 · 재추론 없음')
         return {**result,'reusedTransportResult':True}
+    import laptop_gpu
+    if laptop_gpu.enabled(config()):
+        # FHL laptop workbench: this laptop is the GPU (no T4 fallback here;
+        # a failure is shown like a T4 failure and can be retried).
+        return laptop_gpu.run(operation,payload,media,sha,output,ticket,ticket_path,stage,metrics)
+    import local_agent
+    local=local_agent.attempt(operation,payload,media,sha,output,ticket,ticket_path,stage,metrics)
+    if local is not None:return local
     c=config()
     if payload.get('trackingContract'):c={**c,'image':payload['trackingContract']['image']}
     job=ticket['jobId'];remote=c['workspace']+'/jobs/'+job
@@ -400,6 +410,11 @@ def tracking(case_id,event_id,index,stage):
     if packet['inputSha256']!=event['broadcast']['sha256'] or not any(f['frameIndex']==index for f in packet['frames']):raise RuntimeError('T4 추적 결과가 선택 프레임과 다릅니다.')
     from broadcast_frame_processing import COURT_MODEL
     packet=object_cache.verified_packet(packet,expected,result.get('workerCodeSha256'),COURT_MODEL)
+    if packet.get('trackingProvenance'):
+        # Executor/runtime are evidence, not identity: T4 and laptop outputs are
+        # measured equivalent, so a laptop result stays a valid cached input.
+        packet['trackingProvenance']={**packet['trackingProvenance'],'executor':result.get('executor','t4'),
+                                      **({'runtime':result['runtime']} if result.get('runtime') else {})}
     from broadcast_tracking import atomic as tracking_atomic
     tracking_atomic(case_store.broadcast_root(case_id)/f'{event_id}.json',packet)
     # A new base invalidates old exact-frame supplements; preserve them in history.

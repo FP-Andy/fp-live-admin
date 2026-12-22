@@ -14,7 +14,13 @@ def _client_and_config():
 def _state(client,c):
     return client.describe_instances(InstanceIds=[c['instanceId']])['Reservations'][0]['Instances'][0]['State']['Name']
 
+def laptop():
+    try:return gpu_bridge.config().get('transport')=='laptop'
+    except RuntimeError:return False
+
 def status():
+    # FHL laptop workbench: this laptop is the GPU; there is no T4 to show.
+    if laptop():return {'state':'laptop','autoStart':False}
     try:
         client,c=_client_and_config();state=_state(client,c)
         return {'state':state,'autoStart':bool(c.get('autoStart',True))}
@@ -23,6 +29,7 @@ def status():
 
 def start():
     # Does not change autoStart, resume a job, or select/create an instance.
+    if laptop():raise ValueError('이 노트북에서 계산합니다. T4를 켤 필요가 없습니다.')
     with LOCK:
         try:
             client,c=_client_and_config();state=_state(client,c)

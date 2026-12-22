@@ -31,7 +31,7 @@ def render(case,event,key):
         # Local-only development server. Production uses its Unix socket.
         settings['port']=int(os.environ.get('KBL_LOCAL_PORT','4350'))
     try:
-        proc=subprocess.run(['node',str(ROOT/'scripts/kbl_grayzone/render_auto_pose.mjs')],input=json.dumps(settings).encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=31*60)
+        proc=subprocess.run([os.environ.get('KBL_NODE') or 'node',str(ROOT/'scripts/kbl_grayzone/render_auto_pose.mjs')],input=json.dumps(settings).encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=31*60)
         if proc.returncode:raise RuntimeError('서버에서 자동 자세 보정을 완료하지 못했습니다. 작업 상태를 확인하세요.')
         result=json.loads(proc.stdout)
         if not all(isinstance(result.get(k),str) and re.fullmatch('[a-f0-9]{24}',result[k]) for k in ('previousCaptureId','captureId')):raise ValueError()

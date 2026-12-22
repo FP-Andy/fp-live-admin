@@ -10,7 +10,15 @@ from .courtside_recording_source import recording_key
 
 MAX_STATE_BYTES=16*1024*1024
 
-def parts_for_match(root,match_id):
+def _instant(value):
+    try:
+        if not isinstance(value,str) or len(value)>64:return None
+        parsed=datetime.fromisoformat(value.replace('Z','+00:00'))
+        return parsed.astimezone(timezone.utc).isoformat() if parsed.tzinfo else None
+    except (ValueError,OverflowError):return None
+
+def parts_for_match(root,match_id,clock=False):
+    """clock=True (laptop only) adds when/how large each part was saved, to find a review's parts."""
     mid=str(UUID(str(match_id)));flags=os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
     fd=os.open(root,flags);rows=[]
     try:
@@ -50,9 +58,15 @@ def parts_for_match(root,match_id):
                         except (ValueError,OverflowError):received_at=None
                         parts.append({'number':index+1,'duration':duration,'sourcePartName':name,
                                       'first_frame_received_at':received_at})
+                        if clock:
+                            size=item.get('bytes')
+                            parts[-1].update(saved_at=_instant(item.get('saved_at')),bytes=size if type(size) is int and size>0 else None)
                     created=state.get('created_at');created=created[:64] if isinstance(created,str) else None
                     status=state.get('status');status=status[:32] if isinstance(status,str) else None
                     rows.append({'id':sid,'created_at':created,'status':status,'parts':parts})
+                    if clock:
+                        gaps=state.get('interruptions')
+                        rows[-1].update(stopped_at=_instant(state.get('stopped_at')),interruptions=gaps if type(gaps) is int and gaps>=0 else None)
                     if len(rows)>1000:raise OverflowError('too many recordings')
                 except (OSError,ValueError,TypeError,KeyError,UnicodeError,json.JSONDecodeError):
                     continue

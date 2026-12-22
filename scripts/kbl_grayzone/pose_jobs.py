@@ -186,6 +186,17 @@ def resume(job):
         ACTIVE[job]=True;POOL.submit(process,job,frame,media,parent)
         return s
 
+def pose_device():
+    """KBL_POSE_DEVICE: cuda (T4) · coreml/directml (laptop agent) · cpu (default)."""
+    import gpu_device
+    value=os.environ.get('KBL_POSE_DEVICE','cpu') or 'cpu'
+    if value not in gpu_device.DEVICES:raise RuntimeError('자세 실행 장치 설정을 확인하세요.')
+    return value
+
+def mesh_deferred():
+    """A laptop agent without Blender leaves the CPU mesh step to the server."""
+    return os.environ.get('KBL_MESH_STAGE')=='server'
+
 def engine():
     global ENGINE
     if ENGINE is not None:return ENGINE,0
@@ -194,15 +205,14 @@ def engine():
     import onnxruntime as ort
     import numpy as np
     from rtmlib import RTMPose3d
-    opt=ort.SessionOptions();opt.intra_op_num_threads=2;opt.inter_op_num_threads=1
-    cuda=os.environ.get('KBL_POSE_DEVICE')=='cuda'
-    if cuda:
+    import gpu_device
+    device=pose_device()
+    if device=='cuda':
         import torch
-        if not torch.cuda.is_available() or 'CUDAExecutionProvider' not in ort.get_available_providers():raise RuntimeError('자세 CUDA 환경을 확인하세요.')
-        opt.enable_profiling=True;opt.profile_file_prefix=str(STORE/'pose-cuda')
-    pose=object.__new__(RTMPose3d);pose.session=ort.InferenceSession(str(MODEL),sess_options=opt,providers=['CUDAExecutionProvider','CPUExecutionProvider'] if cuda else ['CPUExecutionProvider'])
-    if cuda and 'CUDAExecutionProvider' not in pose.session.get_providers():raise RuntimeError('자세 CUDA 초기화 실패 · CPU 대체 실행 차단')
-    pose.session.disable_fallback()
+        if not torch.cuda.is_available():raise RuntimeError('자세 CUDA 환경을 확인하세요.')
+    pose=object.__new__(RTMPose3d)
+    # Requested accelerator or failure (no CPU substitution); CPU stays unprofiled.
+    pose.session=gpu_device.create_session(ort,MODEL,device,2,profile_prefix=None if device=='cpu' else STORE/f'pose-{device}')
     pose.model_input_size=(288,384);pose.mean=np.array((123.675,116.28,103.53));pose.std=np.array((58.395,57.12,57.375));pose.z_range=2.1744869;pose.to_openpose=False;pose.backend='onnxruntime';ENGINE=pose
     return pose,time.perf_counter()-start
 
@@ -223,6 +233,23 @@ def mesh_build_outputs(path,clip_id,completed):
     if completed.returncode or not row.is_file() or not meshes.is_file():
         raise RuntimeError('인체 메시 생성 실패. 저장된 이전 자세는 유지됩니다.')
     return row,meshes
+
+def build_meshes(job,path,clip_id):
+    """CPU MPFB mesh step from a final fitted.json (T4 container or server)."""
+    blender=Path(os.environ.get('KBL_BLENDER',str(ROOT/'runtime/kbl-mpfb/Blender.app/Contents/MacOS/Blender')))
+    env=dict(os.environ,BLENDER_USER_CONFIG=str(ROOT/'runtime/kbl-mpfb/blender-config'))
+    with (path/'build.log').open('w') as log:
+        run=subprocess.run([str(blender),'-b','-t','2','--python-exit-code','1','--python',str(ROOT/'scripts/kbl_grayzone/build_pose_assets.py'),'--','--input',str(path/'fitted.json'),'--output',str(path),'--revision',job],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT,timeout=180)
+    row_path,meshes_path=mesh_build_outputs(path,clip_id,run)
+    row=json.loads(row_path.read_text())
+    meshes_path.replace(path/'meshes.json')
+    return row
+
+def server_mesh_step(job,path,clip_id):
+    """Mesh step for joints fitted elsewhere: here (Blender), or the FPC server for a laptop workbench."""
+    import mesh_proxy
+    if mesh_proxy.remote_enabled():return mesh_proxy.build_remote(job,path,clip_id),'server-cpu-proxy'
+    return build_meshes(job,path,clip_id),'server-cpu'
 
 def process(job,frame,media,parent):
     try:
@@ -249,9 +276,18 @@ def _process(job,frame,media,parent):
         import gpu_bridge
         if gpu_bridge.enabled():
             remote=gpu_bridge.pose(job,frame,media,parent,stage)
-            row=json.loads((path/'result.json').read_text());row['remoteSeconds']=row['totalSeconds'];row['totalSeconds']=time.perf_counter()-start
+            row=json.loads((path/'result.json').read_text())
+            if row.get('meshPending'):
+                # Laptop agent: joints done there; the CPU mesh step runs here.
+                stage('노트북 관절 완료 · 서버에서 MPFB 인체 메시 생성')
+                remote_seconds=row.get('totalSeconds');device=row.get('device');audit=row.get('executionAudit')
+                row,mesh_execution=server_mesh_step(job,path,frame['clipId']);row['totalSeconds']=remote_seconds
+                row['device']=device;row['meshExecution']=mesh_execution
+                row['frameUrl']=f'/pose-assets/{job}/frame.jpg';row['meshUrl']=f'/pose-assets/{job}/meshes.json'
+                if audit:row['executionAudit']=audit
+            row['remoteSeconds']=row['totalSeconds'];row['totalSeconds']=time.perf_counter()-start
             row['transport']=remote;write(path/'result.json',row)
-            s.update(state='complete',stage='T4 영상 관절 준비 완료 · 코트 좌표 보정 대기' if row.get('poseSource')=='image-only-inferred' else 'T4 자세·인체 메시 준비 완료',totalSeconds=row['totalSeconds'],result=row,completedAt=now());write(path/'status.json',s)
+            s.update(state='complete',stage=('노트북' if remote.get('executor') in ('local-agent','laptop') else 'T4')+(' 영상 관절 준비 완료 · 코트 좌표 보정 대기' if row.get('poseSource')=='image-only-inferred' else ' 자세·인체 메시 준비 완료'),totalSeconds=row['totalSeconds'],result=row,completedAt=now());write(path/'status.json',s)
             return
         if os.environ.get('KBL_GPU_WORKER')!='1' and os.environ.get('KBL_ALLOW_LOCAL_INFERENCE')!='1':
             raise RuntimeError('T4 연결이 필요합니다. 로컬 고부하 추론은 실행하지 않으며 저장된 결과는 유지됩니다.')
@@ -269,7 +305,8 @@ def _process(job,frame,media,parent):
             reused=frame.pop('reusedPredictions',{});pending=[p for p in frame['people'] if p['id'] not in reused]
             frame['poseSeconds']=[];frame['loadSeconds']=0;frame['reusedPredictionCount']=len(reused);frame['inferredPredictionCount']=len(pending)
             if pending:
-                stage('RTMW3D 관절 추정 · '+('T4 CUDA' if os.environ.get('KBL_POSE_DEVICE')=='cuda' else '로컬 CPU'))
+                import gpu_device
+                stage('RTMW3D 관절 추정 · '+{'cuda':'T4 CUDA','coreml':'노트북 GPU(CoreML)','directml':'노트북 GPU(DirectML)'}.get(pose_device(),'로컬 CPU'))
                 from work_progress import update
                 update('관절 추정',0,len(pending),'명')
                 model,load=engine();t=time.perf_counter()
@@ -288,12 +325,10 @@ def _process(job,frame,media,parent):
                     for i,p in enumerate(group):p.update(keypoints=xy[i,:17].tolist(),scores=scores[i,:17].tolist(),depth=xyz[i,:17,2].tolist())
                 frame['poseSeconds']=[time.perf_counter()-t];frame['loadSeconds']=load
                 update('관절 추정',len(pending),len(pending),'명')
-                if os.environ.get('KBL_POSE_DEVICE')=='cuda':
-                    from collections import Counter
-                    events=json.loads(Path(model.session.end_profiling()).read_text())
-                    counts=Counter(e.get('args',{}).get('provider') for e in events if e.get('cat')=='Node')
-                    if not counts['CUDAExecutionProvider']:raise RuntimeError('자세 CUDA 커널 실행 증거가 없습니다.')
-                    frame['executionAudit']={'providers':model.session.get_providers(),'kernels':dict(counts)}
+                if pose_device()!='cpu':
+                    counts=gpu_device.kernel_counts(model.session)
+                    gpu_device.check_kernels(counts,pose_device(),'자세')
+                    frame['executionAudit']={'providers':model.session.get_providers(),'kernels':dict(counts),'runtime':gpu_device.describe(pose_device())}
             for p in frame['people']:
                 if p['id'] in reused:p.update(copy.deepcopy(reused[p['id']]))
                 p['rawPrediction']={k:copy.deepcopy(p[k]) for k in ('keypoints','scores','depth')}
@@ -302,17 +337,13 @@ def _process(job,frame,media,parent):
                 for joint,point in manual.get('manualJoints',{}).items():p['keypoints'][int(joint)]=copy.deepcopy(point)
         image_only=not any(p.get('spatialEligible',True) for p in frame['people'])
         stage('영상 관절 검증 · 코트 좌표 보정 대기' if image_only else '관절 검증 · MPFB 인체 메시 생성')
-        frame=fit(frame);frame['device']='T4-CUDA' if os.environ.get('KBL_POSE_DEVICE')=='cuda' else 'local-cpu';frame['manualJointCount']=sum(len(p.get('manualJoints',{})) for p in frame['people']);frame['manualArmCount']=sum(len(p.get('manualArms3D',{})) for p in frame['people'])
+        frame=fit(frame);frame['device']={'cuda':'T4-CUDA','coreml':'Mac-CoreML','directml':'Windows-DirectML'}.get(pose_device(),'local-cpu');frame['manualJointCount']=sum(len(p.get('manualJoints',{})) for p in frame['people']);frame['manualArmCount']=sum(len(p.get('manualArms3D',{})) for p in frame['people'])
         write(path/'fitted.json',dict(model='RTMW3D-X 384x288',modelSha256=MODEL_SHA,frames=[frame]))
         if image_only:row=image_only_assets(frame,path)
-        else:
-            blender=Path(os.environ.get('KBL_BLENDER',str(ROOT/'runtime/kbl-mpfb/Blender.app/Contents/MacOS/Blender')))
-            env=dict(os.environ,BLENDER_USER_CONFIG=str(ROOT/'runtime/kbl-mpfb/blender-config'))
-            with (path/'build.log').open('w') as log:
-                run=subprocess.run([str(blender),'-b','-t','2','--python-exit-code','1','--python',str(ROOT/'scripts/kbl_grayzone/build_pose_assets.py'),'--','--input',str(path/'fitted.json'),'--output',str(path),'--revision',job],cwd=ROOT,env=env,stdout=log,stderr=subprocess.STDOUT,timeout=180)
-            row_path,meshes_path=mesh_build_outputs(path,frame['clipId'],run)
-            row=json.loads(row_path.read_text())
-            meshes_path.replace(path/'meshes.json')
+        elif mesh_deferred():
+            # fitted.json is final; meshes are built by the server CPU step.
+            row=dict(frame,meshPending=True,meshBuildSeconds=None)
+        else:row=build_meshes(job,path,frame['clipId'])
         row['totalSeconds']=time.perf_counter()-start
         row['frameUrl']=f'/pose-assets/{job}/frame.jpg';row['meshUrl']=f'/pose-assets/{job}/meshes.json'
         write(path/'result.json',row)
