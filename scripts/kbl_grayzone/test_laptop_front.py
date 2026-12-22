@@ -299,15 +299,17 @@ class LaptopFrontTest(unittest.TestCase):
         self.assertIn('아직 없습니다',self.open()['error']);self.assertEqual(self.request('GET',f'/api/courtside/matches/{MID}/recording-parts')[0],503)
 
     def test_wide_screen_starts_from_the_likely_parts(self):
-        import case_store,storage_policy,wide_pairing,wide_preparation
+        import case_store,review_intake,storage_policy,wide_pairing,wide_preparation
         self.intake(self.EVENT);self.open()
         data={'id':INTAKE,'events':[self.EVENT,{'id':'review-9'}]}
         with mock.patch.object(case_store,'ROOT',self.root),mock.patch.object(storage_policy,'allowed_relay',lambda p:True),\
              mock.patch.object(wide_pairing,'context',lambda d,e:(next(x for x in d['events'] if x['id']==e),{},MID)),\
              mock.patch.object(wide_preparation,'read',lambda mid:{'recordings':[]}):
             rows=wide_pairing.sources(data,'review-1');other=wide_pairing.sources(data,'review-9')
+            with mock.patch.object(review_intake,'load',lambda key:data):shown=wide_pairing.view(INTAKE,'review-1')['candidates']
         self.assertEqual([r['relayOrigin']['partName'] for r in rows if r['basis']],[part(n) for n in (4,5,6,7)])
         self.assertEqual((len(rows),[r for r in other if r['basis']]),(7,[]))
+        self.assertEqual([c['sourceId'] for c in shown],[r['id'] for r in rows if r['basis']])   # 네 조각 모두 단추로
 
 
 if __name__=='__main__':unittest.main()
