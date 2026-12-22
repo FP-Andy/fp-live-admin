@@ -268,3 +268,19 @@
 !scripts/kbl_grayzone/test_gpu_eic_transport.py
 
 !scripts/kbl_grayzone/test_video_map_camera.py
+
+# 노트북(FHL) 작업대·영상 smart-cut
+!scripts/kbl_grayzone/gpu_device.py
+!scripts/kbl_grayzone/laptop_front.py
+!scripts/kbl_grayzone/laptop_gpu.py
+!scripts/kbl_grayzone/laptop_wide.py
+!scripts/kbl_grayzone/local_agent.py
+!scripts/kbl_grayzone/mesh_proxy.py
+!scripts/kbl_grayzone/test_laptop_front.py
+!scripts/kbl_grayzone/test_laptop_workbench.py
+!scripts/kbl_grayzone/test_local_agent.py
+!scripts/kbl_grayzone/test_video_smartcut.py
+!scripts/kbl_grayzone/test_workbench_sync.py
+!scripts/kbl_grayzone/video_smartcut.py
+!scripts/kbl_grayzone/workbench_bundle.py
+!scripts/kbl_grayzone/workbench_sync.py
