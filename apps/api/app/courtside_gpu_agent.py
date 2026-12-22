@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import hmac
 import io
@@ -412,10 +413,15 @@ def poll(body: PollRequest, response: Response, db: Session = Depends(get_db),
         job = path.stem
         claim = {"claimId": uuid.uuid4().hex, "claimedAt": _iso_now(), "agent": info}
         meta = queue_dir(root, "meta")
-        _write_json(root, meta / f"{job}.claim.json", claim)
-        _write_json(root, meta / f"{job}.beat.json", {"heartbeatAt": claim["claimedAt"], "progress": {"phase": "입력 받는 중"}})
         try:
-            os.rename(path, queue_dir(root, "claimed") / f"{job}.json")
+            # 두 노트북이 동시에 와도 진 쪽이 이긴 쪽의 claim 을 덮지 않게 한 번에 하나만.
+            with open(meta / f"{job}.lock", "a+") as guard:
+                fcntl.flock(guard, fcntl.LOCK_EX)
+                if not path.exists():
+                    continue
+                _write_json(root, meta / f"{job}.claim.json", claim)
+                _write_json(root, meta / f"{job}.beat.json", {"heartbeatAt": claim["claimedAt"], "progress": {"phase": "입력 받는 중"}})
+                os.rename(path, queue_dir(root, "claimed") / f"{job}.json")
         except FileNotFoundError:
             continue  # 코트사이드가 방금 회수(T4 로)했거나 다른 노트북이 가져감
         _audit(db, principal.user, "COURTSIDE_GPU_AGENT_CLAIM", job,

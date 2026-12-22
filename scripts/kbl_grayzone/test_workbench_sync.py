@@ -7,7 +7,7 @@
 - B 가 넘겨받으면 A 는 다음 신호에서 잠금을 잃고, A 의 늦은 저장은 거절된다
 - B 에 남아 있던 옛 파일은 받을 때 지워진다. 경기 행은 B 목록에 합쳐진다
 """
-import hashlib,json,re,tempfile,threading,unittest
+import hashlib,json,re,tempfile,threading,unittest,unittest.mock
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from pathlib import Path
 
@@ -176,6 +176,22 @@ class WorkbenchSyncTest(unittest.TestCase):
         self.b.backup(MID,release=True)
         self.assertEqual((SERVER.backup['seq'],SERVER.lock),(4,None))
         self.assertTrue(SERVER.manifest['base'].endswith('laptop B/fhl-app/courtside/workbench'))
+
+    def test_unsaved_work_is_copied_before_the_newer_server_version_replaces_it(self):
+        self.a.claim(MID);self.a.backup(MID)
+        self.b.restore(MID);self.assertIsNone(self.b.local(MID).get('kept'))          # 이 노트북에 작업이 없었으면 사본도 없다
+        flow=f'outputs/kbl-cases/{CASE}/review-flow.json';note=f'outputs/kbl-cases/{CASE}/comment.json'
+        self.b.takeover(MID);put(self.b_root,flow,{'events':{'by':'B'}});self.b.backup(MID)
+        put(self.a_root,flow,{'events':{'by':'A 저장 전'}});put(self.a_root,note,{'text':'A 메모'})
+        with unittest.mock.patch.object(self.a.fpc,'get_file',return_value=(502,{'detail':'끊김'})):
+            with self.assertRaises(RuntimeError):self.a.restore(MID)
+        self.a.restore(MID)
+        self.assertEqual(json.loads((self.a_root/flow).read_text())['events'],{'by':'B'});self.assertFalse((self.a_root/note).exists())
+        kept=Path(self.a.local(MID)['kept']['folder']);self.assertEqual(len(list(kept.parent.iterdir())),1)
+        self.assertEqual(json.loads((kept/flow).read_text())['events'],{'by':'A 저장 전'})
+        self.assertEqual(json.loads((kept/note).read_text()),{'text':'A 메모'})
+        self.a.takeover(MID);put(self.a_root,note,{'text':'이어서'});self.a.backup(MID)
+        self.assertIsNone(self.a.local(MID)['kept']);self.assertTrue((kept/note).is_file())   # 표시만 지우고 사본은 둔다
 
     def test_state_for_fhl(self):
         self.a.open(MID)

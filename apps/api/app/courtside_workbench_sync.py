@@ -27,6 +27,7 @@ from pathlib import Path, PurePosixPath
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 
@@ -238,20 +239,36 @@ async def put_blob(mid: UUID, sha: str, request: Request, principal: AgentPrinci
         return {"ok": True, "stored": False}
     tmp = sync / "incoming" / f"{sha}.{uuid.uuid4().hex[:8]}.part"
     digest, size = hashlib.sha256(), 0
-    try:
-        with open(tmp, "wb") as handle:
-            async for chunk in request.stream():
-                size += len(chunk)
-                if size > BLOB_MAX_BYTES:
-                    raise HTTPException(413, "파일이 너무 큽니다.")
-                digest.update(chunk)
-                handle.write(chunk)
+
+    def write(handle, data):
+        digest.update(data)
+        handle.write(data)
+
+    def finish():
         if digest.hexdigest() != sha:
             raise HTTPException(400, "받은 파일이 손상되었습니다. 다시 시도하세요.")
         own_dir(root, target.parent)
         os.chmod(tmp, 0o664)
         _match_owner(root, tmp)
         tmp.replace(target)
+
+    # 네트워크 디스크(EFS) 쓰기는 다른 스레드에서 — 같은 API 를 쓰는 경기 태깅이 큰 영상 저장 때문에 멈추지 않게.
+    handle = await run_in_threadpool(open, tmp, "wb")
+    try:
+        try:
+            buffer = bytearray()
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > BLOB_MAX_BYTES:
+                    raise HTTPException(413, "파일이 너무 큽니다.")
+                buffer += chunk
+                if len(buffer) >= 1024 ** 2:
+                    await run_in_threadpool(write, handle, bytes(buffer))
+                    buffer.clear()
+            await run_in_threadpool(write, handle, bytes(buffer))
+        finally:
+            await run_in_threadpool(handle.close)
+        await run_in_threadpool(finish)
     finally:
         tmp.unlink(missing_ok=True)
     return {"ok": True, "stored": True, "bytes": size}
@@ -310,16 +327,20 @@ async def save_backup(mid: UUID, request: Request, principal: AgentPrincipal = D
     key = str(mid)
     root = data_root()
     sync = _sync_root(root)
+    view = await run_in_threadpool(_save_backup, root, sync, key, principal, body)
+    await run_in_threadpool(_sweep, root, sync)
+    return view
+
+
+def _save_backup(root: Path, sync: Path, key: str, principal: AgentPrincipal, body: dict) -> dict:
     with _locked(sync, key):
         state = _holder(sync, key, principal)
-        seq = (state.get("backup") or {}).get("seq", 0)
-        if body["baseSeq"] != seq:
+        # 보관 기간이 지나 저장본이 없으면 비교할 판도 없다 — 잠금 주인의 작업이 새 판이 된다(번호는 이어 간다).
+        if state.get("backup") and body["baseSeq"] != state["backup"].get("seq", 0):
             raise HTTPException(409, {"message": "서버에 더 새로운 저장이 있습니다. 먼저 받아온 뒤 다시 저장하세요.",
                                       "sync": _view(state, principal, key)})
         _commit(root, sync, key, state, body, _who(principal))
-        view = _view(state, principal, key)
-    _sweep(root, sync)
-    return view
+        return _view(state, principal, key)
 
 
 def _commit(root: Path, sync: Path, key: str, state: dict, body: dict, who: dict) -> int:
@@ -329,7 +350,11 @@ def _commit(root: Path, sync: Path, key: str, state: dict, body: dict, who: dict
     missing = [v[0] for v in files.values() if not _blob(sync, v[0]).is_file()]
     if missing:
         raise HTTPException(409, {"message": "아직 올라오지 않은 파일이 있습니다.", "missing": missing[:50]})
-    seq = (state.get("backup") or {}).get("seq", 0) + 1
+    if state.get("backup"):
+        seq = state["backup"].get("seq", 0) + 1
+    else:
+        base = body.get("baseSeq")
+        seq = max(state.get("lastSeq", 0), base if isinstance(base, int) and 0 <= base < 10 ** 9 else 0) + 1
     now = _now()
     manifest = {"matchId": key, "seq": seq, "at": now, "base": body["base"], "files": files, "library": library,
                 "person": who["person"], "label": who["label"]}
@@ -344,24 +369,35 @@ def _commit(root: Path, sync: Path, key: str, state: dict, body: dict, who: dict
 def _sweep(root: Path, sync: Path) -> None:
     """오래된 경기 백업과 어디에도 안 쓰이는 파일 내용을 지운다(실패해도 저장은 끝난 것)."""
     limit = datetime.now(timezone.utc) - timedelta(days=_days())
-    referenced: set[str] = set()
+
+    def expired(manifest: dict) -> bool:
+        try:
+            return datetime.fromisoformat(manifest.get("at", "")) < limit
+        except (TypeError, ValueError):
+            return False
+
+    def referenced() -> set[str]:
+        used: set[str] = set()
+        for path in (sync / "matches").glob("*.manifest.json"):
+            used.update(v[0] for v in ((_read(path) or {}).get("files") or {}).values() if isinstance(v, list) and v)
+        return used
+
     try:
         for path in (sync / "matches").glob("*.manifest.json"):
-            mid = path.name.removesuffix(".manifest.json")
-            manifest = _read(path) or {}
-            try:
-                at = datetime.fromisoformat(manifest.get("at", ""))
-            except (TypeError, ValueError):
-                at = None
-            if at and at < limit:
-                with _locked(sync, mid):
-                    path.unlink(missing_ok=True)
-                    (sync / "matches" / f"{mid}.json").unlink(missing_ok=True)
+            if not expired(_read(path) or {}):
                 continue
-            referenced.update(v[0] for v in (manifest.get("files") or {}).values() if isinstance(v, list) and v)
-        cutoff = time.time() - ORPHAN_SECONDS
-        for blob in (sync / "blobs").glob("*/*"):
-            if blob.name not in referenced and blob.stat().st_mtime < cutoff:
+            mid = path.name.removesuffix(".manifest.json")
+            with _locked(sync, mid):
+                manifest = _read(path) or {}
+                if expired(manifest):   # 잠그는 사이 새로 저장됐으면 둔다
+                    path.unlink(missing_ok=True)
+                    # 저장 번호는 남긴다 — 지우면 그 경기를 마저 하려는 노트북의 번호와 어긋나 저장이 계속 거절된다.
+                    _write_json(root, sync / "matches" / f"{mid}.json", {"lastSeq": manifest.get("seq", 0)})
+        cutoff, used = time.time() - ORPHAN_SECONDS, referenced()
+        orphans = [b for b in (sync / "blobs").glob("*/*") if b.name not in used and b.stat().st_mtime < cutoff]
+        used = referenced() if orphans else used    # 훑는 동안 저장된 판이 쓰는 파일은 남긴다
+        for blob in orphans:
+            if blob.name not in used:
                 blob.unlink(missing_ok=True)
         for part in (sync / "incoming").glob("*.part"):
             if part.stat().st_mtime < cutoff:
@@ -502,7 +538,7 @@ async def web_handover(mid: UUID, request: Request, db: Session = Depends(get_db
             state["lock"] = None
             state.setdefault("history", []).append({"event": "handover", "at": _now(), "by": user.name})
             _save(root, sync, key, state)
-    _sweep(root, sync)
+    await run_in_threadpool(_sweep, root, sync)
     return _view(_state(sync, key), me, key)
 
 
@@ -521,6 +557,8 @@ def web_write_guard(match_id, user: User) -> None:
     with _locked(sync, key):
         state = _state(sync, key)
         lock = state.get("lock")
+        if not lock and not state.get("backup") and "lastSeq" in state:
+            return  # 저장본이 보관 기간을 넘겨 지워진 경기 — 노트북을 쓴 적 없는 경기와 같다
         if lock and lock.get("tokenId") != me:
             raise HTTPException(409, f"{lock.get('person')}({lock.get('label')}) 님이 이 경기를 작업 중입니다. "
                                      "경기 화면 위쪽의 [이어받기]로 넘겨받을 수 있습니다.")
