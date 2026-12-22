@@ -203,6 +203,12 @@ class Sync:
                 return {'writable':False,'restoring':True,'error':self.errors[mid]}
             self.start(mid,'restoring',self.restore);return {'writable':False,'restoring':True}
         return {'writable':not view.get('lock') or view.get('mine'),'restoring':False}
+    def peek(self,mid):
+        """경기 목록의 작은 정보용 — 연 것으로 치지 않는다(받아 오기·화면 상태 그대로)."""
+        view=self.refresh(mid)
+        if view is None:return {'writable':False,'restoring':False,'offline':True}
+        if (view.get('backup') or {}).get('seq',0)>self.local(mid).get('seq',0):return {'writable':False,'restoring':True}
+        return {'writable':not view.get('lock') or view.get('mine'),'restoring':False}
     def claim(self,mid):
         """쓰기 직전. 비어 있으면 맡고, 남의 것이면 이유를 돌려준다."""
         view=self.refresh(mid)
