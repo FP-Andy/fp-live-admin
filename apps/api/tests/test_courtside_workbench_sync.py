@@ -215,6 +215,14 @@ class WorkbenchSyncTests(unittest.TestCase):
         self.assertIsNone(self.a.get(f"{self.url}/sync").json()["backup"])
         ws._sweep(STORE, sync)
         self.assertFalse(ws._blob(sync, sha(keep)).is_file())
+        # 기간이 지난 경기를 다시 여는 노트북: 자기 번호(1)로 저장하면 다음 번호로 이어진다. 그 뒤의 옛 번호는 전처럼 거절.
+        ws.web_write_guard(self.mid, SimpleUser())
+        self.assertIsNone(self.a.get(f"{self.url}/sync").json()["lock"])
+        self.lock(self.a, "acquire")
+        self.upload(self.a, keep)
+        files = {"outputs/kbl-cases/game67-abc/a.json": [sha(keep), 4]}
+        self.assertEqual(self.a.post(f"{self.url}/backup", json=self.manifest(1, files)).json()["backup"]["seq"], 2)
+        self.assertEqual(self.a.post(f"{self.url}/backup", json=self.manifest(1, files)).status_code, 409)
 
 
 class WebResumeTests(WorkbenchSyncTests):

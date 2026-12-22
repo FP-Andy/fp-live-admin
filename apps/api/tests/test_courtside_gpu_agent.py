@@ -174,6 +174,22 @@ class CourtsideGpuAgentTests(unittest.TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(json.loads((Q / "meta" / f"{JOB}.beat.json").read_text())["progress"]["completed"], 3)
 
+    def test_two_laptops_polling_at_once_keep_the_winners_claim(self):
+        other = self.admin.post("/api/admin/courtside-gpu-agent/tokens", json={"user_id": "staff-1", "label": "윈도우"}).json()["token"]
+        real, late = agent._read_json, []
+
+        def read(path):   # 진 쪽이 대기 작업을 읽은 직후, 이긴 쪽이 먼저 가져간다
+            value = real(path)
+            if path.parent.name == "queued" and not late:
+                late.append(None)
+                late[0] = self.claim()
+            return value
+
+        with patch.object(agent, "_read_json", read):
+            self.assertIsNone(self.claim(other))
+        self.assertEqual(self.anon.post(f"/api/courtside-agent/jobs/{JOB}/heartbeat", headers=self.h(),
+                                        json={"claim_id": late[0]["claimId"]}).status_code, 200)
+
     def test_heartbeat_keeps_busy_laptop_alive(self):
         """작업 중엔 poll 을 쉬므로 하트비트가 '살아 있음'을 갱신해야 다음 작업이 T4 로 새지 않는다(12-14 로컬 시험)."""
         claim = self.claim()["claimId"]

@@ -310,6 +310,10 @@ class LaptopFrontTest(unittest.TestCase):
         self.assertEqual([r['relayOrigin']['partName'] for r in rows if r['basis']],[part(n) for n in (4,5,6,7)])
         self.assertEqual((len(rows),[r for r in other if r['basis']]),(7,[]))
         self.assertEqual([c['sourceId'] for c in shown],[r['id'] for r in rows if r['basis']])   # 네 조각 모두 단추로
+        web=[{'id':f'prepared-{i}','candidate':True,'basis':'b','suggestedSeconds':0} for i in range(9)]
+        with mock.patch.object(wide_pairing,'context',lambda d,e:({},{},MID)),mock.patch.object(review_intake,'load',lambda key:data),\
+             mock.patch.object(wide_pairing,'sources',lambda d,e:web):
+            self.assertEqual([c['sourceId'] for c in wide_pairing.view(INTAKE,'review-1')['candidates']],['prepared-0','prepared-4','prepared-8'])   # 웹은 전처럼 셋
 
 
 if __name__=='__main__':unittest.main()

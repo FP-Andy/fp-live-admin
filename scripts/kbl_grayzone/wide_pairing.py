@@ -105,10 +105,11 @@ def view(key,eid):
     data=review_intake.load(key);event,_,mid=context(data,eid);rows=sources(data,eid)
     selected=(event.get('selection') or {}).get('widePair');candidates=[r for r in rows if r.get('basis')]
     # Three playback entry points distributed across the bounded search interval.
-    # 노트북이 기록 시각으로 계산한 조각은 모두 보인다(그중 하나가 정답이라 솎으면 안 된다).
-    near=[r for r in candidates if r.get('candidate')];candidates=[r for r in candidates if not r.get('candidate')]
-    if len(candidates)>3:candidates=[candidates[i] for i in (0,len(candidates)//2,len(candidates)-1)]
-    candidates=near+candidates
+    # 노트북이 기록 시각으로 계산한 조각(relay-)은 모두 보인다 — 그중 하나가 정답이라 솎으면 안 된다. 순서와 웹 후보는 그대로.
+    rest=[r for r in candidates if not (r.get('candidate') and r.get('relayOrigin'))]
+    if len(rest)>3:
+        keep={id(rest[i]) for i in (0,len(rest)//2,len(rest)-1)};thin={id(r) for r in rest}-keep
+        candidates=[r for r in candidates if id(r) not in thin]
     return {'matchId':mid,'sources':[{k:v for k,v in r.items() if k not in ('path','sourceSha256')} for r in rows],
         'candidates':[{'sourceId':r['id'],'seconds':r['suggestedSeconds'],'basis':r['basis']} for r in candidates],
         'selection':selected,'wideChoice':(event.get('selection') or {}).get('wideChoice','pending'),

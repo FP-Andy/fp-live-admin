@@ -9,7 +9,7 @@
 저장 파일 몇 개에 노트북 절대경로가 들어 있어서(recovery.json 등) 받을 때 보낸 노트북의 FHL 폴더 경로를
 이 노트북 경로로 바꿔 쓴다.
 """
-import hashlib,json,os,re,tempfile,threading,time
+import hashlib,json,os,re,shutil,tempfile,threading,time
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -251,7 +251,7 @@ class Sync:
         status,data=self.fpc.call(f'/api/courtside-agent/workbench/matches/{mid}/backup',None,json.dumps(body,ensure_ascii=False).encode())
         self._remember(mid,data)
         if status!=200:raise RuntimeError(data.get('detail') or '서버 저장에 실패했습니다.')
-        self._save_local(mid,seq=data['backup']['seq'],marker=marker,savedAt=data['backup']['at'])
+        self._save_local(mid,seq=data['backup']['seq'],marker=marker,savedAt=data['backup']['at'],kept=None)
         if release:
             status,data=self.lock_action(mid,'release')
             if status!=200:raise RuntimeError(data.get('detail') or '넘기지 못했습니다.')
@@ -261,6 +261,7 @@ class Sync:
         files=manifest.get('files') or {};old=manifest.get('base') or ''
         current=self._hashes(mid,[rel for rel in files if (self.root/rel).is_file()])
         todo={rel:v for rel,v in files.items() if current.get(rel,[None])[0]!=v[0]}
+        self._keep_unsaved(mid,manifest.get('seq',0))
         total=sum(v[1] for v in todo.values());done=0
         for rel,(digest,size) in todo.items():
             target=(self.root/rel).resolve()
@@ -298,6 +299,23 @@ class Sync:
         # restores: FHL 이 받아 오기가 끝난 것을 알고 화면을 다시 여는 표시(빨리 끝나도 놓치지 않게).
         self._save_local(mid,seq=manifest.get('seq',0),marker=Scope(self.root,mid).marker(),savedAt=manifest.get('at'),
                          restores=self.local(mid).get('restores',0)+1)
+    def _keep_unsaved(self,mid,seq):
+        """받아 오면 이 폴더의 작업이 서버 판으로 바뀐다. 아직 저장하지 않은 작업이 있으면 먼저 사본으로 남긴다(최근 5개)."""
+        scope=Scope(self.root,mid);local=self.local(mid)
+        if not scope.rows or scope.marker()==local.get('marker'):return
+        if (local.get('kept') or {}).get('seq')==seq:return      # 받다가 끊겨 다시 시도 — 첫 사본이 진짜다
+        rels=[rel for rel in scope.files() if (self.root/rel).is_file()]
+        if not rels:return
+        home=self.dir/'unsaved'/mid;dest=home/time.strftime('%Y%m%d-%H%M%S')
+        for rel in rels:
+            source=self.root/rel;copy=dest/rel;copy.parent.mkdir(parents=True,exist_ok=True)
+            if source.stat().st_size>5*1024**2 and not copy.exists():
+                try:os.link(source,copy);continue      # 영상은 바뀌지 않고 통째로 갈아 끼워진다
+                except OSError:pass
+            shutil.copy2(source,copy)
+        _atomic_json(dest/'library.json',{'matches':scope.rows})
+        for old in sorted(p for p in home.iterdir() if p.is_dir())[:-5]:shutil.rmtree(old,ignore_errors=True)
+        self._save_local(mid,kept={'seq':seq,'at':dest.name,'files':len(rels),'folder':str(dest)})
     def _register(self,cases):
         """작업대는 판독 목록을 시작할 때 읽어 둔다 — 받아 온 판독을 바로 쓸 수 있게 알려 준다."""
         import case_store
