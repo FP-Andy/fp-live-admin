@@ -26,10 +26,9 @@ STORE.mkdir()
 os.environ.update(DATABASE_URL="sqlite:///" + str(Path(ROOT.name) / "test.sqlite"),
                   AWS_EC2_METADATA_DISABLED="true", MPLCONFIGDIR=str(Path(ROOT.name) / "mpl"),
                   XDG_CACHE_HOME=str(Path(ROOT.name) / "cache"), HIGHLIGHT_RUNTIME_DIR=str(Path(ROOT.name) / "highlight"),
-                  BROADCAST_INGEST_KEY="synthetic-broadcast-key", COURTSIDE_DATA_ROOT=str(STORE))
+                  BROADCAST_INGEST_KEY="synthetic-broadcast-key")
 sys.path.insert(0, os.getenv('FPC_API_SOURCE', str(Path(__file__).resolve().parents[1])))
 NETWORK = patch.object(socket.socket, "connect", side_effect=AssertionError("No network in API regression tests"))
-NETWORK.start()
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from fastapi.testclient import TestClient
@@ -46,6 +45,10 @@ def jsonb(element, compiler, **kwargs):
 
 class CourtsideWorkbenchTests(unittest.TestCase):
     def setUp(self):
+        # 한 프로세스에서 다른 코트사이드 시험과 같이 돌아도 저장소·네트워크 막기가 새지 않게 시험마다 켜고 끈다.
+        for guard in (NETWORK, patch.dict(os.environ, COURTSIDE_DATA_ROOT=str(STORE))):
+            guard.start()
+            self.addCleanup(guard.stop)
         Base.metadata.drop_all(engine)
         Base.metadata.create_all(engine)
         import shutil
