@@ -3,48 +3,58 @@
   "pairs": [
     {
       "from": "d942245b853793cd6b4042fbe51201da725201c96506f80c7f24ddbfb0bdb8de",
-      "to": "0b684d85e3055f913b963c18071dc7aa9f7b8eb987721355cd737ac57c672642",
-      "basis": "Previously audited tracking compatibility plus camera estimation validation only; detection, tracking, classification, court and inference code unchanged. Follow-up changes only GPU transport readiness and wake signalling. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only."
+      "to": "352110c5c3b3664c72f38b2a00c8c912371fcdc5d02dda02208c3248522cebe4",
+      "basis": "Previously audited tracking compatibility plus camera estimation validation only; detection, tracking, classification, court and inference code unchanged. Follow-up changes only GPU transport readiness and wake signalling. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only. Follow-up changes add laptop workbench modules, video assembly and T4 cache cleanup; the T4 tracking path keeps the same CUDA provider options, 2 threads, detector, classifier and court code."
     },
     {
       "from": "1d0b4ddb78291f264e3b54070de407659d765c44f14859d7d4bd14447ed054e6",
-      "to": "0b684d85e3055f913b963c18071dc7aa9f7b8eb987721355cd737ac57c672642",
-      "basis": "Previously audited tracking compatibility plus camera estimation validation only; detection, tracking, classification, court and inference code unchanged. Follow-up changes only GPU transport readiness and wake signalling. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only."
+      "to": "352110c5c3b3664c72f38b2a00c8c912371fcdc5d02dda02208c3248522cebe4",
+      "basis": "Previously audited tracking compatibility plus camera estimation validation only; detection, tracking, classification, court and inference code unchanged. Follow-up changes only GPU transport readiness and wake signalling. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only. Follow-up changes add laptop workbench modules, video assembly and T4 cache cleanup; the T4 tracking path keeps the same CUDA provider options, 2 threads, detector, classifier and court code."
     },
     {
       "from": "d5b9c515036bb7d7393fb53450486fbe31c11ab1f8df5d307c7984f62e64e297",
-      "to": "0b684d85e3055f913b963c18071dc7aa9f7b8eb987721355cd737ac57c672642",
-      "basis": "Previously audited tracking compatibility plus camera estimation validation only; detection, tracking, classification, court and inference code unchanged. Follow-up changes only GPU transport readiness and wake signalling. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only."
+      "to": "352110c5c3b3664c72f38b2a00c8c912371fcdc5d02dda02208c3248522cebe4",
+      "basis": "Previously audited tracking compatibility plus camera estimation validation only; detection, tracking, classification, court and inference code unchanged. Follow-up changes only GPU transport readiness and wake signalling. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only. Follow-up changes add laptop workbench modules, video assembly and T4 cache cleanup; the T4 tracking path keeps the same CUDA provider options, 2 threads, detector, classifier and court code."
     },
     {
       "from": "3a8d7d2e3dc8f13befdb1873b1c28287e2d75691086751db6c8663c96033f95e",
-      "to": "0b684d85e3055f913b963c18071dc7aa9f7b8eb987721355cd737ac57c672642",
-      "basis": "Only pose error diagnostics changed; tracking, detection, classification and inference are unchanged. Follow-up changes only GPU transport readiness and wake signalling. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only."
+      "to": "352110c5c3b3664c72f38b2a00c8c912371fcdc5d02dda02208c3248522cebe4",
+      "basis": "Only pose error diagnostics changed; tracking, detection, classification and inference are unchanged. Follow-up changes only GPU transport readiness and wake signalling. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only. Follow-up changes add laptop workbench modules, video assembly and T4 cache cleanup; the T4 tracking path keeps the same CUDA provider options, 2 threads, detector, classifier and court code."
     },
     {
       "from": "5002edbc5a7baa5aa1a2ee3f3c187bb1b3933ebcb309721a58473f8ebe2b52e8",
-      "to": "0b684d85e3055f913b963c18071dc7aa9f7b8eb987721355cd737ac57c672642",
-      "basis": "Only reviewed 2D joint consumption for spatial pose fitting changed; tracking, detection, classification and inference are unchanged. Follow-up changes only GPU transport readiness and wake signalling. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only."
+      "to": "352110c5c3b3664c72f38b2a00c8c912371fcdc5d02dda02208c3248522cebe4",
+      "basis": "Only reviewed 2D joint consumption for spatial pose fitting changed; tracking, detection, classification and inference are unchanged. Follow-up changes only GPU transport readiness and wake signalling. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only. Follow-up changes add laptop workbench modules, video assembly and T4 cache cleanup; the T4 tracking path keeps the same CUDA provider options, 2 threads, detector, classifier and court code."
     },
     {
       "from": "42e8fff6f21e24fe28a33e5718e961d3ce08b8a91b79acc61d01120dd72e939d",
-      "to": "0b684d85e3055f913b963c18071dc7aa9f7b8eb987721355cd737ac57c672642",
-      "basis": "Only broadcast pose submission and image-only review validity changed; detection, tracking, classification and inference are unchanged. Follow-up changes only GPU transport readiness and wake signalling. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only."
+      "to": "352110c5c3b3664c72f38b2a00c8c912371fcdc5d02dda02208c3248522cebe4",
+      "basis": "Only broadcast pose submission and image-only review validity changed; detection, tracking, classification and inference are unchanged. Follow-up changes only GPU transport readiness and wake signalling. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only. Follow-up changes add laptop workbench modules, video assembly and T4 cache cleanup; the T4 tracking path keeps the same CUDA provider options, 2 threads, detector, classifier and court code."
     },
     {
       "from": "59b7b8626fa69752d553ed9843ea6c68a60ab340ae674b4fcbf3e2d4b9148756",
-      "to": "0b684d85e3055f913b963c18071dc7aa9f7b8eb987721355cd737ac57c672642",
-      "basis": "Only GPU transport readiness and wake signalling changed; detection, tracking, classification and inference are unchanged. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only."
+      "to": "352110c5c3b3664c72f38b2a00c8c912371fcdc5d02dda02208c3248522cebe4",
+      "basis": "Only GPU transport readiness and wake signalling changed; detection, tracking, classification and inference are unchanged. Follow-up changes only pose-to-scene validation; tracking inference is unchanged. Follow-up changes report-map presentation cache inputs only. Follow-up changes add laptop workbench modules, video assembly and T4 cache cleanup; the T4 tracking path keeps the same CUDA provider options, 2 threads, detector, classifier and court code."
     },
     {
       "from": "3df8bd1750923fd39eed9b978119bddf56cbc6126319f896a4b9412933a693d3",
-      "to": "0b684d85e3055f913b963c18071dc7aa9f7b8eb987721355cd737ac57c672642",
-      "basis": "Only pose-to-scene validation and referee placement compatibility changed; tracking, detection, classification and inference are unchanged. Follow-up changes report-map presentation cache inputs only."
+      "to": "352110c5c3b3664c72f38b2a00c8c912371fcdc5d02dda02208c3248522cebe4",
+      "basis": "Only pose-to-scene validation and referee placement compatibility changed; tracking, detection, classification and inference are unchanged. Follow-up changes report-map presentation cache inputs only. Follow-up changes add laptop workbench modules, video assembly and T4 cache cleanup; the T4 tracking path keeps the same CUDA provider options, 2 threads, detector, classifier and court code."
     },
     {
       "from": "228c1e9b857cbd2fba5cc02bab4693b06b9ef6dfb3841e7963e3064c2312e691",
-      "to": "0b684d85e3055f913b963c18071dc7aa9f7b8eb987721355cd737ac57c672642",
-      "basis": "Only report-map presentation cache inputs changed; tracking, detection, classification and inference are unchanged."
+      "to": "352110c5c3b3664c72f38b2a00c8c912371fcdc5d02dda02208c3248522cebe4",
+      "basis": "Only report-map presentation cache inputs changed; tracking, detection, classification and inference are unchanged. Follow-up changes add laptop workbench modules, video assembly and T4 cache cleanup; the T4 tracking path keeps the same CUDA provider options, 2 threads, detector, classifier and court code."
+    },
+    {
+      "from": "0b684d85e3055f913b963c18071dc7aa9f7b8eb987721355cd737ac57c672642",
+      "to": "352110c5c3b3664c72f38b2a00c8c912371fcdc5d02dda02208c3248522cebe4",
+      "basis": "Video smart-cut assembly only. Follow-up changes add laptop workbench modules, video assembly and T4 cache cleanup; the T4 tracking path keeps the same CUDA provider options, 2 threads, detector, classifier and court code."
+    },
+    {
+      "from": "3570a736c94a38019b4119b3af94a10548c14951421e34247dc509858bfcf2ff",
+      "to": "352110c5c3b3664c72f38b2a00c8c912371fcdc5d02dda02208c3248522cebe4",
+      "basis": "Production code of 2026-12-22 (d6a45d7). Follow-up changes add laptop workbench modules, video assembly and T4 cache cleanup; the T4 tracking path keeps the same CUDA provider options, 2 threads, detector, classifier and court code."
     }
   ]
 }
