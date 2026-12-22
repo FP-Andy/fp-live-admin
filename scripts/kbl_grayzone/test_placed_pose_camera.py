@@ -186,4 +186,66 @@ class UnstableCameraJointReviewTests(unittest.TestCase):
    self.assertIsNone(broadcast_pose.current(self.case,self.event))
 
 
+class MirroredCourtTest(unittest.TestCase):
+ """Court x-right/y-near/z-up is mirrored; chest and limb sides must follow it."""
+ def torso(self,left,right):
+  import numpy as np
+  xyz=np.zeros((17,3));xyz[5,:2]=left;xyz[6,:2]=right;xyz[11,:2]=[v*.7 for v in left];xyz[12,:2]=[v*.7 for v in right];return xyz
+ def test_heading_is_where_the_chest_points(self):
+  import math
+  from fit_pose import body_direction
+  usable=[True]*17
+  # Facing the camera (near side, +Y) the left shoulder is on screen right (+X).
+  near=body_direction(self.torso((.2,0),(-.2,0)),usable,True)
+  self.assertEqual(near['status'],'estimated');self.assertAlmostEqual(math.degrees(near['heading']),90)
+  # Facing the right basket (+X) the left shoulder is on the far side (-Y).
+  self.assertAlmostEqual(body_direction(self.torso((0,-.2),(0,.2)),usable,True)['heading'],0)
+  self.assertAlmostEqual(abs(body_direction(self.torso((0,-.2),(0,.2)),usable)['heading']),math.pi)
+ def test_rig_side_follows_the_mirrored_court(self):
+  import ast
+  tree=ast.parse(Path(__file__).with_name('build_pose_assets.py').read_text());scope={}
+  body=[n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name in ('rig_side','rig_bone')];self.assertEqual(len(body),2)
+  exec(compile(ast.Module(body=body,type_ignores=[]),'rig','exec'),scope)
+  self.assertEqual(scope['rig_bone']('calf_l',{'mirroredCourt':True}),'calf_r')
+  self.assertEqual(scope['rig_bone']('upperarm_r',{'mirroredCourt':True}),'upperarm_l')
+  self.assertEqual(scope['rig_bone']('calf_l',{}),'calf_l')
+ def test_prepare_uses_saved_heading_and_camera_handedness(self):
+  import video_pose_refit as refit
+  person={'id':'p1','role':'player','accepted':True,'bodyHeading':3.,'directions':{}}
+  scene={'state':{'entities':[{'id':'p1','role':'player','x':1,'y':1,'bodyHeading':.5}]}}
+  pose={'model':'m','modelSha256':'s','people':[person],'camera':{'worldToCamera':[[1,0,0],[0,1,0],[0,0,-1]]}}
+  out=refit.prepare(scene,pose)['frames'][0]['people'][0]
+  self.assertEqual((out['bodyHeading'],out['mirroredCourt']),(.5,True));self.assertNotIn('mirroredCourt',person)
+ def test_old_limbs_are_not_kept_under_a_different_heading(self):
+  import math
+  import video_pose_refit as refit
+  def person(key,built):return {'id':'p1','role':'player','accepted':True,'meshKey':key,'bodyHeading':built,'meshBodyHeading':built}
+  def run(built,**extra):
+   scene={'state':{'entities':[{'id':'p1','role':'player','x':1,'y':1,'bodyHeading':0.}]}}
+   rows={'people':[{**person('old',built),**extra}]};chosen={}
+   refit.align_remaining(scene,rows,[({'people':[person('new',0.)]},{})],{'old':{},'new':{}},chosen,None);return rows['people'][0]['meshKey'],chosen
+  key,chosen=run(math.pi);self.assertEqual(key,'new');self.assertEqual(chosen['p1']['criterion'],'saved-heading-consistency-v1')
+  self.assertEqual(run(math.radians(20)),('old',{}))
+  self.assertEqual(run(math.pi,manualArms3D={'l':{}}),('old',{}))
+
+class PlacedPlayerRefitTest(unittest.TestCase):
+ def test_placing_one_player_still_refits_everyone(self):
+  import case_store,pose_variant,broadcast_pose,broadcast_reconstruction,pose_jobs,video_pose_refit as refit
+  with tempfile.TemporaryDirectory() as name:
+   root=Path(name);case='case-a';job='a'*24;(root/'jobs'/job).mkdir(parents=True);(root/'jobs'/job/'meshes.json').write_text('{"assets":{}}')
+   (root/case/'reconstructions/review-1').mkdir(parents=True)
+   scene={'captureId':'b'*24,'poseJobId':job,'state':{'entities':[{'id':'p1','role':'player','x':1,'y':1,'bodyHeading':0.}]}}
+   base={'jobId':job,'meshSha256':'m','people':[{'id':'p1','role':'player'}]}
+   lifted={**base,'people':[{'id':'p1','role':'player','meshKey':'placed'}]};seen=[]
+   def select(s,working,mesh,candidates,**kw):
+    seen.append(working);return working,{'assets':mesh['assets']},{'p1':{'method':'refit-1'}}
+   with patch.dict(case_store.CASES,{case:root/case}),patch.object(broadcast_reconstruction,'current',return_value=scene),\
+        patch.object(broadcast_pose,'validate_pose',return_value=base),patch.object(pose_jobs,'folder',lambda j:root/'jobs'/j),\
+        patch.object(pose_variant.storage_policy,'scratch_dir',return_value=str(root)),\
+        patch.object(pose_variant,'lift_placed_people',return_value=(lifted,{'assets':{'placed':{}}},{'p1':{'method':'placed'},'p2':{'method':'placed'}})),\
+        patch.object(refit,'prepare',return_value={'frames':[{}]}),patch.object(refit,'orientation_probe_fitted',return_value=None),\
+        patch.object(refit,'build',return_value=({'people':[]},{'assets':{}})),patch.object(refit,'optimize',return_value=({},0)),patch.object(refit,'select',select):
+    out=pose_variant.create(case,'review-1','b'*24)
+   self.assertEqual(seen,[lifted]);self.assertEqual(out['selectedCount'],2)
+
 if __name__=='__main__':unittest.main()

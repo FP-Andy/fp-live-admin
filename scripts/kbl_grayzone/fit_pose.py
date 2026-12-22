@@ -6,20 +6,29 @@ import json,math
 from pathlib import Path
 import cv2,numpy as np
 THRESHOLD=.30
-PIPELINE_VERSION='mpfb-image-pose-v5'
+PIPELINE_VERSION='mpfb-image-pose-v6'
 # Conservative prototype acceptance limits, not a medical range-of-motion model.
 MAX_ELBOW_FLEXION=145.
 BONES={'upperarm_l':(5,7),'lowerarm_l':(7,9),'upperarm_r':(6,8),'lowerarm_r':(8,10),'thigh_l':(11,13),'calf_l':(13,15),'thigh_r':(12,14),'calf_r':(14,16)}
 
-def body_direction(xyz,usable):
+def mirrored_court(rotation):
+ """Court x-right/y-near/z-up is left-handed, so its camera has det(R)<0."""
+ return bool(np.linalg.det(np.asarray(rotation,float))<0)
+
+def body_direction(xyz,usable,mirrored=False):
  """Conservative torso-facing heuristic; support is not calibrated accuracy or gaze.
 
- Canonical +X is forward; anatomical left is +Y. A shoulder-only estimate
- can silently reverse when an occluded left/right keypoint is swapped.
+ The heading is where the centre of the chest points: perpendicular to the
+ left/right shoulder line, never the legs, feet, head or running direction.
+ Canonical +X is forward; anatomical left is +Y in a right-handed frame and
+ -Y on the mirrored court (y-near). Ignoring that reverses every heading.
+ A shoulder-only estimate can still reverse when an occluded left/right
+ keypoint is swapped.
  """
+ sign=-1. if mirrored else 1.
  shoulder=xyz[5,:2]-xyz[6,:2];hip=xyz[11,:2]-xyz[12,:2]
  sw=float(np.linalg.norm(shoulder));hw=float(np.linalg.norm(hip))
- heading=math.atan2(-shoulder[0],shoulder[1]);reasons=[];delta=None
+ heading=math.atan2(-sign*shoulder[0],sign*shoulder[1]);reasons=[];delta=None
  if not all(usable[i] for i in (5,6,11,12)):reasons.append('torso-keypoints-unreliable')
  if not .12<=sw<=.70 or not .10<=hw<=.55:reasons.append('torso-axis-foreshortened')
  if sw>1e-6 and hw>1e-6:
@@ -27,7 +36,7 @@ def body_direction(xyz,usable):
   if delta>40:reasons.append('shoulder-hip-disagreement')
   if not reasons:
    axis=.75*shoulder/sw+.25*hip/hw
-   heading=math.atan2(-axis[0],axis[1])
+   heading=math.atan2(-sign*axis[0],sign*axis[1])
  return {'heading':float(heading),'status':'uncertain' if reasons else 'estimated',
          'source':'shoulder-hip-geometry','reasons':reasons,'axisDifferenceDegrees':delta,
          'shoulderWidth':sw,'hipWidth':hw,'gazeMeasured':False}
@@ -72,7 +81,7 @@ def fit(frame):
   if p.get('spatialEligible') is False:
    # Keep all image joints editable without inventing a court location/depth.
    image_only=dict(p,accepted=False,autoAccepted=False,status='image-only',directions={},fallbackBones=list(BONES))
-   for key in ('meshKey','eyeLocal','armRig','jointWorld','bodyHeading','meshBodyHeading','bodyDirection'):image_only.pop(key,None)
+   for key in ('meshKey','eyeLocal','armRig','jointWorld','bodyHeading','meshBodyHeading','mirroredCourt','bodyDirection'):image_only.pop(key,None)
    out.append(image_only);continue
   local=p.get('cameraOverride') or calibration
   K,d,R,t=(np.array(local[k]) for k in ('K','distortion','worldToCamera','translation'))
@@ -89,7 +98,7 @@ def fit(frame):
   # A reviewer can place an extended limb outside the detector's tight crop.
   usable&=((q[:,0]>=box[0]-pad)&(q[:,0]<=box[2]+pad)&(q[:,1]>=box[1]-pad)&(q[:,1]<=box[3]+pad))|np.array([str(i) in manual for i in range(17)])
   torso=all(usable[i] for i in [5,6,11,12]);dirs={};reasons={}
-  direction=body_direction(xyz,usable);heading=direction['heading']
+  mirrored=mirrored_court(R);direction=body_direction(xyz,usable,mirrored);heading=direction['heading']
   # Shoulder/hip support is required before deforming any limb on this body.
   for name,(a,b) in BONES.items():
    delta=xyz[b]-xyz[a];length=float(np.linalg.norm(delta));expected=.33 if 'arm' in name else .43
@@ -104,7 +113,7 @@ def fit(frame):
   accepted=accepted and len(dirs)>=2
   if not accepted:dirs={}
   manual=bool(p.get('manualArms3D'))
-  out.append(dict(p,accepted=bool(accepted or manual),autoAccepted=bool(accepted),bodyHeading=float(heading),bodyDirection=direction,directions=dirs,armQuality=arm_quality,spineDirection=spine.tolist(),jointWorld=xyz.tolist(),jointUsable=usable.tolist(),fallbackBones=[n for n in BONES if n not in dirs],status='partial-manual' if manual else 'partial-estimated' if accepted else 'fallback-neutral'))
+  out.append(dict(p,accepted=bool(accepted or manual),autoAccepted=bool(accepted),bodyHeading=float(heading),mirroredCourt=mirrored,bodyDirection=direction,directions=dirs,armQuality=arm_quality,spineDirection=spine.tolist(),jointWorld=xyz.tolist(),jointUsable=usable.tolist(),fallbackBones=[n for n in BONES if n not in dirs],status='partial-manual' if manual else 'partial-estimated' if accepted else 'fallback-neutral'))
  # Fit the secondary rays through their own camera, then fill unsupported world
  # bone chains. Primary keypoints and all operator edits remain untouched.
  from multiview_geometry import fill_missing_bones

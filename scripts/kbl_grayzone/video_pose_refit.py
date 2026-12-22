@@ -14,13 +14,19 @@ BLENDER=Path(os.environ.get('KBL_BLENDER') or ROOT/'runtime/kbl-mpfb/Blender.app
 class UnsafeArmRetargetError(RuntimeError):
  """A candidate failed the rig's arm safety check."""
 
+def person_mirrored(person,camera):
+ """Handedness of the frame that produced this person's bone directions."""
+ source=person.get('cameraOverride') or camera
+ try:return bool(np.linalg.det(np.asarray(source['worldToCamera'],float))<0)
+ except (KeyError,TypeError,ValueError,np.linalg.LinAlgError):return bool(person.get('mirroredCourt'))
+
 def prepare(scene,pose):
  frame=copy.deepcopy(pose);frame.pop('meshReuseSource',None)
  entities={e['id']:e for e in scene['state']['entities']}
  for p in frame['people']:
   e=entities.get(p['id'])
   if e and e['role']=='player' and p.get('accepted') and p.get('spatialEligible',True):
-   p['bodyHeading']=e.get('bodyHeading',0.) or 0.
+   p['bodyHeading']=e.get('bodyHeading',0.) or 0.;p['mirroredCourt']=person_mirrored(p,frame.get('camera'))
    # A previous mesh build may have removed a plausible arm solely because
    # its twist was ambiguous for the *old* torso heading. Retry that evidence
    # under the reviewed map heading, without changing manual 3D corrections.
@@ -140,6 +146,27 @@ def optimize(fitted,trial,scene):
   except (KeyError,IndexError,TypeError,ValueError,FloatingPointError):continue
  return fitted,count
 
+def align_remaining(scene,rows,candidates,assets,chosen,camera):
+ """Never show limbs built for another chest direction.
+
+ Limbs are solved in court directions, then the whole mesh is turned by
+ (saved heading - build heading). Without evidence to pick a refit, keeping the
+ old mesh would swing every limb by that difference. The rebuilt body keeps the
+ observed limb directions under the reviewed heading, so use it.
+ """
+ entities={e['id']:e for e in scene['state']['entities']};lookups=[{p['id']:p for p in row['people']} for row,_ in candidates]
+ for i,p in enumerate(rows['people']):
+  e=entities.get(p['id'])
+  if p['id'] in chosen or not heading_needs_leg_check(p,e) or p.get('manualArms3D') or p.get('manualBodyHeading'):continue
+  options=[]
+  for n,lookup in enumerate(lookups):
+   q=lookup.get(p['id'])
+   if not q or not q.get('accepted') or q.get('meshKey') not in assets:continue
+   errors=list(project_points(q,e,camera,'map').values());options.append((float(np.mean(errors)) if errors else math.inf,n,q))
+  if not options:continue
+  _,n,q=min(options,key=lambda x:x[:2])
+  chosen[p['id']]={'method':f'refit-{n+1}','criterion':'saved-heading-consistency-v1'};rows['people'][i]=copy.deepcopy(q)
+
 def select(scene,baseline,base_mesh,candidates,baseline_probe=None,enforce_leg_checks=False):
  """Choose per player only with comparable 2D evidence and lower error."""
  entities={e['id']:e for e in scene['state']['entities']};base={p['id']:p for p in baseline['people']};rows=copy.deepcopy(baseline);assets=dict(base_mesh['assets']);chosen={}
@@ -192,4 +219,5 @@ def select(scene,baseline,base_mesh,candidates,baseline_probe=None,enforce_leg_c
    if np.mean(list(a['direct'].values()))>np.mean(list(b['direct'].values()))+scale*.035 or any(a['direct'][k]>b['direct'][k]+scale*.08 for k in b['direct']):continue
   if best and score[best]<score[0]*.95 and all(observations[best][k]<=observations[0][k]+scale*.08 for k in common):
    chosen[p['id']]={'method':available[best][0],'points':len(common),'before':round(score[0],4),'after':round(score[best],4)};rows['people'][i]=copy.deepcopy(available[best][1])
+ if enforce_leg_checks:align_remaining(scene,rows,candidates,assets,chosen,baseline.get('camera'))
  return rows,{'assets':assets},chosen

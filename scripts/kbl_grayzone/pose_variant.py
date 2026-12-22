@@ -9,6 +9,8 @@ from job_store import atomic,digest,lease,now
 _POOL=ThreadPoolExecutor(max_workers=1,thread_name_prefix='pose-variant')
 _LOCK=threading.Lock()
 _ACTIVE=set()
+# Variants made before mirrored-court limbs/headings were corrected are not reused.
+SELECTION_VERSION='map-heading-mirror-v2'
 
 def folder(case,event,variant):
  if case not in case_store.CASES or not re.fullmatch(r'review-\d+',str(event)) or not re.fullmatch(r'[a-f0-9]{24}',str(variant)):raise ValueError('보정 자세 식별자를 확인하세요.')
@@ -54,7 +56,7 @@ def reusable(case,event,scene,base):
   if not re.fullmatch(r'[a-f0-9]{24}',target.name):continue
   try:
    meta=json.loads((target/'meta.json').read_text())
-   if meta.get('sourceCaptureId')!=scene['captureId'] or meta.get('selectionVersion') not in ('map-placed-2d-v1','map-heading-leg-v1'):continue
+   if meta.get('sourceCaptureId')!=scene['captureId'] or meta.get('selectionVersion')!=SELECTION_VERSION:continue
    pose,mesh,meta=load(case,event,target.name,scene['state'],base)
    if meta.get('meshSha256')!=mesh['geometrySha256'] or pose.get('variantId')!=target.name or not isinstance(meta.get('selected'),dict):continue
    return {'variantId':target.name,'pose':pose,'selectedCount':len(meta['selected']),'meshSha256':mesh['geometrySha256']}
@@ -231,14 +233,15 @@ def create(case,event,capture_id):
    with lease(tmp/'.cleanup.lock') as held:
     if not held:raise RuntimeError('자세 보정 작업을 시작할 수 없습니다.')
     lifted=lift_placed_people(case,event,scene,working,working_mesh,tmp/'placed-lift')
-    if lifted:
-     pose,merged,audit=lifted;unsafe_optimization_skipped=False
-    else:
-     fitted=refit.prepare(scene,working);probe_input=refit.orientation_probe_fitted(scene,working);probe=None
-     if probe_input:probe=refit.build(probe_input,tmp/'baseline-probe','orientationbase')
-     first,mesh1=refit.build(fitted,tmp/'first','refit1');optimized,count=refit.optimize(fitted,first,scene);candidates=[(first,mesh1)]
-     unsafe_optimization_skipped=refit.append_optimized_candidate(candidates,optimized,count,tmp/'second')
-     pose,merged,audit=refit.select(scene,working,working_mesh,candidates,baseline_probe=probe,enforce_leg_checks=True)
+    placed={}
+    # Placing one player must not leave everyone else on the old heading.
+    if lifted:working,working_mesh,placed=lifted
+    fitted=refit.prepare(scene,working);probe_input=refit.orientation_probe_fitted(scene,working);probe=None
+    if probe_input:probe=refit.build(probe_input,tmp/'baseline-probe','orientationbase')
+    first,mesh1=refit.build(fitted,tmp/'first','refit1');optimized,count=refit.optimize(fitted,first,scene);candidates=[(first,mesh1)]
+    unsafe_optimization_skipped=refit.append_optimized_candidate(candidates,optimized,count,tmp/'second')
+    pose,merged,audit=refit.select(scene,working,working_mesh,candidates,baseline_probe=probe,enforce_leg_checks=True)
+    audit={**placed,**audit}
   fresh=reconstruction.current(case,event,strict=True)
   if not fresh or fresh['captureId']!=capture_id:raise RuntimeError('보정 중 공간 장면이 바뀌었습니다. 다시 시도하세요.')
   variant=uuid.uuid4().hex[:24];assets={};pose=copy.deepcopy(pose)
@@ -247,7 +250,7 @@ def create(case,event,capture_id):
     old=person['meshKey'];new='variant-'+variant+'-'+str(len(assets));assets[new]=merged['assets'][old];person['meshKey']=new
   sha=mesh_digest(assets);mesh={'schema':'kbl-mpfb-mesh/v1','id':'variant-'+variant,'geometrySha256':sha,'assets':assets,'generator':'map-bound constrained pose','license':base_mesh.get('license','CC0-1.0')}
   pose['meshSha256']=sha;pose['meshUrl']=f'/case-pose-variant/{case}/{event}/{variant}.json';pose['variantId']=variant;pose['poseSource']='map-bound-refit';pose['poseMeasured']=False
-  meta={'selectionVersion':'map-placed-2d-v1' if lifted else 'map-heading-leg-v1','caseId':case,'eventId':event,'variantId':variant,'basePoseJobId':base['jobId'],'baseMeshSha256':base['meshSha256'],'sourceCaptureId':capture_id,'stateSignature':state_signature(scene['state']),'poseDigest':digest(pose),'meshSha256':sha,'selected':audit,'unsafeOptimizationSkipped':unsafe_optimization_skipped,'createdAt':now()}
+  meta={'selectionVersion':SELECTION_VERSION,'caseId':case,'eventId':event,'variantId':variant,'basePoseJobId':base['jobId'],'baseMeshSha256':base['meshSha256'],'sourceCaptureId':capture_id,'stateSignature':state_signature(scene['state']),'poseDigest':digest(pose),'meshSha256':sha,'selected':audit,'unsafeOptimizationSkipped':unsafe_optimization_skipped,'createdAt':now()}
   target=folder(case,event,variant);target.mkdir(parents=True,exist_ok=False)
   try:
    atomic(target/'pose.json',pose);atomic(target/'meshes.json',mesh);atomic(target/'meta.json',meta)

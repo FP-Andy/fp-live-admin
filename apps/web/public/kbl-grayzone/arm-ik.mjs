@@ -14,7 +14,8 @@ export function solveArm(target,rig){
 // Explicit reviewer preset only. It never replaces a detected/manual arm unless
 // the operator chooses and saves it. The same constrained solver is used on save.
 export function forwardNeutralArm(rig,side){
- const sign=side==='l'?1:-1,upper=unit([.18,sign*.18,-.96]),lower=unit([.5,sign*.08,-.86]);
+ // The rig's own shoulder tells which way is outward: on the mirrored court the left arm is at -Y.
+ const y=rig.shoulder?.[1],sign=Number.isFinite(y)&&Math.abs(y)>.01?Math.sign(y):side==='l'?1:-1,upper=unit([.18,sign*.18,-.96]),lower=unit([.5,sign*.08,-.86]);
  const elbow=mul(upper,rig.upperLength),wrist=add(elbow,mul(lower,rig.lowerLength));
  return solveArm({elbow,wrist},rig);
 }

@@ -18,7 +18,7 @@ class PoseVariantAsyncTests(unittest.TestCase):
   mesh={'schema':'kbl-mpfb-mesh/v1','geometrySha256':sha,'assets':assets}
   meta={'caseId':self.case,'eventId':self.event,'variantId':ident,'basePoseJobId':self.base['jobId'],'baseMeshSha256':self.base['meshSha256'],
         'sourceCaptureId':self.capture,'stateSignature':variant.state_signature(self.scene['state']),'poseDigest':digest(pose),
-        'meshSha256':sha,'selectionVersion':'map-heading-leg-v1','selected':{'p1':{}}}
+        'meshSha256':sha,'selectionVersion':variant.SELECTION_VERSION,'selected':{'p1':{}}}
   p=variant.folder(self.case,self.event,ident);p.mkdir(parents=True)
   for name,value in [('pose.json',pose),('meshes.json',mesh),('meta.json',meta)]:atomic(p/name,value)
   return p,ident

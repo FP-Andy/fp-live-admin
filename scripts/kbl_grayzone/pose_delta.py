@@ -27,7 +27,7 @@ def mesh_key(person):
         if isinstance(value,list):return [stable(v) for v in value]
         if isinstance(value,dict):return {k:stable(v) for k,v in value.items()}
         return value
-    return digest(stable({k:person.get(k) for k in ('role','bodyHeading','autoAccepted','accepted',
+    return digest(stable({k:person.get(k) for k in ('role','bodyHeading','mirroredCourt','autoAccepted','accepted',
         'directions','spineDirection','armQuality','manualArms3D','fallbackBones')}))
 
 def prior_artifacts(frame,store,model_sha,pipeline_version):

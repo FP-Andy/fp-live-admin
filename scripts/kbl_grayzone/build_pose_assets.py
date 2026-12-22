@@ -24,11 +24,21 @@ def align(name,world):
  b.matrix=Matrix.Translation(head)@rot.to_matrix().to_4x4()@Matrix.Translation(-head)@b.matrix;bpy.context.view_layer.update()
 def rotate(b,rotation):
  head=b.head.copy();b.matrix=Matrix.Translation(head)@rotation.to_matrix().to_4x4()@Matrix.Translation(-head)@b.matrix;bpy.context.view_layer.update()
+def rig_side(side,p):
+ """Rig limb that shows an anatomical side.
+
+ The court frame is mirrored (x-right/y-near/z-up) while the Blender rig is
+ right-handed. Seen on the court, the rig's left limbs are on the body's right,
+ so an observed left limb must drive the rig's right one. People saved before
+ this correction have no flag and keep their original mapping.
+ """
+ return {'l':'r','r':'l'}[side] if p.get('mirroredCourt') else side
+def rig_bone(name,p):return name[:-1]+rig_side(name[-1],p)
 def arm_chain(side,p):
  from mathutils import Quaternion
  upper='upperarm_'+side;lower='lowerarm_'+side
  if upper not in p['directions'] or lower not in p['directions']:return
- a=m.rig.pose.bones[upper];b=m.rig.pose.bones[lower]
+ a=m.rig.pose.bones[rig_bone(upper,p)];b=m.rig.pose.bones[rig_bone(lower,p)]
  u=Vector((p['directions'][upper][1],-p['directions'][upper][0],p['directions'][upper][2])).normalized()
  v=Vector((p['directions'][lower][1],-p['directions'][lower][0],p['directions'][lower][2])).normalized()
  rest_u=(a.tail-a.head).normalized();rest_v=(b.tail-b.head).normalized()
@@ -58,7 +68,7 @@ def body_vector(v,p):
  c=math.cos(p['meshBodyHeading']);s=math.sin(p['meshBodyHeading']);x,y,z=-v.y,v.x,v.z
  return Vector((c*x+s*y,-s*x+c*y,z))
 def rig_targets(side,p):
- a=m.rig.pose.bones['upperarm_'+side];b=m.rig.pose.bones['lowerarm_'+side]
+ a=m.rig.pose.bones['upperarm_'+rig_side(side,p)];b=m.rig.pose.bones['lowerarm_'+rig_side(side,p)]
  return {'elbow':list(body_vector(a.tail-a.head,p)*m.scale),'wrist':list(body_vector(b.tail-a.head,p)*m.scale)}
 def to_world(v,p):
  c=math.cos(p['meshBodyHeading']);s=math.sin(p['meshBodyHeading']);x,y,z=v
@@ -71,7 +81,7 @@ def pose(_):
  if p.get('autoAccepted',p['accepted']):align('spine_01',p['spineDirection'])
  p['armRig']={}
  for side in ('l','r'):
-  a=m.rig.pose.bones['upperarm_'+side];b=m.rig.pose.bones['lowerarm_'+side]
+  a=m.rig.pose.bones['upperarm_'+rig_side(side,p)];b=m.rig.pose.bones['lowerarm_'+rig_side(side,p)]
   matrices=(a.matrix.copy(),b.matrix.copy());shoulder=body_vector(a.head,p)*m.scale;shoulder.z-=m.zmin*m.scale
   info={'shoulder':list(shoulder),'upperLength':(a.tail-a.head).length*m.scale,'lowerLength':(b.tail-b.head).length*m.scale,
    'neutralUpper':list(body_vector((a.tail-a.head).normalized(),p)),'neutralLower':list(body_vector((b.tail-b.head).normalized(),p))}
@@ -88,12 +98,12 @@ def pose(_):
    p['fallbackBones']=[n for n in p['fallbackBones'] if n not in ('upperarm_'+side,'lowerarm_'+side)]
   info.update(rig_targets(side,p));p['armRig'][side]=info
  for name,v in p['directions'].items():
-  if 'arm' not in name:align(name,v)
+  if 'arm' not in name:align(rig_bone(name,p),v)
  # Preserve the exact leg-rig joints in body-local coordinates so that
  # map-heading candidates can be checked against their own rendered mesh.
  p['legRig']={}
  for side in ('l','r'):
-  a=m.rig.pose.bones['thigh_'+side];b=m.rig.pose.bones['calf_'+side]
+  a=m.rig.pose.bones['thigh_'+rig_side(side,p)];b=m.rig.pose.bones['calf_'+rig_side(side,p)]
   hip=body_vector(a.head,p)*m.scale;hip.z-=m.zmin*m.scale
   p['legRig'][side]={'hip':list(hip),'knee':list(body_vector(a.tail-a.head,p)*m.scale),'ankle':list(body_vector(b.tail-a.head,p)*m.scale)}
  # Fingers/head keep their rig-relative pose. Reviewer targets are not observations.
