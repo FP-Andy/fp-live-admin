@@ -58,6 +58,10 @@ def court_prediction_proxy(image,confidence,url):
             except ImportError:context=ssl.create_default_context()
         with urllib.request.urlopen(request,context=context,timeout=120) as response:return json.load(response)
     except urllib.error.HTTPError as exc:
+        # 서버에 코트 모델 키가 없으면 기다려도 풀리지 않는다 — 기준점 없음으로 두고 '코트 보정 필요'로 이어 간다.
+        try:missing=exc.code==503 and json.loads(exc.read()).get('detail')=='서버의 코트 모델 설정이 없습니다.'
+        except (ValueError,AttributeError,OSError):missing=False
+        if missing:return {'predictions':[]}
         raise RuntimeError(f'코트 모델 대리 호출 오류 ({exc.code}). 잠시 뒤 다시 시도하세요.') from None
     except Exception:
         raise RuntimeError('코트 모델 대리 호출이 중단됐습니다. 인터넷 연결을 확인한 뒤 재시도하세요.') from None
