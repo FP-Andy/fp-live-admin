@@ -215,14 +215,26 @@ class WorkbenchSyncTests(unittest.TestCase):
         self.assertIsNone(self.a.get(f"{self.url}/sync").json()["backup"])
         ws._sweep(STORE, sync)
         self.assertFalse(ws._blob(sync, sha(keep)).is_file())
+        # 방금까지 신호가 있던 잠금은 남는다.
+        self.assertTrue(self.a.get(f"{self.url}/sync").json()["mine"])
+        self.lock(self.a, "release")
         # 기간이 지난 경기를 다시 여는 노트북: 자기 번호(1)로 저장하면 다음 번호로 이어진다. 그 뒤의 옛 번호는 전처럼 거절.
         ws.web_write_guard(self.mid, SimpleUser())
         self.assertIsNone(self.a.get(f"{self.url}/sync").json()["lock"])
         self.lock(self.a, "acquire")
         self.upload(self.a, keep)
         files = {"outputs/kbl-cases/game67-abc/a.json": [sha(keep), 4]}
+        late = self.a.post(f"{self.url}/backup", json=self.manifest(0, files))   # 더 옛 판을 가진 노트북은 최종본을 덮지 못한다
+        self.assertEqual(late.status_code, 409)
+        self.assertIn("관리자(맥북-A)", late.json()["detail"]["message"])
         self.assertEqual(self.a.post(f"{self.url}/backup", json=self.manifest(1, files)).json()["backup"]["seq"], 2)
-        self.assertEqual(self.a.post(f"{self.url}/backup", json=self.manifest(1, files)).status_code, 409)
+        manifest = json.loads(path.read_text())
+        manifest["at"] = (datetime.utcnow() - timedelta(days=30)).isoformat() + "+00:00"
+        path.write_text(json.dumps(manifest))
+        ws._sweep(STORE, sync)      # 작업 중(잠금)인데 기간이 지난 판이 정리돼도 잠금은 그대로
+        self.assertEqual(self.lock(self.a, "heartbeat").status_code, 200)
+        self.assertEqual(self.a.post(f"{self.url}/backup", json=self.manifest(2, files)).json()["backup"]["seq"], 3)
+        self.assertEqual(self.a.post(f"{self.url}/backup", json=self.manifest(2, files)).status_code, 409)
 
 
 class WebResumeTests(WorkbenchSyncTests):

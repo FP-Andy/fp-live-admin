@@ -335,7 +335,11 @@ async def save_backup(mid: UUID, request: Request, principal: AgentPrincipal = D
 def _save_backup(root: Path, sync: Path, key: str, principal: AgentPrincipal, body: dict) -> dict:
     with _locked(sync, key):
         state = _holder(sync, key, principal)
-        # 보관 기간이 지나 저장본이 없으면 비교할 판도 없다 — 잠금 주인의 작업이 새 판이 된다(번호는 이어 간다).
+        # 보관 기간이 지나 저장본이 없으면: 마지막 판을 가진 노트북은 번호를 이어 저장하고, 옛 판이면 최종본을 덮지 않게 거절한다.
+        if not state.get("backup") and body["baseSeq"] < state.get("lastSeq", 0):
+            raise HTTPException(409, {"message": f"이 경기의 마지막 작업은 {state.get('lastBy') or '다른 노트북'}에 있습니다. "
+                                                 "서버 보관 기간이 지나 받아올 수 없으니, 그 노트북에서 경기를 열어 [넘기기]한 뒤 이어 하세요.",
+                                      "sync": _view(state, principal, key)})
         if state.get("backup") and body["baseSeq"] != state["backup"].get("seq", 0):
             raise HTTPException(409, {"message": "서버에 더 새로운 저장이 있습니다. 먼저 받아온 뒤 다시 저장하세요.",
                                       "sync": _view(state, principal, key)})
@@ -392,7 +396,12 @@ def _sweep(root: Path, sync: Path) -> None:
                 if expired(manifest):   # 잠그는 사이 새로 저장됐으면 둔다
                     path.unlink(missing_ok=True)
                     # 저장 번호는 남긴다 — 지우면 그 경기를 마저 하려는 노트북의 번호와 어긋나 저장이 계속 거절된다.
-                    _write_json(root, sync / "matches" / f"{mid}.json", {"lastSeq": manifest.get("seq", 0)})
+                    # 하루 안에 신호가 있던(지금 작업 중인) 잠금도 남긴다.
+                    state = {"lastSeq": manifest.get("seq", 0), "lastBy": f"{manifest.get('person')}({manifest.get('label')})"}
+                    lock = _state(sync, mid).get("lock") or {}
+                    if str(lock.get("seenAt") or "") > (datetime.now(timezone.utc) - timedelta(days=1)).isoformat():
+                        state["lock"] = lock
+                    _write_json(root, sync / "matches" / f"{mid}.json", state)
         cutoff, used = time.time() - ORPHAN_SECONDS, referenced()
         orphans = [b for b in (sync / "blobs").glob("*/*") if b.name not in used and b.stat().st_mtime < cutoff]
         used = referenced() if orphans else used    # 훑는 동안 저장된 판이 쓰는 파일은 남긴다
