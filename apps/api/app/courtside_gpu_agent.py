@@ -116,9 +116,16 @@ def data_root() -> Path:
 def queue_dir(root: Path, state: str) -> Path:
     if state not in STATES and state not in ("meta", "agents"):
         raise ValueError(state)
-    path = root / QUEUE_REL / state
+    return own_dir(root, root / QUEUE_REL / state)
+
+
+def own_dir(root: Path, path: Path) -> Path:
+    """폴더를 만들고 중간 폴더까지 저장소 주인으로 — API(root)가 먼저 만들어도 작업자(UID 1000)가 그 안에 쓸 수 있게."""
     path.mkdir(parents=True, exist_ok=True)
-    _match_owner(root, path)
+    for part in (path, *path.parents):
+        if part == root or root not in part.parents:
+            break
+        _match_owner(root, part)
     return path
 
 

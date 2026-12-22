@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 from uuid import uuid4
 
@@ -161,6 +162,26 @@ class WorkbenchSyncTests(unittest.TestCase):
                           "library": [{"id": "fpc-o", "fpcMatchId": str(self.owned)}]})
         self.assertEqual(self.a.get(f"/api/courtside-agent/workbench/matches/{self.owned}/blobs/{sha(data)}").content, data)
         self.assertEqual(self.a.get(f"{self.url}/blobs/{sha(data)}").status_code, 404)
+
+    def test_folders_made_by_root_api_belong_to_the_store_owner(self):
+        """운영 API 는 root, 코트사이드 작업자는 UID 1000 — 작업자가 이어받기·넘기기에서 같은 폴더에 쓴다."""
+        import app.courtside_gpu_agent as agent
+        import app.courtside_workbench_sync as sync_api
+        root = Path(tempfile.mkdtemp()).resolve()
+        given = []
+        real = Path.stat
+
+        def stat(path, **kw):   # 저장소 주인만 다른 사람(1000)인 것처럼
+            info = real(path, **kw)
+            return SimpleNamespace(st_uid=1000, st_gid=1000) if path == root else info
+
+        with patch.object(agent.os, "geteuid", lambda: 0), patch.object(agent.Path, "stat", stat), \
+             patch.object(agent.os, "chown", lambda p, u, g: given.append((str(Path(p).relative_to(root)), u, g))):
+            sync_api._sync_root(root)
+            agent.queue_dir(root, "queued")
+        self.assertEqual({g[0] for g in given if g[1:] == (1000, 1000)}, {
+            "runtime", "runtime/kbl-workbench-sync", *(f"runtime/kbl-workbench-sync/{n}" for n in ("blobs", "matches", "incoming")),
+            "runtime/kbl-cv", "runtime/kbl-cv/agent-queue", "runtime/kbl-cv/agent-queue/queued"})
 
     def test_permission_and_sport(self):
         self.assertEqual(self.staff.get(f"/api/courtside-agent/workbench/matches/{self.owned}/sync").status_code, 403)
