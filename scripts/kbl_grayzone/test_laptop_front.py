@@ -93,9 +93,9 @@ class LaptopFrontTest(unittest.TestCase):
         self.wide=laptop_front.Front.wide=laptop_wide.Wide(laptop_front.Front.fpc,root)
         front=serve(laptop_front.Front);self.addCleanup(front.shutdown);self.port=front.server_address[1]
 
-    def request(self,method,path,body=None,origin=True,ctype='application/json'):
+    def request(self,method,path,body=None,origin=True,ctype='application/json',page=None):
         conn=http.client.HTTPConnection('127.0.0.1',self.port,timeout=10)
-        headers={}
+        headers={'Referer':f'http://127.0.0.1:{self.port}/{page}'} if page else {}
         if body is not None:headers['Content-Type']=ctype
         if origin and method=='POST':headers['Origin']=f'http://127.0.0.1:{self.port}'
         conn.request(method,path,body=body,headers=headers);r=conn.getresponse();raw=r.read();conn.close()
@@ -255,6 +255,20 @@ class LaptopFrontTest(unittest.TestCase):
         self.intake({'id':'review-1',**pair(16,'0'*64)},self.EVENT);self.wide.tried.clear();state=self.open()
         self.assertEqual((state['state'],state['done'],state['total']),('failed',7,8));self.assertIn('다릅니다',state['error'])
         before=len(FakeS3.got);self.wide.tried.clear();self.assertIn('다릅니다',self.open()['error']);self.assertEqual(len(FakeS3.got),before)
+
+    def test_pair_inside_the_window_is_counted_once(self):
+        pair={'widePair':{'sourceSha256':hashlib.sha256(video(5)).hexdigest(),'relayOrigin':{'matchId':MID,'sessionId':SID,'partName':part(5)}}}
+        self.intake({**self.EVENT,'selection':pair});self.assertEqual(self.open(),{'state':'done','done':7,'total':7})
+
+    def test_match_list_downloads_nothing(self):
+        self.intake(self.EVENT);SYNC.backup={'seq':3,'at':'t'}
+        for page in ('fpc-library.html','fpc-library.html?q=1'):
+            self.assertEqual(self.request('GET',f'/api/courtside/matches/{MID}/cases',page=page)[0],503)   # 서버 판이 더 새로움 → 상태 모름
+        self.assertEqual((laptop_front.Front.sync.current,laptop_front.Front.sync.busy,self.wide.state(MID),FakeS3.got),(None,{},None,[]))
+        SYNC.backup=None;laptop_front.Front.sync.server.clear()
+        self.assertEqual(self.request('GET',f'/api/courtside/matches/{MID}/cases',page='fpc-library.html')[1]['cases'][0]['id'],CASE)
+        self.assertIsNone(self.wide.state(MID))
+        self.request('GET',f'/api/courtside/matches/{MID}/cases',page=f'fpc-match.html?id={MID}');self.assertEqual(self.settled()['state'],'done')
 
     def test_second_intake_reuses_files(self):
         self.intake(self.EVENT);self.open();before=len(FakeS3.got)

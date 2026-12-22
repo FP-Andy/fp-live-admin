@@ -155,7 +155,8 @@ class Wide:
                 for s,n,o in found:todo.setdefault((intake,s,n,None),1 if o in LIKELY else 2)
             path=self.store/mid/intake/'nearby.json'
             if near and near!=_json(path):_atomic_json(path,near)
-        return [k for k,_ in sorted(todo.items(),key=lambda v:v[1])]
+        paired={k[:3] for k in todo if k[3]}      # 저장한 짝은 sha256 까지 확인하는 쪽만
+        return [k for k,_ in sorted(todo.items(),key=lambda v:v[1]) if k[3] or k[:3] not in paired]
     def start(self,mid):
         """경기를 열 때와 열어 둔 동안 자주 불린다. 이미 받는 중이거나 방금 확인했으면 아무것도 하지 않는다."""
         with self.lock:

@@ -224,11 +224,13 @@ class Front(BaseHTTPRequestHandler):
         status,data=self.fpc.match(mid)
         if status!=200:return None,(status,data)
         info=dict(data.get('courtside') or {})
-        opened=self.sync.open(mid)
+        # 경기 목록은 보이는 경기마다 상태를 묻는다 — 그때는 서버 저장본도 광각도 받지 않는다.
+        listing=urlsplit(self.headers.get('Referer','')).path in ('/','/fpc-library.html')
+        opened=self.sync.peek(mid) if listing else self.sync.open(mid)
         if opened.get('restoring'):
             return None,(503,{'detail':'서버에 저장된 작업을 받지 못했습니다: '+opened['error'] if opened.get('error') else RESTORING})
         info['canEdit']=bool(info.get('canEdit')) and bool(opened.get('writable'))
-        if info['canEdit']:self.wide.start(mid)  # 판독 주변 광각 조각(뒤에서, 이미 있으면 바로 끝)
+        if info['canEdit'] and not listing:self.wide.start(mid)  # 판독 주변 광각 조각(뒤에서, 이미 있으면 바로 끝)
         return info,None
     def preview(self,mid,sid,number,head):
         """아직 안 받은 조각 미리보기 — 웹처럼 짧은 S3 주소로 보낸다."""
