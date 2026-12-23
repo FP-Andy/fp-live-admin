@@ -193,6 +193,18 @@ class WorkbenchSyncTest(unittest.TestCase):
         self.a.takeover(MID);put(self.a_root,note,{'text':'이어서'});self.a.backup(MID)
         self.assertIsNone(self.a.local(MID)['kept']);self.assertTrue((kept/note).is_file())   # 표시만 지우고 사본은 둔다
 
+    def test_backup_follows_a_file_saved_again_while_uploading(self):
+        self.a.lock_action(MID,'acquire');rel=f'outputs/kbl-cases/{CASE}/annotations.json';put(self.a_root,rel,{'v':1})
+        real=self.a.fpc.put_file;calls=[]
+        def busy(path,file):
+            if Path(file).name=='annotations.json' and not calls:calls.append(1);put(self.a_root,rel,{'v':2,'again':True})
+            return real(path,file)
+        with unittest.mock.patch.object(self.a.fpc,'put_file',busy):self.a.backup(MID)
+        self.assertEqual(calls,[1])
+        digest=SERVER.manifest['files'][rel][0];self.assertEqual(json.loads(SERVER.blobs[digest]),{'v':2,'again':True})
+        put(self.a_root,rel,{'v':3})
+        with unittest.mock.patch.object(self.a.fpc,'put_file',lambda path,file:(507,{'detail':'저장 공간 부족'})):
+            with self.assertRaisesRegex(RuntimeError,'저장 공간 부족'):self.a.backup(MID)
     def test_state_for_fhl(self):
         self.a.open(MID)
         state=self.a.state()

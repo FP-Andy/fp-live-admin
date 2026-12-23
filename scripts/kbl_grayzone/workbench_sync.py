@@ -20,6 +20,7 @@ CHECK_SECONDS=10
 HEARTBEAT_SECONDS=60
 SERVER_TTL=5
 RETRY_SECONDS=30
+BACKUP_TRIES=5
 
 
 def _json(path):
@@ -245,17 +246,27 @@ class Sync:
     def backup(self,mid,release=False):
         scope=Scope(self.root,mid)
         if not scope.rows:raise RuntimeError('이 노트북에 이 경기의 작업이 없습니다.')
-        marker=scope.marker();files=self._hashes(mid,scope.files())
-        status,data=self.fpc.call(f'/api/courtside-agent/workbench/matches/{mid}/blobs/missing',None,
-                                  json.dumps({'shas':[v[0] for v in files.values()]}).encode())
-        if status!=200:raise RuntimeError(data.get('detail') or '서버 저장에 실패했습니다.')
-        missing=set(data.get('missing') or []);todo=[(rel,v) for rel,v in files.items() if v[0] in missing]
-        todo=list({v[0]:(rel,v) for rel,v in todo}.values())
-        total=sum(v[1] for _,v in todo);done=0
-        for rel,(digest,size) in todo:
-            status,data=self.fpc.put_file(f'/api/courtside-agent/workbench/matches/{mid}/blobs/{digest}',self.root/rel)
-            if status!=200:raise RuntimeError(data.get('detail') or '파일을 올리지 못했습니다.')
-            done+=size;self._progress(mid,done,total)
+        # 올리는 사이에 같은 파일이 다시 저장되면 지문이 달라 서버가 받지 않는다. 바뀐 내용을 다시 읽어 이어서 올린다.
+        for _ in range(BACKUP_TRIES):
+            marker=scope.marker();files=self._hashes(mid,scope.files())
+            status,data=self.fpc.call(f'/api/courtside-agent/workbench/matches/{mid}/blobs/missing',None,
+                                      json.dumps({'shas':[v[0] for v in files.values()]}).encode())
+            if status!=200:raise RuntimeError(data.get('detail') or '서버 저장에 실패했습니다.')
+            missing=set(data.get('missing') or []);todo=[(rel,v) for rel,v in files.items() if v[0] in missing]
+            todo=list({v[0]:(rel,v) for rel,v in todo}.values())
+            total=sum(v[1] for _,v in todo);done=0;changed=False
+            for rel,(digest,size) in todo:
+                try:
+                    status,data=self.fpc.put_file(f'/api/courtside-agent/workbench/matches/{mid}/blobs/{digest}',self.root/rel)
+                    if status!=200 and hashlib.sha256((self.root/rel).read_bytes()).hexdigest()!=digest:changed=True
+                except FileNotFoundError:changed=True
+                if changed:break
+                if status!=200:
+                    raise RuntimeError(data.get('detail') or '파일을 올리지 못했습니다.')
+                done+=size;self._progress(mid,done,total)
+            if not changed:break
+            scope=Scope(self.root,mid)
+        else:raise RuntimeError('저장하는 동안 작업이 계속 바뀌었습니다. 잠시 뒤 다시 하세요.')
         body={'baseSeq':self.local(mid).get('seq',0),'base':self.base,'files':files,'library':scope.rows}
         status,data=self.fpc.call(f'/api/courtside-agent/workbench/matches/{mid}/backup',None,json.dumps(body,ensure_ascii=False).encode())
         self._remember(mid,data)
