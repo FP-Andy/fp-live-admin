@@ -1,5 +1,5 @@
 """Scene-wide workflow checkpoints, bound to the exact saved artifacts."""
-import hashlib,json,threading
+import copy,hashlib,json,os,re,threading
 from datetime import datetime,timezone
 import case_store,broadcast_objects,broadcast_pose,broadcast_reconstruction
 LOCK=threading.RLock()
@@ -9,8 +9,50 @@ def digest(value):return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_a
 def path(key):return case_store.CASES[key]/'review-flow.json'
 def stored(key):return json.loads(path(key).read_text()) if path(key).exists() else {'events':{}}
 
-def event_state(key,event,checks):
-    stages={};objects=None;pose=None;scene=None;error=None
+# 판독 하나의 상태를 구하려면 추적·자세·장면 파일을 모두 읽는다(9건 약 10초). 확인을 누를 때마다
+# 바뀌지 않은 판독까지 다시 읽지 않게, 그 판독이 쓰는 파일이 그대로면 지난 결과를 쓴다.
+_FACTS={};_FACTS_LOCK=threading.Lock()
+_REVIEW=re.compile(r'review-\d+(?!\d)')
+
+def _mark(p):
+    try:s=os.stat(p)
+    except OSError:return None
+    return (s.st_mtime_ns,s.st_size,s.st_ino)
+
+def file_marks(key):
+    """{판독: 파일 표시}. 판독 이름이 없는 맨 위 파일(유니폼·광각·심판 명단 등)은 모든 판독에 함께 붙는다."""
+    root=str(case_store.CASES[key]);shared=[];own={}
+    for folder,_,names in os.walk(root):
+        for name in names:
+            full=os.path.join(folder,name);rel=os.path.relpath(full,root);hit=_REVIEW.search(rel)
+            if hit:own.setdefault(hit[0],[]).append((rel,_mark(full)))
+            elif folder==root and name!='review-flow.json':shared.append((rel,_mark(full)))
+    return sorted(shared),{k:sorted(v) for k,v in own.items()}
+
+def pose_marks(key,event_id):
+    """자세 작업은 경기 폴더 밖에 있다."""
+    try:job=json.loads((case_store.CASES[key]/'broadcast-pose'/f'{event_id}.json').read_text()).get('jobId')
+    except (OSError,ValueError,AttributeError):return None
+    if not isinstance(job,str):return None
+    import pose_jobs
+    folder=pose_jobs.STORE/job
+    return [job,*(_mark(folder/n) for n in ('status.json','result.json','meshes.json'))]
+
+def event_facts(key,event,marks):
+    shared,own=marks
+    sign=digest([event,shared,own.get(event['id'],[]),pose_marks(key,event['id'])])
+    slot=(key,event['id'])
+    with _FACTS_LOCK:
+        hit=_FACTS.get(slot)
+    if hit and hit[0]==sign:return copy.deepcopy(hit[1])
+    facts=read_facts(key,event)
+    with _FACTS_LOCK:
+        if len(_FACTS)>200:_FACTS.clear()
+        _FACTS[slot]=(sign,copy.deepcopy(facts))
+    return facts
+
+def read_facts(key,event):
+    objects=None;pose=None;scene=None;error=None
     try:objects=broadcast_objects.view(key,event['id'])
     except (RuntimeError,ValueError,OSError,StopIteration) as e:error=str(e)
     base=digest([objects[k] for k in ('frameIndex','datasetId','inputSha256')] if objects else [event.get('selectedFrame'),event.get('selectedBroadcastFrame')])
@@ -35,15 +77,8 @@ def event_state(key,event,checks):
     # people visible and require a spatial decision at the 2D/3D checkpoint.
     ready={'objects':bool(objects),'joints':bool(pose),
            'spatial':bool(not court_pending and not unresolved and scene and pose and scene.get('poseJobId')==pose['jobId'])}
-    prerequisite=True
-    for stage in STAGES:
-        check=checks.get(stage);valid=bool(ready[stage] and prerequisite and check and check['token']==tokens[stage])
-        stages[stage]={'ready':ready[stage],'available':prerequisite,'complete':valid,'token':tokens[stage],
-                       'status':'complete' if valid else 'review' if ready[stage] and prerequisite else 'blocked',
-                       'savedAt':check.get('savedAt') if valid else None}
-        prerequisite=valid
-    return {'id':event['id'],'number':event['number'],'quarter':event['quarter'],'gameClock':event['gameClock'],
-            'frameIndex':objects['frameIndex'] if objects else None,'stages':stages,'error':error,
+    return {'tokens':tokens,'ready':ready,'id':event['id'],'number':event['number'],'quarter':event['quarter'],'gameClock':event['gameClock'],
+            'frameIndex':objects['frameIndex'] if objects else None,'error':error,
             'unresolvedSpatialIds':unresolved,
             'courtCalibrationRequired':court_pending,
             'people':sum(o['role']!='ball' and not o['excluded'] for o in objects['objects']) if objects else 0,
@@ -51,14 +86,27 @@ def event_state(key,event,checks):
             'posePeople':len(pose['job']['result']['people']) if pose else 0,
             'neutralPeople':sum(not p['accepted'] for p in pose['job']['result']['people']) if pose else 0,
             'deliveryWarnings':(scene or {}).get('sceneEvidence',{}).get('qualityWarnings',[]) if (scene or {}).get('sceneEvidence') else [],
-            'supplementalReferees':len(((scene or {}).get('sceneEvidence') or {}).get('supplementalReferees',[])),
+            'supplementalReferees':len(((scene or {}).get('sceneEvidence') or {}).get('supplementalReferees',[]))}
+
+def event_state(key,event,checks,marks=None):
+    facts=event_facts(key,event,marks) if marks else read_facts(key,event)
+    tokens=facts.pop('tokens');ready=facts.pop('ready');stages={}
+    prerequisite=True
+    for stage in STAGES:
+        check=checks.get(stage);valid=bool(ready[stage] and prerequisite and check and check['token']==tokens[stage])
+        stages[stage]={'ready':ready[stage],'available':prerequisite,'complete':valid,'token':tokens[stage],
+                       'status':'complete' if valid else 'review' if ready[stage] and prerequisite else 'blocked',
+                       'savedAt':check.get('savedAt') if valid else None}
+        prerequisite=valid
+    return {**facts,'stages':stages,
             'nextStage':next((s for s in STAGES if not stages[s]['complete']),'report')}
 
 def status(key):
     case=case_store.load_case(key);saved=stored(key)
     import match_library
     library_id=next((m['id'] for m in match_library.read()['matches'] if m.get('caseId')==key),key)
-    events=[event_state(key,e,saved['events'].get(e['id'],{})) for e in sorted(case['events'],key=lambda e:e['number'])]
+    marks=file_marks(key)
+    events=[event_state(key,e,saved['events'].get(e['id'],{}),marks) for e in sorted(case['events'],key=lambda e:e['number'])]
     phases={};available=bool(events)
     for stage in STAGES:
         count=sum(e['stages'][stage]['complete'] for e in events)
