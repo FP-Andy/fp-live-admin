@@ -3,7 +3,7 @@ import csv
 import io
 import unittest
 
-from case_intake import parse_csv
+from case_intake import parse_csv,quarter_number
 
 
 class ReviewCsvTests(unittest.TestCase):
@@ -35,6 +35,12 @@ class ReviewCsvTests(unittest.TestCase):
         self.assertEqual(parse_csv(self.csv(headers,['17','']))['events'][0]['reviewDurationSeconds'],17)
         with self.assertRaisesRegex(ValueError,'두 소요시간 열의 값이 다릅니다'):
             parse_csv(self.csv(headers,['17','18']))
+
+    def test_overtime_is_read_in_every_notation(self):
+        for text,number in (('1',1),('4Q',4),('Q3',3),('2쿼터',2),('연장 1차',5),('연장1',5),('연장',5),('연장전',5),('1차 연장',5),('EQ1',5),('ot',5),('OT2',6),('연장 2차',6),('5',5)):
+            self.assertEqual(quarter_number(text),number,text)
+        for text in ('','연장 X','전반','연장 0차','1.5'):
+            with self.assertRaisesRegex(ValueError,'쿼터 표기'):quarter_number(text)
 
     def test_missing_or_invalid_duration_is_rejected(self):
         with self.assertRaisesRegex(ValueError,'판독소요시간'):

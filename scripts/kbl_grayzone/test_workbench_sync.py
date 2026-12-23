@@ -200,6 +200,9 @@ class WorkbenchSyncTest(unittest.TestCase):
         self.a.claim(MID);self.a.backup(MID)
         state=self.a.state()
         self.assertEqual((state['mine'],state['pending'],state['backup']['seq']),(True,False,1))
+        # 다른 경기를 열어도 물어본 경기의 상태를 준다(두 경기를 같이 돌릴 때).
+        self.a.current='99999999-2222-4333-8444-555555555555'
+        state=self.a.state(MID);self.assertEqual((state['matchId'],state['mine']),(MID,True))
 
     def test_rewrite_paths_only_prefix(self):
         old='/Users/a/fhl-app/courtside'

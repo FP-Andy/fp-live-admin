@@ -182,6 +182,12 @@ class LaptopFrontTest(unittest.TestCase):
         self.assertEqual(SYNC.lock,'fpccsg_test')
         state=self.request('GET','/api/laptop/state')[1]
         self.assertEqual((state['matchId'],state['mine']),(MID,True))
+        # 다른 경기가 마지막에 열려 있어도 물어본 경기로 답하고, 넘겨받기도 그 경기에만 한다
+        laptop_front.Front.sync.current='99999999-2222-4333-8444-555555555555'
+        state=self.request('GET',f'/api/laptop/state?matchId={MID}')[1];self.assertEqual((state['matchId'],state['mine']),(MID,True))
+        status,state=self.request('POST',f'/api/laptop/takeover?matchId={MID}',b'{}');self.assertEqual((status,state['matchId']),(200,MID))
+        self.assertEqual(self.request('GET','/api/laptop/state?matchId=x')[0],400)
+        laptop_front.Front.sync.current=MID
         # 다른 노트북이 넘겨받으면: 보기만, 쓰기 거절, 활동 신호는 서버로 안 보낸다
         SYNC.lock='other';laptop_front.Front.sync.server.clear()
         self.assertFalse(self.request('GET',f'/api/courtside/matches/{MID}/access')[1]['canEdit'])

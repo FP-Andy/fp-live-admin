@@ -205,7 +205,7 @@ class Front(BaseHTTPRequestHandler):
             split=urlsplit(self.path);path=unquote(split.path);post=self.command=='POST'
             if path=='/':
                 self.send_response(302);self.send_header('Location','/fpc-library.html');self.send_header('Content-Length','0');self.end_headers();return
-            if path.startswith('/api/laptop/'):return self.laptop(path[len('/api/laptop/'):],head)
+            if path.startswith('/api/laptop/'):return self.laptop(path[len('/api/laptop/'):],split.query,head)
             if path=='/api/matches/page' and not post:
                 params={k:v for k,v in parse_qsl(split.query) if k in PAGE_KEYS}
                 return self.reply(*self.fpc.call('/api/courtside-agent/fpc/matches/page',params),head)
@@ -264,18 +264,21 @@ class Front(BaseHTTPRequestHandler):
         """쓰기 직전 경기 잠금. 남이 잡고 있으면 (409, 이유)."""
         reason=self.sync.claim(mid)
         return (409,{'detail':reason}) if reason else None
-    def laptop(self,rest,head):
+    def laptop(self,rest,query,head):
         """FHL 코트사이드 탭이 iframe 위에 보이는 한 줄(누가·언제부터·서버 저장)과 버튼."""
         post=self.command=='POST'
+        # matchId 를 주면 그 경기 것만 본다. 안 주면 예전처럼 마지막에 연 경기.
+        asked=dict(parse_qsl(query)).get('matchId')
+        if asked is not None and not UUID.fullmatch(asked):return self.reply(400,{'detail':'경기 ID를 확인하세요.'},head)
         if rest=='state' and not post:
-            state=self.sync.state();mid=state.get('matchId')
+            state=self.sync.state(asked);mid=state.get('matchId')
             if mid and self.wide.state(mid):
                 # 열어 둔 동안 새 판독·새로 저장된 조각(경기 중)과 끊겼던 받기를 이어서 한다. 열 때 권한을 확인한 경기만.
                 if not (state.get('lock') and not state.get('mine')) and not state.get('offline') and not state.get('busy'):self.wide.start(mid)
                 state['wide']=self.wide.state(mid)
             return self.reply(200,state,head)
         if rest in ('takeover','handover') and post:
-            mid=self.sync.current
+            mid=asked or self.sync.current
             if not mid:return self.reply(409,{'detail':'먼저 경기를 여세요.'})
             status,data=self.fpc.match(mid)
             if status!=200 or not (data.get('courtside') or {}).get('canEdit'):return self.reply(403,{'detail':'이 경기의 작업 권한이 없습니다.'})

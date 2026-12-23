@@ -361,8 +361,9 @@ class Sync:
             try:self.tick()
             except Exception:pass
     # ── FHL 이 보는 상태·버튼 ──
-    def state(self):
-        mid=self.current
+    def state(self,mid=None):
+        """mid 를 주면 그 경기의 상태(두 경기를 같이 돌릴 때 서로 섞이지 않게), 없으면 마지막에 연 경기."""
+        mid=mid or self.current
         if not mid:return {'matchId':None}
         view=self.refresh(mid) or {}
         busy=dict(self.busy.get(mid) or {})
@@ -374,9 +375,9 @@ class Sync:
         if status!=200:return status,data
         view=self.refresh(mid,force=True) or {}
         if (view.get('backup') or {}).get('seq',0)>self.local(mid).get('seq',0):self.start(mid,'restoring',self.restore)
-        return 200,self.state()
+        return 200,self.state(mid)
     def handover(self,mid):
         view=self.refresh(mid,force=True) or {}
         if not view.get('mine'):return 409,{'detail':'이 노트북이 맡은 경기가 아닙니다.'}
         if not self.start(mid,'saving',self.backup,True):return 409,{'detail':'서버 저장 중입니다. 끝난 뒤 다시 누르세요.'}
-        return 200,self.state()
+        return 200,self.state(mid)

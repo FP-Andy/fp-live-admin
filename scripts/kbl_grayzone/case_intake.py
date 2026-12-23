@@ -38,6 +38,15 @@ def clock_seconds(value):
     return result
 
 
+def quarter_number(text):
+    """쿼터 표기 → 번호. 연장은 5부터(연장 1차·연장1·EQ1·OT = 5). 기록지마다 표기가 다르다."""
+    value=re.sub(r'\s+','',str(text)).upper()
+    plain=re.fullmatch(r'Q?(\d{1,2})(?:Q|쿼터)?',value)
+    if plain:return int(plain[1])
+    extra=re.fullmatch(r'(?:연장전?|EQ|OT)(?:제?(\d{1,2})(?:차|회)?(?:전)?)?',value) or re.fullmatch(r'제?(\d{1,2})(?:차)?(?:연장전?|OT)',value)
+    if extra and int(extra[1] or 1)>=1:return 4+int(extra[1] or 1)
+    raise ValueError(f'쿼터 표기를 읽지 못했습니다: {str(text).strip()[:20]} (1~4 또는 연장 1차)')
+
 def parse_csv(raw):
     try:text=raw.decode('utf-8-sig')
     except UnicodeDecodeError:raise ValueError('CSV를 UTF-8 형식으로 저장한 뒤 다시 등록하세요.') from None
@@ -58,7 +67,9 @@ def parse_csv(raw):
         datetime.strptime(game['경기일'],'%Y-%m-%d')
         if fixture is not None and fixture!=game:raise ValueError('다른 경기의 기록이 섞여 있습니다.')
         fixture=game
-        number=int(row['판독횟수']);quarter=int(row['쿼터'].strip().upper().removesuffix('Q').removeprefix('Q'))
+        try:number=int(row['판독횟수'])
+        except ValueError:raise ValueError(f"판독횟수를 숫자로 적어 주세요: {row['판독횟수'].strip()[:20]}") from None
+        quarter=quarter_number(row['쿼터'])
         if number<1 or number in seen or not 1<=quarter<=20:raise ValueError('판독 번호/쿼터를 확인하세요.')
         seen.add(number);clock=row['경기시간'].strip()
         # A missing source clock is unknown, never 0:00 or the entry timestamp.
