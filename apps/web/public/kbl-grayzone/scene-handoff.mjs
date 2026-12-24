@@ -22,6 +22,20 @@ export function inheritedViewDefaults(previous){
  const valid=(value,min,max,fallback)=>Number.isFinite(value)&&value>=min&&value<=max?value:fallback;
  return {hfov:valid(previous?.hfov,40,160,100),vfov:valid(previous?.vfov,30,120,70),targetHeight:valid(previous?.targetHeight,.1,2.5,1.1)};
 }
+// R1·R2·R3 follow the entity order. The saved order is authoritative, so reopening
+// a scene never renames a referee; people added since then go last (wide-view last).
+export function stableOrder(entities,previous){
+ const order=new Map((previous?.entities||[]).map((e,i)=>[e.id,i])),wide=e=>String(e.id).startsWith('wide-ref-');
+ const known=entities.filter(e=>order.has(e.id)).sort((a,b)=>order.get(a.id)-order.get(b.id)),added=entities.filter(e=>!order.has(e.id));
+ return [...known,...added.filter(e=>!wide(e)),...added.filter(wide)];
+}
+// The server accepts a fitted pose only while every non-referee keeps the exact
+// place and body direction it was fitted to (pose_variant.referee_only_change).
+export function variantStillFits(savedState,state){
+ const key=e=>JSON.stringify([e.id,e.role,e.x,e.y,e.bodyHeading]),people=s=>(s?.entities||[]).filter(e=>e.role!=='referee').map(key).sort().join('|');
+ const roles=new Map((savedState?.entities||[]).map(e=>[e.id,e.role]));
+ return people(savedState)===people(state)&&state.entities.every(e=>!roles.has(e.id)||roles.get(e.id)===e.role);
+}
 export function reconcileScene(frame,previous,defaults){
  const old=new Map((previous?.entities||[]).map(e=>[e.id,e]));
  const boxes=new Map(frame.boxes.map(b=>[b.id,b]));

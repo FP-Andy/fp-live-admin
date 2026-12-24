@@ -579,6 +579,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header('Content-Disposition',f"attachment; filename=\"kbl-delivery.zip\"; filename*=UTF-8''{quote(package['folder']+'.zip',safe='')}")
             self.send_header('Cache-Control','private, no-store')
             self.send_header('X-Content-Type-Options','nosniff')
+            self.send_header('Content-Length',str(delivery_archive.size(package)))
             self.send_header('Connection','close')
             self.end_headers();self.close_connection=True
             if not head:

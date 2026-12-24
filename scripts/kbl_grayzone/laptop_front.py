@@ -28,6 +28,7 @@ URL_PREFIXES=('api/','case-assets/','case-reconstruction/','case-object-frame/',
 DATA_DIRS=tuple(p.rstrip('/') for p in URL_PREFIXES if p.endswith('/') and p!='api/')
 PAGE_KEYS=('archived','q','limit','offset','compact')
 MATCH_TTL=30
+MATCH_OFFLINE_TTL=600
 RESTORING='서버에 저장된 작업을 받아오는 중입니다. 끝나면 화면이 다시 열립니다.'
 
 
@@ -38,7 +39,7 @@ class Fpc:
         if not token or not (parsed.scheme=='https' or (parsed.scheme=='http' and parsed.hostname in ('127.0.0.1','localhost'))):
             raise ValueError('서버 주소와 노트북 토큰을 확인하세요.')
         self.base=server.rstrip('/');self.token=token;self.cache={};self.lock=threading.Lock()
-    def call(self,path,params=None,body=None):
+    def call(self,path,params=None,body=None,retry=True):
         url=self.base+path+('?'+urlencode(params) if params else '')
         headers={'Authorization':'Bearer '+self.token,'Accept':'application/json'}
         if body is not None:headers['Content-Type']='application/json'
@@ -48,7 +49,9 @@ class Fpc:
         except urllib.error.HTTPError as e:
             return self._error(e)
         except (urllib.error.URLError,OSError,ValueError):
-            return 503,{'detail':'서버에 연결할 수 없습니다. 인터넷 연결을 확인하세요.'}
+            if body is None and retry:
+                time.sleep(.5);return self.call(path,params,retry=False)
+            return 503,{'detail':'서버에 연결할 수 없습니다. 인터넷 연결을 확인하세요.','offline':True}
     @staticmethod
     def _error(e):
         try:detail=json.loads(e.read()).get('detail')
@@ -87,6 +90,8 @@ class Fpc:
         status,data=self.call(f'/api/courtside-agent/fpc/matches/{mid}')
         if status==200:
             with self.lock:self.cache[mid]=(time.monotonic(),status,data)
+        elif not fresh and isinstance(data,dict) and data.get('offline') and hit and time.monotonic()-hit[0]<MATCH_OFFLINE_TTL:
+            return hit[1],hit[2]   # 인터넷이 잠깐 끊겨도 보던 경기 화면은 이어서 쓴다.
         return status,data
 
 

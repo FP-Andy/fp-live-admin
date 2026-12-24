@@ -116,6 +116,15 @@ class LaptopFrontTest(unittest.TestCase):
         self.assertEqual((status,access['canEdit'],access['canManageEditors']),(200,True,False))
         self.assertEqual(self.request('GET',f'/api/matches/{MID}')[1]['name'],'시험홈 vs 시험원정')
 
+    def test_short_disconnect_keeps_the_open_match_usable(self):
+        """12-24 112경기: 인터넷이 순간 끊긴 세 번 모두 화면이 503 으로 멈췄다."""
+        fpc=laptop_front.Front.fpc;self.assertEqual(fpc.match(MID)[0],200);base=fpc.base
+        fpc.base='http://127.0.0.1:9'
+        with mock.patch.object(laptop_front,'MATCH_TTL',0),mock.patch.object(laptop_front.time,'sleep') as wait:
+            self.assertEqual(fpc.match(MID)[0],200);wait.assert_called_once()
+            self.assertEqual(fpc.match(MID,fresh=True)[0],503)
+            with mock.patch.object(laptop_front,'MATCH_OFFLINE_TTL',0):self.assertEqual(fpc.match(MID)[0],503)
+            fpc.base=base;FakeFpc.unauthorized=True;self.assertEqual(fpc.match(MID)[0],503)   # 로그인이 풀린 것은 그대로 알린다
     def test_server_logout_never_sends_page_to_login(self):
         FakeFpc.unauthorized=True
         status,data=self.request('GET','/api/matches/page')

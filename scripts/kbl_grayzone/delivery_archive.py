@@ -71,6 +71,30 @@ def plan(case_id):
     return {'folder': group, 'files': files, 'videoCount': len(events)}
 
 
+class _Counter:
+    """Unseekable sink that only remembers how many bytes passed through."""
+    def __init__(self):
+        self.size = 0
+
+    def write(self, data):
+        self.size += len(data)
+        return len(data)
+
+    def flush(self):
+        pass
+
+
+def size(plan):
+    """Exact ZIP length without reading the files, so a browser can show progress."""
+    counter = _Counter(); payload = 0
+    with zipfile.ZipFile(counter, 'w', compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
+        for name, source in plan['files']:
+            with archive.open(plan['folder'] + '/' + name, 'w', force_zip64=True):
+                pass
+            payload += Path(source).stat().st_size
+    return counter.size + payload
+
+
 def write(plan, stream):
     # PDF and MP4 are already compressed. ZIP_STORED keeps CPU and memory use low.
     # The unseekable HTTP stream uses ZIP data descriptors and supports ZIP64.

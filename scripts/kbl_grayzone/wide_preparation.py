@@ -91,6 +91,9 @@ def pause(mid):
 
 def discover(mid):
     """A saved match remains usable even if source discovery cannot be queued."""
+    # A courtside laptop gets its wide clips through laptop_wide. Queuing the
+    # server's own preparation there can only leave a misleading "failed" record.
+    if os.environ.get('KBL_FPC_SERVER') and fpc_sources.config().get('recordingMode')=='disabled':return {}
     try:return {'widePreparation':submit(mid,'auto')}
     except (OSError,RuntimeError,ValueError):
         return {'preparationWarning':'경기는 저장했습니다. 광각 녹화 목록 새로고침을 눌러 준비를 이어가세요.'}

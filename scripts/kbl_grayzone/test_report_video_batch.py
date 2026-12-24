@@ -133,6 +133,40 @@ class VideoBatchContinuityTests(unittest.TestCase):
         batch.report_jobs.submit.assert_not_called()
 
 
+    def test_unconfirmed_pose_scene_is_rolled_back_and_names_the_scene(self):
+        """12-24 112경기: 4번 장면이 막힌 뒤 공간 확인까지 풀려 두 번 더 눌러도 시작하지 못했다."""
+        import json,report_inputs,server_auto_pose,auto_pose_review
+        job=self.submit();old='a'*24;new='b'*24;root=Path(self.temp.name)/'reconstructions'/'review-1'
+        for capture in (old,new):
+            (root/capture).mkdir(parents=True);(root/capture/'scene.json').write_text(json.dumps({'captureId':capture}))
+        live=root/'current.json';live.write_text(json.dumps({'captureId':old}))
+        batch.readiness.return_value={'events':[{'eventId':'review-1','number':1,'ready':True,'autoPrepare':True}]}
+        def render(*_):live.write_text(json.dumps({'captureId':new}));return {'previousCaptureId':old,'captureId':new}
+        with patch.object(batch.broadcast_reconstruction,'current',return_value={'captureId':old}),patch.object(report_inputs,'version',return_value='v'),\
+             patch.object(report_inputs,'read',return_value={'events':{}}),patch.object(server_auto_pose,'render',side_effect=render),\
+             patch.object(auto_pose_review,'finalize',side_effect=RuntimeError('배치가 변경됐습니다.')):
+            batch.run(job['jobId'])
+        result=batch.status(job['jobId'])
+        self.assertEqual(result['error'],'1번 장면 자세 보정: 배치가 변경됐습니다.')
+        self.assertEqual(json.loads(live.read_text())['captureId'],old)
+        self.assertFalse(batch.restore_source('game-test','review-1',old,new))
+
+    def test_failed_pdf_is_named_in_the_final_stage(self):
+        job=self.submit();batch.report_jobs.status.return_value={'state':'failed','error':'글이 한 쪽을 넘습니다'};batch.run(job['jobId'])
+        self.assertEqual(batch.status(job['jobId'])['stage'],'PDF를 만들지 못했습니다 · 영상 2/2개 완료')
+
+    def test_finished_video_from_another_computer_is_not_rendered_again(self):
+        import review_videos
+        job=self.submit();folder=Path(self.temp.name)/'review-videos'/'review-1';folder.mkdir(parents=True);made='c'*24
+        (folder/(made+'.json')).write_text('{}')
+        meta={'modelStyle':'uniform-mannequin-v1','playerOrientation':'map','poseMode':'map','refereeDigest':'d','fallbackPeople':[]}
+        with patch.object(batch.broadcast_reconstruction,'current',return_value={'captureId':'a'*24}),patch.object(review_videos,'inspect',return_value=(meta,folder/(made+'.mp4'))) as inspect,\
+             patch.object(batch.video_jobs,'delivery_result',return_value={'state':'ready-for-download'}):
+            batch.run(job['jobId']);result=batch.status(job['jobId'])
+            self.assertEqual(result['state'],'complete');self.assertEqual(result['videos'][0]['jobId'],made)
+            self.assertEqual([c.args[1] for c in batch.video_jobs.submit.call_args_list],['review-2'])
+            inspect.side_effect=RuntimeError('장면이 바뀜');self.assertIsNone(batch.reusable_video('game-test','review-1'))
+
     def test_server_prepares_pose_then_creates_pdf_and_videos(self):
         import report_inputs,server_auto_pose,auto_pose_review
         job=self.submit();old='a'*24;new='b'*24

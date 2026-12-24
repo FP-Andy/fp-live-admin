@@ -67,3 +67,14 @@ const queueBox=mountReportVideoBox({caseId:'game-test',api:queueApi,onChange(){}
 const lines=nodes.reportVideoProgress.children.map(el=>el.textContent);
 assert.ok(lines.includes('2번 장면 제작 중'));assert.ok(lines.includes('제작 대기 · 3번'));
 console.log('Current and remaining scenes are displayed in queue order.');
+
+// PDF 만 실패해도 끝난 것을 알리고, PDF 만 다시 만드는 단추를 준다(12-24 112경기: 화면이 '시작했습니다'에 머물렀다).
+let told=null,retried=0;
+const broken={jobId:'9'.repeat(24),state:'partial',stage:'PDF를 만들지 못했습니다 · 영상 1/1개 완료',reportIssue:'글이 PDF 한 쪽을 넘습니다',reportNeedsRefresh:true,events:['review-1'],videos:[{eventId:'review-1',state:'complete',jobId:'e'.repeat(24)}]};
+let step=0;
+const brokenApi=async path=>path.endsWith('/report-video-batches')?{job:{...broken,state:'running'}}:(step++,{job:broken});
+const brokenBox=mountReportVideoBox({caseId:'game-test',api:brokenApi,onChange(){},onComplete:async job=>{told=job;},onRetryPdf:()=>{retried++;}});
+await brokenBox.restore();await new Promise(r=>setTimeout(r,20));
+assert.equal(told?.reportIssue,'글이 PDF 한 쪽을 넘습니다');
+const again=nodes.reportVideoProgress.children.find(el=>el.textContent==='PDF만 다시 만들기');assert.ok(again);again.onclick();assert.equal(retried,1);
+console.log('A failed PDF is announced and can be made again without the videos.');

@@ -7,7 +7,7 @@ import {createSceneDraft} from './scene-draft.mjs';
 import {mountReviewVideos} from './review-videos.mjs';
 import {createPoseVariant} from './pose-variant-jobs.mjs';
 import {analyzeCrew,crewObservers} from './crew-analysis.mjs';
-import {reconcileScene,currentPoseVariant,inheritedViewDefaults,poseForEntity,poseMeshFields,poseMatchesScene} from './scene-handoff.mjs';
+import {reconcileScene,stableOrder,variantStillFits,currentPoseVariant,inheritedViewDefaults,poseForEntity,poseMeshFields,poseMatchesScene} from './scene-handoff.mjs';
 import {loadCourtAsset} from './court-asset.mjs';
 import {drawSceneMap,drawCrewMap,mapPoint,mapCourt,directionHandle} from './scene-map.mjs';
 import {drawBroadcastBoxes} from './broadcast-box-overlay.mjs';
@@ -153,9 +153,9 @@ async function open(id){
  // toward the player cluster or a basket as if it were an observation.
  const target=[...players].sort((a,b)=>Math.hypot(a.x-cx,a.y-cy)-Math.hypot(b.x-cx,b.y-cy))[0]||entities[1];
  state=reconcileScene(frame,saved?.state||packet.objectReview?.sceneDraft,{observerId:(refs[0]||entities[0]).id,targetId:target?.id,headingMode:'target-assumption',heading:0,...previousView});
- // Keep the existing broadcast referee labels stable when a new wide-view
- // observation is appended. The actual IDs and stored coordinates are intact.
- state.entities=[...state.entities.filter(e=>!e.id.startsWith('wide-ref-')),...state.entities.filter(e=>e.id.startsWith('wide-ref-'))];
+ // Keep the saved referee labels (R1..R3) when the scene is reopened or a new
+ // wide-view observation is added. IDs and stored coordinates are intact.
+ state.entities=stableOrder(state.entities,saved?.state||packet.objectReview?.sceneDraft);
  if(poseResult&&!poseMatchesScene(poseResult,state.entities)){poseResult=null;$('poseState').textContent='인물 역할 변경 · 자세 확인 필요';}
  syncTeams();options();$('headingMode').value=state.headingMode;$('fov').value=state.hfov;$('targetHeight').value=state.targetHeight;
  $('events').replaceChildren(...data.events.map(e=>{const b=document.createElement('button');b.textContent=`판독 ${e.number} · ${e.quarter}Q ${e.gameClock}`;b.className=e.id===event.id?'active':'';b.disabled=busy;b.onclick=()=>{if(dirtyScene||wideReferencePanel?.dirty){message('현재 공간 상태와 광각 보완을 저장한 뒤 다른 장면으로 이동하세요.');return;}open(e.id).catch(e=>message(e.message));};return b;}));
@@ -173,11 +173,17 @@ async function save(allowWideDraft=false){
  if(!allowWideDraft&&wideReferencePanel?.dirty)throw Error('광각 보완의 ‘누락 심판 보완 저장’을 먼저 눌러 주세요.');
  if(!state.entities.some(e=>e.id===state.observerId&&e.role==='referee'))throw Error('심판 역할을 확인하고 심판 후보를 선택하세요.');
  const height=Number($('targetHeight').value);if(!Number.isFinite(height)||height<.1||height>2.5)throw Error('대상 높이는 0.1~2.5m로 입력하세요.');state.targetHeight=height;
+ // A moved or turned player no longer matches the fitted pose, and the server
+ // would refuse the whole save. Drop only the fit; PDF·video making refits it.
+ let released=false;
+ if(poseVariantId&&!automaticToken&&currentCapture?.state&&!variantStillFits(currentCapture.state,state)){
+  if(basePoseResult?.meshUrl)appendHumanMeshes(await json(basePoseResult.meshUrl));poseVariantId=null;poseResult=basePoseResult;released=true;
+ }
  for(const e of state.entities){const d=directionFor(e,matchingPose(e));e.bodyHeading=d.heading;if(!poseVariantId)e.bodyDirectionSource=d.status==='manual'?'manual':d.status==='estimated'?'pose-estimated':'unresolved';}
  render();await document.fonts.ready;await nextPaint();const m=model();
  const crew=await refreshCrew();eye.update(m.bodies,m.target,m.observer,m.result,{...m.config,showLabels:false},false);const eyeImage=eye.capture(2);drawEye(m);
  const saved=await json(`/api/cases/${caseId}/events/${event.id}/reconstruction${automaticToken?`?automatic=1&expectedCapture=${encodeURIComponent(currentCapture?.captureId||'')}`:''}`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({expectedCaptureId:captureVersion,rendererVersion:'crew-visibility-v6-standing-referee',mapLayout:'apron-v2',uniformRevision:packet.uniforms.revision,selectionRevision:data.revision,frameIndex:frame.frameIndex,courtRevision:frame.courtRevision||null,datasetId:packet.datasetId,inputSha256:packet.inputSha256,meshSha256,sceneEvidenceSha256:frame.sceneEvidence?.sha256||null,poseJobId:poseResult?.jobId||null,poseVariantId,state,crewAnalysis:crew.analysis,images:{map:$('map').toDataURL('image/jpeg',.96),overview:overview.capture(2),eye:eyeImage,...crew.images}})});
- clearTimeout(draftTimer);sceneDraft?.clear();currentCapture=saved;captureVersion=saved.captureId;dirtyScene=false;configureDraft(false);flow.update();message(`판독 ${event.number}: 2D·3D·심판 눈높이 이미지 저장 완료 (${saved.captureId.slice(0,8)})`);return saved;
+ clearTimeout(draftTimer);sceneDraft?.clear();currentCapture=saved;captureVersion=saved.captureId;dirtyScene=false;configureDraft(false);flow.update();message(`판독 ${event.number}: 2D·3D·심판 눈높이 이미지 저장 완료 (${saved.captureId.slice(0,8)})${released?' · 위치나 몸 방향이 바뀌어 보정 자세를 풀었습니다. PDF·영상을 만들 때 자동으로 다시 맞춥니다.':''}`);return saved;
 }
 async function applySharedPose(keepExisting=false,forceRefresh=false){
  if(busy||dirtyScene||draftPending||wideReferencePanel?.dirty)throw Error('현재 수정 사항을 저장한 뒤 보정 자세를 적용하세요.');

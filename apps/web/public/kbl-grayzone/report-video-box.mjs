@@ -1,6 +1,6 @@
 const spatialUrl=(caseId,eventId)=>`./reconstruction.html?id=${encodeURIComponent(caseId)}#${encodeURIComponent(eventId)}`;
 
-export function mountReportVideoBox({caseId,api,onChange,onComplete,getRevision=()=>null,getTotal=()=>0,canRetry=()=>false}){
+export function mountReportVideoBox({caseId,api,onChange,onComplete,onRetryPdf=null,getRevision=()=>null,getTotal=()=>0,canRetry=()=>false}){
  const $=id=>document.getElementById(id), check=$('includeVideos'),list=$('videoReadyList'),progress=$('reportVideoProgress');
  let ready=null,checking=false,preparing=false,restoring=true,job=null,timer=null;
  const path=`/api/cases/${encodeURIComponent(caseId)}`;
@@ -35,7 +35,10 @@ export function mountReportVideoBox({caseId,api,onChange,onComplete,getRevision=
   }
   if(job.reportNeedsRefresh)progress.append(p('PDF는 이전 입력 기준이거나 생성이 완료되지 않았습니다. 최신 코멘트를 저장한 뒤 PDF를 다시 생성하세요.'));
   else if(job.report){const delivery=job.report.delivery;progress.append(p(delivery?.state==='complete'?'PDF · 전달 폴더 저장됨':`PDF · ${delivery?.message||'전달 저장 상태 확인 필요'}`));}
-  if(job.reportIssue)progress.append(p('PDF · '+job.reportIssue));
+  if(job.reportIssue){
+   const issue=p('PDF · '+job.reportIssue);issue.className='delivery-warning';progress.append(issue);
+   if(!running()&&onRetryPdf){const again=document.createElement('button');again.type='button';again.textContent='PDF만 다시 만들기';again.disabled=preparing;again.onclick=()=>onRetryPdf();progress.append(again);}
+  }
   for(const row of job.videos||[]){
    const number=row.eventId.replace('review-','');let text=`${number}번 영상 · `;
    if(row.state==='complete'){const delivery=row.result?.delivery;text+=delivery?.state==='complete'?'전달 폴더 저장됨':delivery?.state==='ready-for-download'?'다운로드 준비됨':`제작 완료 · 전달 저장 실패: ${delivery?.message||'상태 확인 필요'}`;}
@@ -57,7 +60,7 @@ export function mountReportVideoBox({caseId,api,onChange,onComplete,getRevision=
  async function poll(){
   if(!job)return;
   try{job=(await api(path+'/report-video-batches/'+job.jobId)).job;renderJob();buttonState();
-   if(running())timer=setTimeout(poll,4000);else if(job.report)await onComplete(job);
+   if(running())timer=setTimeout(poll,4000);else await onComplete(job);
   }catch(e){progress.replaceChildren(p('제작 상태를 불러오지 못했습니다. '+e.message));timer=setTimeout(poll,10000);}
  }
  check.onchange=()=>{if(check.checked)refresh();else buttonState();};

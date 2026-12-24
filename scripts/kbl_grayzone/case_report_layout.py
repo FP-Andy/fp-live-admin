@@ -20,6 +20,68 @@ from report_editorial import load_editorial, summary, scene_commentary, official
 
 NAVY='#101633'; ORANGE='#f34d0b'; GRAY='#667084'; LIGHT='#f4f6f9'; LINE='#e3e7ed'
 W,H=1240,1754
+PAGE_LIMIT=1660
+PHOTO_H,PHOTO_MIN_H=300,250
+
+
+def wording(value):
+    for old,new in [('중계뷰','중계 화면'),('광각뷰','광각 화면'),('심판뷰','심판 화면'),('3D 뷰','3D 화면')]:value=str(value).replace(old,new)
+    return value
+
+
+def font_dir(root):
+    fonts=root/'report-fonts'
+    return fonts if fonts.exists() else report_assets_dir()
+
+
+@lru_cache(None)
+def font_at(folder,size,bold=False):
+    return ImageFont.truetype(str(Path(folder)/('KBLJump_B.ttf' if bold else 'KBLJump_R.ttf')),size)
+
+
+def wrap(font,value,width):
+    """Wrap with the same TrueType faces that are embedded in the PDF."""
+    result=[];line=''
+    for ch in wording(value)+'\n':
+        if ch=='\n' or (line and font.getlength(line+ch)>width):
+            result.append(line);line='' if ch=='\n' else ch
+        else:line+=ch
+    # Keep a sentence ending from becoming a one-character final line.
+    if len(result)>1 and 0<len(result[-1].strip())<5 and ' ' in result[-2]:
+        head,tail=result[-2].rsplit(' ',1)
+        if font.getlength(tail+result[-1])<=width:result[-2]=head;result[-1]=tail+result[-1]
+    return result
+
+
+def duration(seconds):return f'{int(seconds)//60}:{int(seconds)%60:02d}'
+def team_short(value):return value.replace(' 나이츠','').replace(' 세이커스','').replace(' 소닉붐','').replace(' 스카이거너스','')
+def request_label(event):return team_short(event.get('requestingTeam','')) or event.get('requestType') or '심판 자체'
+
+
+def clip_layout(case,event,commentary,referees,fonts):
+    """Measure one clip page. The editor and the PDF use this same result."""
+    folder=str(fonts)
+    def count(value,width,size,bold=False):return len(wrap(font_at(folder,size,bold),value,width))
+    request=request_label(event)+(' 요청' if event.get('requestingTeam') else '')
+    meta=f"{case['title']}  ·  {case['date']}  ·  {request}  ·  판독 {duration(event['reviewDurationSeconds'])}"
+    blocks=[('판독 지점',commentary['targetExplanation']),('시야 해설',commentary['viewComment']),('판독 쟁점',commentary['difficultyFactors'])]
+    if commentary['callingReferee']!='최초 콜 심판 미기재':blocks.append(('실제 콜과 대조',commentary['comparison']))
+    image_y=151+count(meta,1100,21)*28+4+count(commentary['context'],1100,22)*30+10+47+32
+    # In a dense case retain readable text and calculate the required panel height.
+    analysis=max(315,sum(29+count(value,535,21)*29+10 for _,value in blocks))
+    assessment=wrap(font_at(folder,23,True),commentary['assessment'],1100)
+    projected=image_y+PHOTO_H+25+47+analysis+26+47+30+200+25+47+len(assessment)*31+(30 if referees<3 else 0)
+    # A slightly long page gives up some photo height before any text is refused.
+    photo=max(PHOTO_MIN_H,PHOTO_H-max(0,projected-PAGE_LIMIT))
+    over=max(0,projected-(PHOTO_H-photo)-PAGE_LIMIT)
+    return {'meta':meta,'blocks':blocks,'analysisHeight':analysis,'assessmentLines':assessment,'photoHeight':photo,
+        'overLines':-(-over//31)}
+
+
+def fit_message(rows):
+    """Name every clip that is too long, so one fix is enough."""
+    listed=', '.join(f'판독 {number} 약 {lines}줄' for number,lines in rows)
+    return f'글이 PDF 한 쪽을 넘습니다({listed}). 총평이나 시야 해설을 그만큼 줄여 저장한 뒤 다시 만들어 주세요.'
 
 
 def exact_pose(pose, row):
@@ -141,30 +203,17 @@ def create_packet(case_id,case,root,rows,spatial,notes,poses,inputs,output,progr
     comments={e['id']:scene_commentary(case,e,spatial[e['id']],editorial.get('events',{}).get(e['id'],{})) for e in case['events']}
     map_paths=prepare_map_presentations(root,case,spatial) if all(s.get('caseId') for s in spatial.values()) else {}
     lookup={r['eventId']:r for r in rows};pages=[];commands=[];current_commands={'text':[],'images':[]};page_count=1+len(case['events']);page_map=[];proofs={}
-    fonts=root/'report-fonts'
-    if not fonts.exists():fonts=report_assets_dir()
+    fonts=font_dir(root)
+    layouts={e['id']:clip_layout(case,e,comments[e['id']],len(spatial[e['id']]['crewAnalysis']['rows']),fonts) for e in case['events']}
+    too_long=[(e['number'],layouts[e['id']]['overLines']) for e in case['events'] if layouts[e['id']]['overLines']]
+    if too_long:raise ValueError(fit_message(too_long))
     pages_dir=root/'report-pages'/'summary-clips-v12';pages_dir.mkdir(parents=True,exist_ok=True)
-    @lru_cache(None)
-    # Measure with the same TrueType faces embedded in the PDF so wrapping
-    # and visual output use the same glyph advances.
-    def font(size,bold=False):return ImageFont.truetype(str(fonts/('KBLJump_B.ttf' if bold else 'KBLJump_R.ttf')),size)
+    def font(size,bold=False):return font_at(str(fonts),size,bold)
     logo=Image.open(fonts/'kbl-logo.png').convert('RGBA');logo.thumbnail((86,48))
-    def wording(value):
-        for old,new in [('중계뷰','중계 화면'),('광각뷰','광각 화면'),('심판뷰','심판 화면'),('3D 뷰','3D 화면')]:value=str(value).replace(old,new)
-        return value
     def text(d,x,y,value,size=24,bold=False,color=NAVY):
         current_commands['text'].append({'x':x,'y':y,'value':wording(value),'size':size,'bold':bold,'color':color,'ascent':font(size,bold).getmetrics()[0]})
     def lines(d,value,width,size,bold=False):
-        result=[];line=''
-        for ch in wording(value)+'\n':
-            if ch=='\n' or (line and d.textlength(line+ch,font=font(size,bold))>width):
-                result.append(line);line='' if ch=='\n' else ch
-            else:line+=ch
-        # Keep a sentence ending from becoming a one-character final line.
-        if len(result)>1 and 0<len(result[-1].strip())<5 and ' ' in result[-2]:
-            head,tail=result[-2].rsplit(' ',1)
-            if d.textlength(tail+result[-1],font=font(size,bold))<=width:result[-2]=head;result[-1]=tail+result[-1]
-        return result
+        return wrap(font(size,bold),value,width)
     def paragraph(d,x,y,value,width,size=23,leading=32,color=NAVY,bottom=None,bold=False):
         content=lines(d,value,width,size,bold)
         if bottom and y+len(content)*leading>bottom:raise ValueError(f'리포트 문단이 영역을 넘습니다: {value[:45]}')
@@ -201,9 +250,6 @@ def create_packet(case_id,case,root,rows,spatial,notes,poses,inputs,output,progr
     def add(im):
         if progress:progress('리포트 페이지 구성',len(pages)+1,page_count,'페이지')
         p=pages_dir/f'page-{len(pages)+1:02d}.jpg';im.save(p,quality=95,subsampling=0);pages.append(p);commands.append({'text':current_commands['text'].copy(),'images':current_commands['images'].copy()})
-    def duration(seconds):return f'{int(seconds)//60}:{int(seconds)%60:02d}'
-    def team_short(value):return value.replace(' 나이츠','').replace(' 세이커스','').replace(' 소닉붐','').replace(' 스카이거너스','')
-    def request_label(event):return team_short(event.get('requestingTeam','')) or event.get('requestType') or '심판 자체'
 
     # The first page is a factual game-level digest, not an additional cover.
     im,d=page();text(d,70,170,'경기 판독 리포트',42,True)
@@ -268,27 +314,17 @@ def create_packet(case_id,case,root,rows,spatial,notes,poses,inputs,output,progr
         # Compact header provides space for equal-sized broadcast and wide views.
         im,d=page(compact=True);text(d,70,94,f"CLIP {e['number']:02d}",36,True,ORANGE)
         text(d,283,97,f"{e['quarter']}Q {e['gameClock']}  /  {e['recordedDecision']}",36,True)
-        request=request_label(e)+(' 요청' if e.get('requestingTeam') else '')
-        meta=f"{case['title']}  ·  {case['date']}  ·  {request}  ·  판독 {duration(e['reviewDurationSeconds'])}"
-        y=paragraph(d,70,151,meta,1100,21,28,color=GRAY)
+        layout=layouts[e['id']]
+        y=paragraph(d,70,151,layout['meta'],1100,21,28,color=GRAY)
         y=paragraph(d,70,y+4,c['context'],1100,22,30)+10
         moment=e.get('broadcastSelection',{}).get('analysisMoment',{});phase={'before':'접촉 전','contact':'접촉 순간','after':'접촉 직후','context':'배치 참고'}.get(moment.get('phase'))
         clock_note=' · 화면 시계 '+moment['clock'] if moment.get('clock') and moment['clock']!=e['gameClock'] else ''
         section(d,y,'01','판독 장면'+(' · '+phase if phase else '')+clock_note)
         label_y=y+47;image_y=label_y+32
         text(d,70,label_y,'중계 화면',23,True)
-        blocks=[('판독 지점',c['targetExplanation']),('시야 해설',c['viewComment']),('판독 쟁점',c['difficultyFactors'])]
-        if c['callingReferee']!='최초 콜 심판 미기재':blocks.append(('실제 콜과 대조',c['comparison']))
-        body_size=21;leading=29
-        analysis_height=sum(29+len(lines(d,value,535,body_size))*leading+10 for _,value in blocks)
-        # In a dense case retain readable text and calculate the required panel height.
-        analysis_height=max(315,analysis_height)
-        assessment_lines=lines(d,c['assessment'],1100,23,True)
-        assessment_height=len(assessment_lines)*31
-        # Keep visual panels at fixed readable sizes and report overflow explicitly.
-        photo_h=300;eye_h=200
-        projected=image_y+photo_h+25+47+analysis_height+26+47+30+eye_h+25+47+assessment_height+(30 if len(a['rows'])<3 else 0)
-        if projected>1660:raise ValueError(f"클립 {e['number']}의 설명이 한 페이지의 읽기 쉬운 영역을 초과합니다. 중복 없이 문장을 간결하게 정리해 주세요.")
+        blocks=layout['blocks'];body_size=21;leading=29
+        analysis_height=layout['analysisHeight'];assessment_lines=layout['assessmentLines']
+        photo_h=layout['photoHeight'];eye_h=200
         # Both views have equal image boxes; contain rather than crop or stretch.
         fitted(im,primary,70,image_y,542,photo_h)
         side_x=628;side_w=542

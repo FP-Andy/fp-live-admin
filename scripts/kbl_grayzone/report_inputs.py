@@ -32,12 +32,18 @@ def fields(item):
         'assessment':scene.get('assessment',''),'decisionBasis':'','takeaway':'','viewComment':'','callerBasis':'','callerNumber':None}
     return {**defaults,**{k:v for k,v in review.items() if k in LIMITS or k=='callerNumber'}}
 
+def direction(word):
+    """(으)로 — 받침이 있으면 '으로', ㄹ 받침과 받침 없는 말은 '로'."""
+    last=next((ch for ch in reversed(word) if '가'<=ch<='힣'),None)
+    if last is None:return '(으)로'
+    return '로' if (ord(last)-0xAC00)%28 in (0,8) else '으로'
+
 def compose(event,values):
     decision=event['recordedDecision'];reason=event.get('recordedReason','').strip()
     if decision=='유지':
         start=f"{values.get('initialCall') or '최초 콜'}이 유지됐습니다."
     elif decision=='번복':
-        start=f"기록상 {values.get('initialCall') or '최초 콜'}에서 ‘{reason}’로 번복됐습니다." if reason else '최초 콜이 번복됐습니다. 최종 판독 내용을 확인하세요.'
+        start=f"기록상 {values.get('initialCall') or '최초 콜'}에서 ‘{reason}’{direction(reason)} 번복됐습니다." if reason else '최초 콜이 번복됐습니다. 최종 판독 내용을 확인하세요.'
     elif decision=='보류':
         start=f"원심을 보류하고 판독한 결과 ‘{reason}’이라는 결론이 기록됐습니다." if reason else '원심 보류 후 판독이 진행됐습니다. 최종 판독 내용을 확인하세요.'
     else:
@@ -74,6 +80,14 @@ def validate(values,case,snapshot):
     clean['refereeAssignments']=mapping
     return clean
 
+def page_fit(key,case,event,snapshot,commentary):
+    """How many lines this clip is over its PDF page; None when it cannot be measured."""
+    try:
+        import case_report_layout as layout
+        rows=(snapshot.get('crewAnalysis') or {}).get('rows',[])
+        return layout.clip_layout(case,event,commentary,len(rows),layout.font_dir(CASES[key]))['overLines']
+    except (ImportError,OSError,KeyError,TypeError,ValueError,RuntimeError):return None
+
 def _view(key):
     import broadcast_reconstruction as reconstruction
     case=load_case(key);data=read(key);events=[]
@@ -86,7 +100,7 @@ def _view(key):
             'context':item.get('context',event.get('recordedContext','')),'fields':fields(item),'error':error,
             'savedAt':item.get('review',{}).get('savedAt'),'ready':bool(snapshot)}
         if snapshot:
-            mapping=assignments(case,snapshot,item)
+            mapping=assignments(case,snapshot,item);commentary=scene_commentary(case,event,snapshot,item)
             entry.update(captureId=snapshot['captureId'],refereeAssignments=mapping,
                 delivery={'referees':len(snapshot['crewAnalysis']['rows']),'matchedReferees':len(mapping),
                     'moment':event.get('broadcastSelection',{}).get('analysisMoment',{}),
@@ -95,7 +109,7 @@ def _view(key):
                 referees=[{'id':r['id'],'label':r['label'],'image':f"/api/cases/{key}/events/{event['id']}/report-referee-{i+1}.jpg?capture={snapshot['captureId']}"} for i,r in enumerate(snapshot['crewAnalysis']['rows'])],
                 map=f"/api/cases/{key}/events/{event['id']}/report-map.jpg?capture={snapshot['captureId']}",
                 warnings=(snapshot.get('sceneEvidence') or {}).get('qualityWarnings',[]),
-                preview=scene_commentary(case,event,snapshot,item))
+                preview=commentary,pageOverLines=page_fit(key,case,event,snapshot,commentary))
         events.append(entry)
     return {'caseId':key,'revision':case['revision'],'recordsVersion':case.get('recordsVersion') or '', 'version':version(key),'referees':case['referees'],'events':events,'limits':LIMITS}
 

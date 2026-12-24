@@ -83,8 +83,9 @@ class DeliveryArchiveTests(unittest.TestCase):
         with urlopen(base+'.zip') as response:
             self.assertEqual(response.headers.get_content_type(),'application/zip')
             self.assertIn("filename*=UTF-8''",response.headers['Content-Disposition'])
-            self.assertIsNone(response.headers.get('Content-Length'))
+            length=int(response.headers['Content-Length'])
             payload=response.read()
+            self.assertEqual(len(payload),length)
         with zipfile.ZipFile(io.BytesIO(payload)) as z:
             self.assertEqual(len(z.namelist()),3)
             self.assertIsNone(z.testzip())

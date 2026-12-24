@@ -57,6 +57,48 @@ def save_automatic_scene(case,event,payload,expected_capture,internal_key=None):
         review_flow.require_stage(case,'spatial',event)
         return broadcast_reconstruction.save(case,event,payload)
 
+def restore_source(case,event,source,candidate):
+    """Undo a pose-only scene that could not be confirmed.
+
+    Leaving it in place would silently cancel the reviewer's spatial
+    confirmation and block every following attempt.
+    """
+    import report_inputs
+    with case_lock(case),broadcast_reconstruction.LOCK:
+        root=case_store.CASES[case]/'reconstructions'/event;live=root/'current.json';previous=root/source/'scene.json'
+        try:
+            if json.loads(live.read_text()).get('captureId')!=candidate or json.loads(previous.read_text()).get('captureId')!=source:return False
+            comment=report_inputs.read(case).get('events',{}).get(event,{})
+            if comment.get('scene',{}).get('captureId')==candidate:return False
+            temp=root/'restore.tmp';temp.write_bytes(previous.read_bytes());temp.replace(live)
+            return True
+        except (OSError,ValueError,TypeError,KeyError):return False
+
+def confirm_pose(case,event,source,payload):
+    import auto_pose_review
+    try:return auto_pose_review.finalize(case,event,payload)
+    except Exception:
+        restore_source(case,event,source,payload['captureId']);raise
+
+def reusable_video(case,event):
+    """A finished video of exactly this scene, even when its job record is on another computer."""
+    import pose_variant,review_videos
+    folder=review_videos.folder(case,event)
+    if not folder.is_dir():return None
+    scene=broadcast_reconstruction.current(case,event,strict=True)
+    neutral=set(pose_variant.approved_neutral(case,event,scene) or [])
+    for meta in sorted(folder.glob('*.json'),key=lambda p:p.stat().st_mtime_ns,reverse=True):
+        if meta.is_symlink() or not review_videos.ID.fullmatch(meta.stem):continue
+        try:
+            data,_=review_videos.inspect(case,event,meta.stem)
+            if data.get('modelStyle')!='uniform-mannequin-v1' or data.get('playerOrientation','map')!='map' or data.get('poseMode','map')=='refit':continue
+            if 'refereeDigest' not in data or not neutral<=set(data.get('fallbackPeople',[])):continue
+            return {'jobId':meta.stem,'state':'complete','result':{'fallbackPeople':data.get('fallbackPeople',[]),
+                'positionOnlyPeople':data.get('positionOnlyPeople',[]),'caveat':data.get('caveat'),'reused':True,
+                'delivery':video_jobs.delivery_result(case,event,meta.stem)}}
+        except (OSError,ValueError,KeyError,TypeError,RuntimeError,StopIteration):continue
+    return None
+
 def video_stamp(case,event):
     """Bind one video's actual inputs, excluding report prose and other scenes."""
     data=case_store.load_case(case)
@@ -143,7 +185,8 @@ def run(job):
             checks=readiness(data['caseId']);bad=[e for e in checks['events'] if e['eventId'] in data['events'] and not e['ready']]
             if bad:raise RuntimeError('영상 제작을 준비할 수 없는 장면이 있습니다: '+', '.join(str(e['number'])+'번' for e in bad))
             pending=[e for e in checks['events'] if e['eventId'] in data['events'] and e.get('autoPrepare')]
-        import server_auto_pose,auto_pose_review,report_inputs
+        import server_auto_pose,report_inputs
+        from diagnostics import safe
         for index,row in enumerate(pending):
             event=row['eventId']
             save(stage=f'자세 자동 보정 {index+1}/{len(pending)} · {row["number"]}번 장면')
@@ -152,22 +195,22 @@ def run(job):
             source=broadcast_reconstruction.current(data['caseId'],event,strict=True)['captureId']
             version=report_inputs.version(data['caseId'])
             try:
-                with server_auto_pose.authorize(data['caseId'],event,job) as key:
-                    result=server_auto_pose.render(data['caseId'],event,key)
-            except Exception as exc:
-                # The save may have succeeded before the browser lost its
-                # response. Reconcile only an exact pose-derived scene from
-                # this source; finalize checks geometry and editorial version.
-                candidate=broadcast_reconstruction.current(data['caseId'],event,strict=True)
-                if candidate.get('captureId')==source or not candidate.get('poseVariantId'):raise
                 try:
-                    auto_pose_review.finalize(data['caseId'],event,{'previousCaptureId':source,
-                        'captureId':candidate['captureId'],'version':version})
-                except Exception:
-                    raise exc
-                continue
-            if result['previousCaptureId']!=source:raise RuntimeError('자동 보정 중 기준 장면이 변경됐습니다.')
-            auto_pose_review.finalize(data['caseId'],event,{**result,'version':version})
+                    with server_auto_pose.authorize(data['caseId'],event,job) as key:
+                        result=server_auto_pose.render(data['caseId'],event,key)
+                except Exception as exc:
+                    # The save may have succeeded before the browser lost its
+                    # response. Reconcile only an exact pose-derived scene from
+                    # this source; finalize checks geometry and editorial version.
+                    candidate=broadcast_reconstruction.current(data['caseId'],event,strict=True)
+                    if candidate.get('captureId')==source or not candidate.get('poseVariantId'):raise
+                    try:confirm_pose(data['caseId'],event,source,{'previousCaptureId':source,'captureId':candidate['captureId'],'version':version})
+                    except Exception:raise exc
+                    continue
+                if result['previousCaptureId']!=source:raise RuntimeError('자동 보정 중 기준 장면이 변경됐습니다.')
+                confirm_pose(data['caseId'],event,source,{**result,'version':version})
+            except Exception as exc:
+                raise RuntimeError(f'{row["number"]}번 장면 자세 보정: {safe(exc)[:200]}') from exc
         with case_lock(data['caseId']):
             current=review_flow.require_report(data['caseId'])
             if data['revision']!=current['revision']:raise RuntimeError('경기 자료가 바뀌었습니다. 새로고침하세요.')
@@ -190,7 +233,7 @@ def run(job):
             try:
                 if video_stamp(data['caseId'],event)!=data['videoInputs'][event]:
                     raise RuntimeError('이 장면의 기준 화면·배치 또는 심판 매칭이 바뀌었습니다. 장면을 확인해 주세요.')
-                item=video_jobs.submit(data['caseId'],event)['job']
+                item=reusable_video(data['caseId'],event) or video_jobs.submit(data['caseId'],event)['job']
                 while item['state'] in ('queued','running'):
                     progress=item.get('progress') or {};suffix=f" · {progress['completed']}/{progress['total']}" if progress.get('total') is not None and progress.get('completed') is not None else ''
                     save(stage=f'영상 제작 {index+1}/{len(data["events"])} · {item.get("stage") or "진행 중"}{suffix}')
@@ -213,7 +256,9 @@ def run(job):
         ready_delivery=('complete','ready-for-download')
         failed=(data.get('reportNeedsRefresh') or data.get('report',{}).get('delivery',{}).get('state') not in ready_delivery or
             any(v['state']!='complete' or v.get('result',{}).get('delivery',{}).get('state') not in ready_delivery for v in data['videos']))
-        save(state='partial' if failed else 'complete',stage='PDF·영상 전달 확인 필요' if failed else 'PDF·영상 제작 완료',currentEvent=None,completedAt=now())
+        made=sum(v['state']=='complete' for v in data['videos'])
+        stage='PDF·영상 제작 완료' if not failed else f'PDF를 만들지 못했습니다 · 영상 {made}/{len(data["events"])}개 완료' if data.get('reportIssue') else 'PDF·영상 전달 확인 필요'
+        save(state='partial' if failed else 'complete',stage=stage,currentEvent=None,completedAt=now())
     except Exception as exc:
         from diagnostics import safe
         save(state='failed',stage='제작 확인 필요',error=safe(exc)[:250],completedAt=now())
