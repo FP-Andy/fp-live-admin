@@ -63,6 +63,18 @@ load().catch(e=>{$('status').textContent=e.message;$('uploadData').hidden=true;}
 // 노트북 작업대(FHL)와 같은 경기 잠금. 노트북에서 작업한 적 없는 경기는 보이지 않는다(노트북 화면에서도 숨김).
 const hm=v=>v?new Date(v).toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit',hour12:false}):'';
 const ago=v=>{const m=Math.max(0,Math.round((Date.now()-new Date(v).getTime())/60000));return !v?'':m<1?'방금':m<60?`${m}분 전`:`${Math.floor(m/60)}시간 전`;};
+// 받기·넘기기는 몇 분 걸릴 수 있다. 끝날 때까지 진행률을 보여 주고, 끝나면 화면을 새로 연다.
+function syncBusy(s,poll=true){
+ const job=s.job,mb=v=>(v/1048576).toFixed(0),percent=job.total?Math.floor(job.done/job.total*100):0,since=job.startedAt?Math.max(0,Math.round((Date.now()-new Date(job.startedAt).getTime())/1000)):0;
+ $('syncTitle').textContent=job.kind==='restore'?`노트북 작업을 받아오는 중${job.total?` · ${percent}%`:''}`:'저장한 뒤 노트북으로 넘기는 중';
+ $('syncNote').textContent=`${job.total?`${mb(job.done)} / ${mb(job.total)}MB · `:''}${since?`${since}초째 · `:''}끝나면 화면이 새로 열립니다. 다시 누르지 않아도 됩니다.`;
+ const bar=$('syncBar');bar.hidden=false;if(job.total)bar.value=percent;else bar.removeAttribute('value');
+ $('syncAction').disabled=true;$('syncPanel').hidden=false;
+ if(poll)setTimeout(async()=>{
+  try{const r=await fetch(`/api/courtside/matches/${id}/workbench-sync`);if(r.ok){const next=await r.json();if(!next.job){location.reload();return;}s=next;}}catch{}
+  syncBusy(s);
+ },2000);
+}
 async function loadSync(){
  if(!uuid(id))return;
  let r;try{r=await fetch(`/api/courtside/matches/${id}/workbench-sync`);}catch{return;}
@@ -70,18 +82,20 @@ async function loadSync(){
  const s=await r.json().catch(()=>null);if(!s||!s.active)return;
  const lock=s.lock,saved=s.backup?`서버 저장 ${hm(s.backup.at)}(${s.backup.person}${s.backup.label==='웹'?' · 웹':''})`:'';
  let title,note='',action=null;
- if(lock&&s.mine){title=`웹에서 내가 작업 중 · ${hm(lock.since)}부터`;note='노트북에서 이어서 하려면 넘기세요. 지금까지 한 작업을 저장한 뒤 넘깁니다.';action=['노트북으로 넘기기','handover',''];}
+ if(s.job){syncBusy(s);return;}
+ if(lock&&s.mine){title=`웹에서 내가 작업 중 · ${hm(lock.since)}부터`;if(s.behind){title='노트북에서 한 작업을 아직 다 받지 못했습니다';note=`${saved} · 다시 받아 오세요.`;action=['다시 받기','takeover',''];}else{note='노트북에서 이어서 하려면 넘기세요. 지금까지 한 작업을 저장한 뒤 넘깁니다.';action=['노트북으로 넘기기','handover',''];}}
  else if(lock){title=`${lock.person}(${lock.label}) 님이 ${hm(lock.since)}부터 작업 중`;note=`마지막 신호 ${ago(lock.seenAt)} · ${saved} · 웹에서는 보기만 할 수 있습니다.`;
   action=['이어받기','takeover',`${lock.person} 님의 작업을 웹에서 넘겨받습니다.\n${s.backup?`서버에 저장된 ${hm(s.backup.at)} 상태부터 이어서 합니다. `:''}그 뒤 ${lock.person} 님 노트북에서 한 작업은 반영되지 않습니다.`];}
  else if(s.behind){title='노트북에서 한 작업이 저장되어 있습니다';note=`${saved} · 웹에서 고치려면 먼저 받아 오세요.`;action=['이어받기','takeover',''];}
  else{title='작업 중인 사람 없음';note=saved;}
+ if(s.jobError)note=`${s.jobError} · ${note}`;
  $('syncTitle').textContent=title;$('syncNote').textContent=note;$('syncPanel').hidden=false;
  const b=$('syncAction');b.hidden=!(action&&s.canEdit);b.textContent=action?action[0]:'';
  if(action)b.onclick=async()=>{
   if(action[2]&&!confirm(action[2]))return;
-  b.disabled=true;$('syncNote').textContent=action[1]==='takeover'?'받아오는 중입니다…':'저장한 뒤 넘기는 중입니다…';
-  try{await api(`/api/courtside/matches/${id}/workbench-sync/${action[1]}`,{method:'POST'});location.reload();}
-  catch(e){$('syncNote').textContent=e.message;b.disabled=false;}
+  syncBusy({job:{kind:action[1]==='takeover'?'restore':'handover',done:0,total:0}},false);
+  try{const next=await api(`/api/courtside/matches/${id}/workbench-sync/${action[1]}`,{method:'POST'});if(next.job)syncBusy(next);else location.reload();}
+  catch(e){$('syncBar').hidden=true;$('syncTitle').textContent=title;$('syncNote').textContent=e.message;b.disabled=false;}
  };
 }
 loadSync();

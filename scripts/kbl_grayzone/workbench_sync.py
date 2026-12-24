@@ -10,6 +10,7 @@
 이 노트북 경로로 바꿔 쓴다.
 """
 import hashlib,json,os,re,shutil,tempfile,threading,time
+from concurrent.futures import ThreadPoolExecutor,as_completed
 from pathlib import Path
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -21,6 +22,7 @@ HEARTBEAT_SECONDS=60
 SERVER_TTL=5
 RETRY_SECONDS=30
 BACKUP_TRIES=5
+LINK_BYTES=5*1024**2
 
 
 def _json(path):
@@ -100,6 +102,7 @@ def merge_row(old,new):
 
 class DiskStore:
     """서버 쪽: 노트북 저장본(runtime/kbl-workbench-sync)을 같은 디스크에서 직접 읽고 쓴다(laptop_front.Fpc 대신)."""
+    parallel=8
     def __init__(self,root=ROOT):
         self.sync=Path(root)/'runtime/kbl-workbench-sync'
     def blob(self,sha):return self.sync/'blobs'/sha[:2]/sha
@@ -114,7 +117,15 @@ class DiskStore:
         h=hashlib.sha256()
         with open(source,'rb') as src,open(dest,'wb') as out:
             for chunk in iter(lambda:src.read(1<<20),b''):h.update(chunk);out.write(chunk)
+        os.chmod(dest,0o664)
         return (200,{}) if h.hexdigest()==digest else (502,{'detail':'서버 저장본 파일이 손상되었습니다.'})
+    def link(self,digest,size,dest):
+        """영상은 베끼지 않고 같은 파일을 가리키게 한다(영상은 고쳐 쓰지 않고 통째로 갈아 끼워진다). 안 되면 False."""
+        source=self.blob(digest)
+        try:
+            if source.is_symlink() or source.stat().st_size!=size:return False
+            os.unlink(dest);os.link(source,dest);return True
+        except OSError:return False
     def put(self,source,digest):
         target=self.blob(digest)
         if target.is_file():return False
@@ -131,7 +142,9 @@ class DiskStore:
 
 
 def server_sync(root=ROOT,**hooks):
-    return Sync(DiskStore(root),root,state_dir=Path(root)/'runtime/kbl-workbench-sync/server',**hooks)
+    sync=Sync(DiskStore(root),root,state_dir=Path(root)/'runtime/kbl-workbench-sync/server',**hooks)
+    sync.progress_file=True   # FPC API 가 읽어 웹 화면에 진행률을 보여 준다
+    return sync
 
 
 def server_restore(mid,root=ROOT,**hooks):
@@ -160,6 +173,7 @@ def server_snapshot(mid,root=ROOT):
 
 class Sync:
     """서버 API 는 fpc(laptop_front.Fpc) 로 부른다. 화면 상태(state)는 FHL 이 읽는다."""
+    progress_file=False;reported=0.
     def __init__(self,fpc,root=ROOT,merge_library=None,register=None,state_dir=None):
         # base = 작업대 폴더 자체. 받는 쪽은 이 앞부분(과 그 부모 — FHL 모델 캐시 등)을 자기 경로로 바꿔 쓴다.
         self.fpc=fpc;self.root=Path(root).resolve();self.base=str(self.root)
@@ -243,6 +257,10 @@ class Sync:
     def _progress(self,mid,done,total):
         with self.lock:
             if mid in self.busy:self.busy[mid].update(done=done,total=total)
+        if self.progress_file and (done in (0,total) or time.monotonic()-self.reported>=1):
+            self.reported=time.monotonic()
+            try:_atomic_json(self.dir/f'{mid}.progress.json',{'done':done,'total':total})
+            except OSError:pass
     def backup(self,mid,release=False):
         scope=Scope(self.root,mid)
         if not scope.rows:raise RuntimeError('이 노트북에 이 경기의 작업이 없습니다.')
@@ -282,8 +300,8 @@ class Sync:
         current=self._hashes(mid,[rel for rel in files if (self.root/rel).is_file()])
         todo={rel:v for rel,v in files.items() if current.get(rel,[None])[0]!=v[0]}
         self._keep_unsaved(mid,manifest.get('seq',0))
-        total=sum(v[1] for v in todo.values());done=0
-        for rel,(digest,size) in todo.items():
+        total=sum(v[1] for v in todo.values());done=[0];known={};guard=threading.Lock();self._progress(mid,0,total)
+        def fetch(rel,digest,size):
             target=(self.root/rel).resolve()
             if not target.is_relative_to(self.root) or not any(rel.startswith(d+'/') for d in (
                     'outputs/kbl-cases','outputs/kbl-intake','outputs/kbl-pose-frames','output/pdf/versions','outputs/kbl-wide-preparation')):
@@ -291,19 +309,33 @@ class Sync:
             target.parent.mkdir(parents=True,exist_ok=True)
             fd,tmp=tempfile.mkstemp(prefix=target.name+'.',suffix='.part',dir=target.parent);os.close(fd)
             try:
-                status,data=self.fpc.get_file(f'/api/courtside-agent/workbench/matches/{mid}/blobs/{digest}',tmp,digest)
-                if status!=200:raise RuntimeError(data.get('detail') or '파일을 받지 못했습니다.')
+                linked=size>LINK_BYTES and rel.endswith('.mp4') and hasattr(self.fpc,'link') and self.fpc.link(digest,size,tmp)
+                if not linked:
+                    status,data=self.fpc.get_file(f'/api/courtside-agent/workbench/matches/{mid}/blobs/{digest}',tmp,digest)
+                    if status!=200:raise RuntimeError(data.get('detail') or '파일을 받지 못했습니다.')
                 if rel.endswith('.json') and old and old!=self.base:
                     value=_json(tmp);changed=None
                     if value is not None:
                         changed=rewrite_paths(value,old,self.base)
                         changed=rewrite_paths(changed,str(Path(old).parent),str(self.root.parent))
                     if value is not None and changed!=value:
-                        with open(tmp,'w') as f:json.dump(changed,f,ensure_ascii=False,separators=(',',':'))
-                os.replace(tmp,target)
+                        raw=json.dumps(changed,ensure_ascii=False,separators=(',',':')).encode()
+                        with open(tmp,'wb') as f:f.write(raw)
+                        digest=hashlib.sha256(raw).hexdigest()
+                os.replace(tmp,target);info=target.stat()
             finally:
                 if os.path.exists(tmp):os.unlink(tmp)
-            done+=size;self._progress(mid,done,total)
+            with guard:
+                known[rel]=[info.st_size,info.st_mtime_ns,digest];done[0]+=size;self._progress(mid,done[0],total)
+        with ThreadPoolExecutor(max_workers=getattr(self.fpc,'parallel',1),thread_name_prefix='workbench-restore') as pool:
+            jobs=[pool.submit(fetch,rel,digest,size) for rel,(digest,size) in todo.items()]
+            try:
+                for job in as_completed(jobs):job.result()
+            except BaseException:
+                for job in jobs:job.cancel()
+                raise
+        # 방금 받으며 확인한 지문은 다시 읽지 않는다(읽으면 받는 시간이 두 배가 된다).
+        _atomic_json(self.dir/f'{mid}.hashes.json',{**(_json(self.dir/f'{mid}.hashes.json') or {}),**known})
         # 서버 판에 없는 이 경기 파일(옛 작업)은 지운다 — 같은 폴더 안에서만.
         tops={'/'.join(rel.split('/')[:3]) if not rel.startswith('output/pdf') else '/'.join(rel.split('/')[:4]) for rel in files}
         for top in tops:

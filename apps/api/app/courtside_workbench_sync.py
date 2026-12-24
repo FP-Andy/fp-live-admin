@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import hashlib
 import json
@@ -474,6 +475,58 @@ async def _save_web_work(root: Path, sync: Path, key: str, holder: str) -> None:
         _save(root, sync, key, state)
 
 
+# 받기·넘기기는 몇 분 걸릴 수 있는데 바깥 연결(CDN)은 30초면 끊긴다(12-24 112경기: 서버는 57초에 끝냈지만
+# 화면에는 실패로 보였다). 뒤에서 돌리고 화면은 진행 상태를 묻는다. API 는 한 프로세스라 메모리에 둔다.
+WEB_JOBS: dict[str, dict] = {}
+WEB_JOB_ERRORS: dict[str, str] = {}
+WEB_JOB_WAIT = 2.0
+
+
+def _web_job_view(sync: Path, key: str) -> dict:
+    job = WEB_JOBS.get(key)
+    if not job:
+        return {"job": None, "jobError": WEB_JOB_ERRORS.get(key)}
+    seen = (_read(sync / "server" / f"{key}.progress.json") or {}) if job["kind"] == "restore" else {}
+    fresh = job["kind"] == "restore" and _mtime(sync / "server" / f"{key}.progress.json") >= job["epoch"]
+    return {"job": {"kind": job["kind"], "startedAt": job["at"], "done": seen.get("done", 0) if fresh else 0,
+                    "total": seen.get("total", 0) if fresh else 0}, "jobError": None}
+
+
+def _mtime(path: Path) -> float:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+async def _web_job(key: str, kind: str, work) -> None:
+    """뒤에서 돌린다. 금방 끝나면 결과(오류 포함)를 바로 돌려주고, 길면 기다리지 않는다."""
+    if key in WEB_JOBS:
+        work.close()
+        return
+
+    async def run():
+        try:
+            await work
+        except HTTPException as exc:
+            WEB_JOB_ERRORS[key] = str(exc.detail)
+            raise
+        except Exception:
+            WEB_JOB_ERRORS[key] = "처리하지 못했습니다. 잠시 후 다시 누르세요."
+            raise
+        finally:
+            WEB_JOBS.pop(key, None)
+
+    WEB_JOB_ERRORS.pop(key, None)
+    task = asyncio.create_task(run())
+    WEB_JOBS[key] = {"kind": kind, "at": _now(), "epoch": int(time.time()), "task": task}
+    done, _ = await asyncio.wait({task}, timeout=WEB_JOB_WAIT)
+    if done:
+        task.result()
+    else:
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())   # 오류는 WEB_JOB_ERRORS 로 보여 준다
+
+
 def _web_match(db: Session, mid: UUID, user: User, write: bool) -> Match:
     from .courtside_bridge import authorized_match
 
@@ -488,7 +541,7 @@ def web_sync_state(mid: UUID, response: Response, db: Session = Depends(get_db),
     sync = _sync_root(data_root())
     state = _state(sync, str(mid))
     response.headers["Cache-Control"] = "private, no-store"
-    return {**_view(state, _web_id(user), str(mid)), "active": bool(state.get("lock") or state.get("backup")),
+    return {**_view(state, _web_id(user), str(mid)), **_web_job_view(sync, str(mid)), "active": bool(state.get("lock") or state.get("backup")),
             "canEdit": can_edit_courtside(match, user, db)}
 
 
@@ -502,6 +555,8 @@ async def web_takeover(mid: UUID, request: Request, db: Session = Depends(get_db
     root = data_root()
     sync = _sync_root(root)
     key, me, now = str(mid), _web_id(user), _now()
+    if key in WEB_JOBS:   # 두 번 눌러도 한 번만 받는다
+        return {**_view(_state(sync, key), me, key), **_web_job_view(sync, key)}
     with _locked(sync, key):
         state = _state(sync, key)
         lock = state.get("lock")
@@ -518,14 +573,17 @@ async def web_takeover(mid: UUID, request: Request, db: Session = Depends(get_db
         state["lock"] = {**_web_who(user), "since": lock.get("since") if mine else now, "seenAt": now}
         _save(root, sync, key, state)
         behind = _view(state, me, key)["behind"]
-    if behind:
+    async def restore():
         result = await _worker("restore", key)
         with _locked(sync, key):
             state = _state(sync, key)
             if (state.get("lock") or {}).get("tokenId") == me:
                 state["server"] = {"seq": int(result.get("seq", 0)), "at": _now()}
                 _save(root, sync, key, state)
-    return _view(_state(sync, key), me, key)
+
+    if behind:
+        await _web_job(key, "restore", restore())
+    return {**_view(_state(sync, key), me, key), **_web_job_view(sync, key)}
 
 
 @router.post("/api/courtside/matches/{mid}/workbench-sync/handover")
@@ -540,15 +598,24 @@ async def web_handover(mid: UUID, request: Request, db: Session = Depends(get_db
     key, me = str(mid), _web_id(user)
     if (_state(sync, key).get("lock") or {}).get("tokenId") != me:
         raise HTTPException(409, "웹에서 맡은 경기가 아닙니다.")
-    await _save_web_work(root, sync, key, me)
-    with _locked(sync, key):
-        state = _state(sync, key)
-        if (state.get("lock") or {}).get("tokenId") == me:
-            state["lock"] = None
-            state.setdefault("history", []).append({"event": "handover", "at": _now(), "by": user.name})
-            _save(root, sync, key, state)
-    await run_in_threadpool(_sweep, root, sync)
-    return _view(_state(sync, key), me, key)
+    if key in WEB_JOBS:
+        if WEB_JOBS[key]["kind"] == "restore":
+            raise HTTPException(409, "노트북 작업을 받아오는 중입니다. 끝난 뒤 넘기세요.")
+        return {**_view(_state(sync, key), me, key), **_web_job_view(sync, key)}
+    name = user.name
+
+    async def handover():
+        await _save_web_work(root, sync, key, me)
+        with _locked(sync, key):
+            state = _state(sync, key)
+            if (state.get("lock") or {}).get("tokenId") == me:
+                state["lock"] = None
+                state.setdefault("history", []).append({"event": "handover", "at": _now(), "by": name})
+                _save(root, sync, key, state)
+        await run_in_threadpool(_sweep, root, sync)
+
+    await _web_job(key, "handover", handover())
+    return {**_view(_state(sync, key), me, key), **_web_job_view(sync, key)}
 
 
 def web_write_guard(match_id, user: User) -> None:
@@ -571,6 +638,9 @@ def web_write_guard(match_id, user: User) -> None:
         if lock and lock.get("tokenId") != me:
             raise HTTPException(409, f"{lock.get('person')}({lock.get('label')}) 님이 이 경기를 작업 중입니다. "
                                      "경기 화면 위쪽의 [이어받기]로 넘겨받을 수 있습니다.")
+        if key in WEB_JOBS:
+            raise HTTPException(409, "노트북 작업을 받아오는 중입니다. 다 받으면 고칠 수 있습니다." if WEB_JOBS[key]["kind"] == "restore"
+                                else "노트북으로 넘기는 중입니다.")
         if _view(state, me, key)["behind"]:
             raise HTTPException(409, "노트북에서 한 작업이 서버 저장본에 더 새로 있습니다. 경기 화면 위쪽의 [이어받기]를 누른 뒤 고치세요.")
         if lock:

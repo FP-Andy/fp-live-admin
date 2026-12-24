@@ -34,6 +34,7 @@ RESTORING='서버에 저장된 작업을 받아오는 중입니다. 끝나면 �
 
 class Fpc:
     """서버 FPC 읽기 — 노트북 토큰. 401 은 화면이 로그인 페이지로 가지 않게 503 으로 바꾼다."""
+    parallel=4   # 저장본을 받을 때 동시에 받는 파일 수
     def __init__(self,server,token):
         parsed=urlsplit(server or '')
         if not token or not (parsed.scheme=='https' or (parsed.scheme=='http' and parsed.hostname in ('127.0.0.1','localhost'))):

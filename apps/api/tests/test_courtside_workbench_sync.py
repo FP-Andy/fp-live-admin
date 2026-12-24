@@ -33,6 +33,7 @@ sys.path.insert(0, os.getenv('FPC_API_SOURCE', str(Path(__file__).resolve().pare
 NETWORK = patch.object(socket.socket, "connect", side_effect=AssertionError("No network in API regression tests"))
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
+from anyio.from_thread import start_blocking_portal
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from app import main, auth, courtside_workbench_sync as ws
@@ -288,6 +289,54 @@ class WebResumeTests(WorkbenchSyncTests):
         with self.assertRaises(HTTPException):
             ws.web_write_guard(self.mid, SimpleUser())
         self.assertEqual(self.web.post(self.web_url("/handover")).status_code, 409)
+
+    def test_slow_takeover_answers_at_once_and_shows_progress(self):
+        """12-24 112경기: 받는 데 57초인데 바깥 연결이 30초에 끊겨 실패로 보였다."""
+        import asyncio
+
+        self.lock(self.a, "acquire")
+        self.laptop_backup(self.a)
+        self.lock(self.a, "release")
+        key, calls = str(self.mid), []
+        sync = STORE / ws.SYNC_REL
+
+        async def slow(action, _key):
+            calls.append(action)
+            (sync / "server").mkdir(parents=True, exist_ok=True)
+            (sync / "server" / f"{key}.progress.json").write_text(json.dumps({"done": 30, "total": 100}))
+            await asyncio.sleep(1.0)
+            return {"seq": 1}
+
+        with patch.object(ws, "_worker", slow), patch.object(ws, "WEB_JOB_WAIT", 0.05), \
+                start_blocking_portal(**self.web.async_backend) as portal:
+            live = self.web   # 요청마다 새 이벤트 루프를 만들지 않게(뒤에서 도는 일이 살아 있게) 하나를 같이 쓴다
+            live.portal = portal
+            self.addCleanup(setattr, live, "portal", None)
+            first = live.post(self.web_url("/takeover")).json()
+            self.assertEqual((first["mine"], first["behind"], first["job"]["kind"]), (True, True, "restore"))
+            self.assertEqual((first["job"]["done"], first["job"]["total"]), (30, 100))
+            self.assertEqual(live.post(self.web_url("/takeover")).json()["job"]["kind"], "restore")
+            self.assertEqual(live.post(self.web_url("/handover")).status_code, 409)
+            with self.assertRaises(HTTPException) as busy:
+                ws.web_write_guard(self.mid, SimpleUser())
+            self.assertIn("받아오는 중", busy.exception.detail)
+            for _ in range(60):
+                state = live.get(self.web_url()).json()
+                if not state["job"]:
+                    break
+                time.sleep(0.05)
+        self.assertEqual(calls, ["restore"])
+        self.assertEqual((state["job"], state["jobError"], state["behind"]), (None, None, False))
+
+    def test_failed_takeover_is_told_and_can_be_pressed_again(self):
+        self.lock(self.a, "acquire")
+        self.laptop_backup(self.a)
+        with patch.object(ws, "_worker", AsyncMock(side_effect=HTTPException(503, "작업 서버에 연결할 수 없습니다."))):
+            self.assertEqual(self.web.post(self.web_url("/takeover")).status_code, 503)
+        self.assertEqual(self.web.get(self.web_url()).json()["jobError"], "작업 서버에 연결할 수 없습니다.")
+        with patch.object(ws, "_worker", AsyncMock(return_value={"seq": 1})):
+            again = self.web.post(self.web_url("/takeover")).json()
+        self.assertEqual((again["behind"], again["jobError"]), (False, None))
 
     def test_web_handover_and_first_write_takes_lock(self):
         self.lock(self.a, "acquire")
