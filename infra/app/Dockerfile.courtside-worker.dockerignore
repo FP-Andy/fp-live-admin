@@ -16,6 +16,7 @@
 !scripts/kbl_grayzone/report_coverage.mjs
 !scripts/kbl_grayzone/review-package-guide.md
 !scripts/kbl_grayzone/test_report_map_runtime.py
+!scripts/kbl_grayzone/test_case_report_layout.py
 !scripts/kbl_grayzone/test_case_report_pose.py
 !scripts/kbl_grayzone/test_comment_csv.mjs
 !scripts/kbl_grayzone/test_match_progress.mjs
