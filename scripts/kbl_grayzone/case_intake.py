@@ -7,6 +7,9 @@ import re
 import unicodedata
 
 
+MAX_REVIEWS_PER_GAME = 13
+
+
 def csv_referees(rows):
     """Read a consistent, catalogue-verified crew without assigning video identities."""
     from referee_roster import CATALOGUE
@@ -58,7 +61,7 @@ def parse_csv(raw):
     if not duration_fields:missing.append('판독소요시간(초) 또는 소요시간(초)')
     if missing:raise ValueError('CSV 필수 열이 없습니다: '+', '.join(missing))
     rows=list(reader)
-    if not 1<=len(rows)<=10:raise ValueError('한 경기의 판독 기록 1~10개가 필요합니다.')
+    if not 1<=len(rows)<=MAX_REVIEWS_PER_GAME:raise ValueError(f'한 경기의 판독 기록 1~{MAX_REVIEWS_PER_GAME}개가 필요합니다.')
     events=[];fixture=None;seen=set()
     for row in rows:
         if None in row or any(row.get(k) is None for k in (*required,*duration_fields)):raise ValueError('CSV 행의 열 개수가 헤더와 다릅니다. 쉼표가 포함된 값은 따옴표로 감싸세요.')

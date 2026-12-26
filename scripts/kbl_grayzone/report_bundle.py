@@ -15,6 +15,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from PIL import Image
+from case_intake import MAX_REVIEWS_PER_GAME
 from case_store import CASES, load_case, broadcast_packet
 import broadcast_reconstruction as reconstruction
 import report_inputs
@@ -204,7 +205,7 @@ def build(case_id,payload):
     try:
         case=load_case(case_id);version=report_inputs.version(case_id)
         if not isinstance(payload,dict) or payload.get('revision')!=case['revision'] or payload.get('version')!=version:raise RuntimeError('경기 또는 코멘트가 바뀌었습니다. 새로고침 후 다시 내려받아 주세요.')
-        if not 1<=len(case['events'])<=10:raise ValueError('한 경기의 판독 장면 1~10개를 묶을 수 있습니다.')
+        if not 1<=len(case['events'])<=MAX_REVIEWS_PER_GAME:raise ValueError(f'한 경기의 판독 장면 1~{MAX_REVIEWS_PER_GAME}개를 묶을 수 있습니다.')
         snapshots={e['id']:reconstruction.current(case_id,e['id'],strict=True) for e in case['events']}
         stamp=source_stamp(case);captures={k:v['captureId'] for k,v in snapshots.items()};editorial=report_inputs.read(case_id)
         root=CASES[case_id];store=root/'review-packages';store.mkdir(exist_ok=True)

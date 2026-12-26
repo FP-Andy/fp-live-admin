@@ -11,6 +11,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
+from case_intake import MAX_REVIEWS_PER_GAME
 from report_assets import report_assets_dir
 from case_evidence import extract_frame, sample_boxes
 from case_store import broadcast_packet
@@ -220,8 +221,7 @@ def create_packet(case_id,case,root,rows,spatial,notes,poses,inputs,output,progr
         for line in content:text(d,x,y,line,size,bold=bold,color=color);y+=leading
         return y
     def summary_cell(d,x,y,value,width,bottom,size=20):
-        # Ten-scene summaries have 60px rows. Fit complete text within the
-        # cell, allowing two lines without sacrificing or truncating facts.
+        # Keep the complete text in the cell, including two lines in a 50px row.
         for candidate in range(size,15,-1):
             leading=candidate+4
             if y+len(lines(d,value,width,candidate))*leading<=bottom:
@@ -268,9 +268,8 @@ def create_packet(case_id,case,root,rows,spatial,notes,poses,inputs,output,progr
     section(d,566,'01','판독 기록 요약')
     d.rectangle((70,618,1170,662),fill=NAVY)
     for x,t in [(85,'장면 / 시각'),(302,'요청'),(535,'소요 시간'),(650,'최초 콜'),(865,'기록 분류'),(1085,'쪽')]:text(d,x,627,t,20,True,'white')
-    if len(case['events'])>10:raise ValueError('경기 요약 한 페이지는 최대 10개 판독 장면을 지원합니다.')
-    row_h=68 if len(case['events'])<=9 else 60
-    # The operational limit is ten incidents; the summary remains one page.
+    if len(case['events'])>MAX_REVIEWS_PER_GAME:raise ValueError(f'경기 요약 한 페이지는 최대 {MAX_REVIEWS_PER_GAME}개 판독 장면을 지원합니다.')
+    row_h=68 if len(case['events'])<=9 else 60 if len(case['events'])<=10 else 50
     for i,e in enumerate(case['events']):
         y=662+i*row_h;c=comments[e['id']]
         if i%2==0:d.rectangle((70,y,1170,y+row_h),fill=LIGHT)

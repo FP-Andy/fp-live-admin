@@ -7,7 +7,7 @@ from case_intake import parse_csv,quarter_number
 
 
 class ReviewCsvTests(unittest.TestCase):
-    def csv(self, duration_columns, values):
+    def csv(self, duration_columns, values, count=1):
         fields=['경기번호','경기일','홈팀','원정팀','심판1','심판2','심판3',
                 '판독횟수','쿼터','경기시간',*duration_columns,'판독구분',
                 '판독결과','판독결과(직접입력)','요청팀','작성자','기록시각']
@@ -18,8 +18,18 @@ class ReviewCsvTests(unittest.TestCase):
              '작성자':'테스트','기록시각':'기록 시각'}
         row.update(dict(zip(duration_columns,values)))
         out=io.StringIO(newline='');writer=csv.DictWriter(out,fieldnames=fields)
-        writer.writeheader();writer.writerow(row)
+        writer.writeheader()
+        writer.writerows({**row,'판독횟수':str(i)} for i in range(count,0,-1))
         return out.getvalue().encode('utf-8-sig')
+
+    def test_review_count_and_numeric_order(self):
+        for count in (1,9,10,11,12,13):
+            with self.subTest(count=count):
+                events=parse_csv(self.csv(['소요시간(초)'],['17'],count))['events']
+                self.assertEqual([e['id'] for e in events],[f'review-{i}' for i in range(1,count+1)])
+        for count in (0,14):
+            with self.subTest(count=count),self.assertRaisesRegex(ValueError,'1~13'):
+                parse_csv(self.csv(['소요시간(초)'],['17'],count))
 
     def test_new_and_old_headers_keep_review_and_referees(self):
         cases=[parse_csv(self.csv([header],['17'])) for header in ('판독소요시간(초)','소요시간(초)')]

@@ -8,7 +8,7 @@ from datetime import datetime,timezone
 from pathlib import Path
 import copy,hashlib,json,math,os,re,shutil,subprocess,threading,time,uuid,unicodedata
 import cv2
-from case_intake import parse_csv
+from case_intake import MAX_REVIEWS_PER_GAME, parse_csv
 import case_store
 import storage_policy
 from job_store import atomic,lease,busy,now,RecoverableJobError
@@ -142,7 +142,7 @@ def create(payload):
     if match_id:
         import match_library
         match_library.validate_fixture(match_library.get(match_id),case)
-    if not isinstance(items,list) or not 1<=len(items)<=10:raise ValueError('중계 영상 1~10개를 선택하세요.')
+    if not isinstance(items,list) or not 1<=len(items)<=MAX_REVIEWS_PER_GAME:raise ValueError(f'중계 영상 1~{MAX_REVIEWS_PER_GAME}개를 선택하세요.')
     total=0;media=[]
     for i,item in enumerate(items):
         name=item.get('name','');size=item.get('size')

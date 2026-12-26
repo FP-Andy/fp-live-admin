@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import threading
 from PIL import Image
+from case_intake import MAX_REVIEWS_PER_GAME
 
 LOCK = threading.Lock()
 
@@ -16,8 +17,8 @@ def validate_report(payload, scene_lookup, clips):
     if payload.get('schema') != 'kbl-report/v1':raise ValueError('지원하지 않는 리포트 형식입니다.')
     scenes = payload.get('scenes', [])
     pages = payload.get('pages', [])
-    if not isinstance(scenes,list) or not 1 <= len(scenes) <= 10:
-        raise ValueError('판독 장면은 1개부터 10개까지 담을 수 있습니다.')
+    if not isinstance(scenes,list) or not 1 <= len(scenes) <= MAX_REVIEWS_PER_GAME:
+        raise ValueError(f'판독 장면은 1개부터 {MAX_REVIEWS_PER_GAME}개까지 담을 수 있습니다.')
     if not isinstance(pages,list) or len(pages) != len(scenes)+1:
         raise ValueError('요약 1페이지와 장면별 페이지가 필요합니다.')
     matches=set()

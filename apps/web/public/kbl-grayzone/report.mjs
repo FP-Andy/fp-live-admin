@@ -1,3 +1,4 @@
+const MAX_REVIEWS_PER_GAME=13;
 const W=1240,H=1754,NAVY='#00064f',ORANGE='#ff4c05',INK='#222b42',MUTED='#697387';
 const font=(size,bold=false)=>`${bold?700:400} ${size}px "KBL Jump"`;
 const image=src=>new Promise((resolve,reject)=>{const im=new Image();im.onload=()=>resolve(im);im.onerror=()=>reject(Error('리포트 이미지를 불러오지 못했습니다.'));im.src=src;});
@@ -47,7 +48,8 @@ export async function renderReportPages(report){
   }
   text(ctx,'경기 심판: '+(report.scenes[0].roster||[]).map(r=>`#${r.number} ${r.name}`).join(' · ')+'  / 영상 인물 연결 별도',72,694,19,MUTED);
   text(ctx,'검토 장면 목록',72,733,29,NAVY,true);
-  report.scenes.forEach((s,i)=>{const y=784+i*65;box(ctx,72,y+24,1096,1,'#e6e8ee');text(ctx,String(i+1).padStart(2,'0'),78,y,24,ORANGE,true);text(ctx,`클립 ${s.clipNumber} · ${clock(s.time)}`,145,y,24,NAVY);text(ctx,`원본 녹화 ${clock(s.recordingTime)}`,510,y,21,MUTED);text(ctx,`${i+2}p`,1110,y,22,NAVY);});
+  const rowHeight=Math.min(65,Math.floor((1480-784)/report.scenes.length));
+  report.scenes.forEach((s,i)=>{const y=784+i*rowHeight;box(ctx,72,y+24,1096,1,'#e6e8ee');text(ctx,String(i+1).padStart(2,'0'),78,y,24,ORANGE,true);text(ctx,`클립 ${s.clipNumber} · ${clock(s.time)}`,145,y,24,NAVY);text(ctx,`원본 녹화 ${clock(s.recordingTime)}`,510,y,21,MUTED);text(ctx,`${i+2}p`,1110,y,22,NAVY);});
   box(ctx,72,1480,1096,116,'#fff5ef');text(ctx,'읽기 전 확인',96,1518,22,ORANGE,true);
   text(ctx,'공 미확인 구간은 공 위치를 확정하지 않습니다. A·B·C와 심판 실명 연결도 별도 검수 대상입니다.',96,1554,19,INK);
   text(ctx,'코트 보정·신체 크기·방향·공 높이 가정과 자료 버전을 각 장면에 함께 기록합니다.',96,1582,19,INK);
@@ -81,7 +83,7 @@ export async function renderReportPages(report){
 export const reportSceneKey=s=>JSON.stringify([s.clipId,s.datasetId,s.frameIndex,s.cameraLabel,s.activeRef,s.headingMode,s.config,s.target,s.offsets,s.headings,s.bodyModel?.geometrySha256,s.poseEstimate?.meshSha256,s.poseEstimate?.jobId,s.poseEstimate?.pipelineVersion,s.bodyContext,s.gazeReviews]);
 export function installReport({capture,toast}){
   const dialog=document.createElement('dialog');dialog.className='report-dialog';dialog.id='reportDialog';
-  dialog.innerHTML=`<header><div><span class="eyebrow">KBL REVIEW REPORT</span><h2>판독 장면 리포트</h2></div><button id="reportClose" class="plain" aria-label="리포트 닫기">닫기 ×</button></header><p>같은 경기에서 최대 10개 장면을 담아 A4 PDF로 저장합니다. 현재 화면을 고정해 원본·2D·3D와 검토 의견을 함께 기록합니다.</p><div class="report-fields"><label>리포트 제목<input id="reportTitle" maxlength="80" placeholder="경기별 판독 장면 검토"></label><label>작성자<input id="reportReviewer" maxlength="60" placeholder="작성자 이름"></label></div><div class="report-actions"><button id="reportAdd" class="secondary">현재 장면 담기</button><button id="reportPreview" class="secondary">미리보기</button><button id="reportPdf" class="primary">PDF 다운로드</button></div><p id="reportStatus" role="status">장면을 담으면 아래 목록에 표시됩니다.</p><div id="reportScenes"></div><div id="reportPages" aria-label="리포트 미리보기"></div>`;
+  dialog.innerHTML=`<header><div><span class="eyebrow">KBL REVIEW REPORT</span><h2>판독 장면 리포트</h2></div><button id="reportClose" class="plain" aria-label="리포트 닫기">닫기 ×</button></header><p>같은 경기에서 최대 ${MAX_REVIEWS_PER_GAME}개 장면을 담아 A4 PDF로 저장합니다. 현재 화면을 고정해 원본·2D·3D와 검토 의견을 함께 기록합니다.</p><div class="report-fields"><label>리포트 제목<input id="reportTitle" maxlength="80" placeholder="경기별 판독 장면 검토"></label><label>작성자<input id="reportReviewer" maxlength="60" placeholder="작성자 이름"></label></div><div class="report-actions"><button id="reportAdd" class="secondary">현재 장면 담기</button><button id="reportPreview" class="secondary">미리보기</button><button id="reportPdf" class="primary">PDF 다운로드</button></div><p id="reportStatus" role="status">장면을 담으면 아래 목록에 표시됩니다.</p><div id="reportScenes"></div><div id="reportPages" aria-label="리포트 미리보기"></div>`;
   document.body.append(dialog);
   const $=id=>dialog.querySelector('#'+id);let scenes=[],busy=false;
   const status=message=>{$('reportStatus').textContent=message;};
@@ -96,10 +98,10 @@ export function installReport({capture,toast}){
       const note=document.createElement('textarea');note.maxLength=250;note.rows=3;note.value=s.note||'';note.placeholder='검토 의견 (최대 250자)';note.setAttribute('aria-label',`장면 ${i+1} 검토 의견`);note.oninput=()=>{s.note=note.value;$('reportPages').replaceChildren();};
       const remove=document.createElement('button');remove.className='plain';remove.textContent='삭제';remove.onclick=()=>{if(!busy){scenes.splice(i,1);list();}};
       panel.append(heading,note);row.append(img,panel,remove);$('reportScenes').append(row);
-    });status(`${scenes.length}/10개 장면 · PDF ${scenes.length+1}페이지 · 검토 초안`);
+    });status(`${scenes.length}/${MAX_REVIEWS_PER_GAME}개 장면 · PDF ${scenes.length+1}페이지 · 검토 초안`);
   }
   async function add(){if(busy)return;locked(true);try{
-    if(scenes.length>=10)throw Error('최대 10개 장면을 담을 수 있습니다.');
+    if(scenes.length>=MAX_REVIEWS_PER_GAME)throw Error(`최대 ${MAX_REVIEWS_PER_GAME}개 장면을 담을 수 있습니다.`);
     const s=await capture();if(scenes.length&&scenes[0].matchKey!==s.matchKey)throw Error('다른 경기는 기존 장면을 모두 삭제한 뒤 담아주세요.');
     if(scenes.some(x=>reportSceneKey(x)===reportSceneKey(s)))throw Error('같은 시점·보기·모델 설정을 이미 담았습니다.');
     scenes.push(s);if(!$('reportTitle').value)$('reportTitle').value=s.game+' 판독 장면';list();
